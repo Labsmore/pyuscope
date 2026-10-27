@@ -19,11 +19,21 @@ from uscope.cal.store import CalEntry
 class BacklashXYCal(Calibration):
     name = "backlash_xy"
     title = "XY backlash"
-    description = "Measure XY backlash using a fiducial with compensation off."
+    description = (
+        "Measure XY backlash using a fiducial with compensation off. Each "
+        "repeat gives a backlash estimate; the proposed value is their "
+        "median + 5 standard deviations.")
+    # Proposed backlash = median + N_STD * std of the per repeat estimates
+    N_STD = 5
     scope_kind = ScopeKind.UNIT
     requires = ("scale", )
+    cal_keys = ("motion.backlash", )
+    cal_stats = True
     soft_requires = ("fiducial", )
     needs_fiducial = True
+
+    def cal_key_scopes(self, current, objective=None):
+        return [("motion.backlash", {"axis": axis}) for axis in "xy"]
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 90 if quality == Quality.QUICK else 400
@@ -97,50 +107,72 @@ class BacklashXYCal(Calibration):
                 return Result(self.name,
                               ok=False,
                               message="No captures for axis %s" % axis)
-            # Group by stepi
-            by_step = {}
+            # stepi => repeat => (x, y) um
+            points = {}
             for r in recs:
-                by_step.setdefault(r.get("stepi", 0), []).append(r)
-            xs, ys, keys = [], [], []
-            for stepi in sorted(by_step):
-                cxs, cys = [], []
-                for r in by_step[stepi]:
-                    try:
-                        x, y = find_centroid_fn(ds.capture_abspath(r))
-                    except ValueError:
-                        continue
-                    cxs.append(x * um_per_pix)
-                    cys.append(-y * um_per_pix)
-                if not cxs:
+                try:
+                    x, y = find_centroid_fn(ds.capture_abspath(r))
+                except ValueError:
                     continue
-                xs.append(float(np.median(cxs)))
-                ys.append(float(np.median(cys)))
-                keys.append(1000.0 * float(step.get(axis, 0)) * stepi)
-            if len(xs) < 4:
+                points.setdefault(r.get("stepi", 0),
+                                  {})[r.get("repeat", 0)] = (x * um_per_pix,
+                                                             -y * um_per_pix)
+            step_um = 1000.0 * float(step.get(axis, 0))
+
+            # All repeats (median per step): the plot
+            fit = self._fit(
+                step_um, {
+                    stepi: tuple(
+                        float(np.median([p[i] for p in reps.values()]))
+                        for i in (0, 1))
+                    for stepi, reps in points.items()
+                })
+            if fit is None:
                 return Result(self.name,
                               ok=False,
                               message="Not enough points on %s" % axis)
-            xs = [x - min(xs) for x in xs]
-            ys = [y - min(ys) for y in ys]
-            origin = (max(xs), max(ys))
-            ds_um = [distance((x, y), origin) for x, y in zip(xs, ys)]
-            reg_d = ds_um[len(ds_um) // 3:]
-            reg_x = keys[len(keys) // 3:]
-            m, b = linear_fit(reg_x, reg_d)
-            backlash = invert_linear(m, b, 0.0)
+            keys, ds_um, reg_x, m, b, _backlash = fit
+
+            # Each repeat on its own: spread of the measurement
+            repeats = sorted({r for reps in points.values() for r in reps})
+            estimates = []
+            for repeat in repeats:
+                fit_r = self._fit(
+                    step_um, {
+                        stepi: reps[repeat]
+                        for stepi, reps in points.items() if repeat in reps
+                    })
+                if fit_r is not None:
+                    estimates.append(fit_r[-1])
+            if len(estimates) < 2:
+                return Result(self.name,
+                              ok=False,
+                              message="Not enough repeats on %s" % axis)
+            median = float(np.median(estimates))
+            std = float(np.std(estimates, ddof=1))
+            backlash = median + self.N_STD * std
             pj[axis] = {
                 "backlash_um": backlash,
+                "median_um": median,
+                "std_um": std,
+                "estimates_um": estimates,
                 "slope": m,
                 "intercept": b,
             }
-            log("%s backlash: %0.3f um" % (axis, backlash))
+            log("%s backlash: median %0.3f um, std %0.3f um (n=%u) => %0.3f um"
+                % (axis, median, std, len(estimates), backlash))
             entries.append(
                 CalEntry(key="motion.backlash",
                          value=backlash / 1000.0,
                          scope={"axis": axis},
                          unit="mm",
-                         extra={"compensation": -1}))
-            self._plot(ds, axis, keys, ds_um, reg_x, m, b, backlash)
+                         std=std / 1000.0,
+                         n=len(estimates),
+                         extra={
+                             "compensation": -1,
+                             "median": median / 1000.0,
+                         }))
+            self._plot(ds, axis, keys, ds_um, reg_x, m, b, median, backlash)
 
         ok = all(0 <= pj[a]["backlash_um"] < 200 for a in "xy")
         values = {
@@ -155,17 +187,37 @@ class BacklashXYCal(Calibration):
                       stats=pj,
                       entries=entries)
 
-    def _plot(self, ds, axis, keys, ds_um, reg_x, m, b, backlash):
+    @staticmethod
+    def _fit(step_um, points):
+        """
+        points: {stepi: (x, y) um}
+        Returns (keys, ds_um, reg_x, m, b, backlash_um) or None if too few
+        """
+        stepis = sorted(points)
+        if len(stepis) < 4:
+            return None
+        keys = [step_um * s for s in stepis]
+        # Distance from where the smallest move left the dot: independent of
+        # which way the image moves with the stage
+        origin = points[stepis[0]]
+        ds_um = [distance(points[s], origin) for s in stepis]
+        reg_d = ds_um[len(ds_um) // 3:]
+        reg_x = keys[len(keys) // 3:]
+        m, b = linear_fit(reg_x, reg_d)
+        return keys, ds_um, reg_x, m, b, invert_linear(m, b, 0.0)
+
+    def _plot(self, ds, axis, keys, ds_um, reg_x, m, b, median, backlash):
         try:
-            import matplotlib.pyplot as plt
-            fig, ax = plt.subplots()
+            from matplotlib.figure import Figure
+            ax = Figure().subplots()
+            fig = ax.figure
             ax.plot(keys, ds_um, label="measured")
             ax.plot(reg_x, [m * x + b for x in reg_x], label="fit")
-            ax.set_title("%s backlash %0.2f um" % (axis, backlash))
+            ax.set_title("%s backlash: median %0.2f um, proposed %0.2f um" %
+                         (axis, median, backlash))
             ax.set_xlabel("Commanded (um)")
             ax.set_ylabel("Observed (um)")
             ax.legend()
             fig.savefig(os.path.join(ds.path, "backlash_%s.png" % axis))
-            plt.close(fig)
         except Exception:
             pass

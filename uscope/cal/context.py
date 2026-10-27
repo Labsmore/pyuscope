@@ -138,11 +138,23 @@ class CalContext:
         return self.origin
 
     def restore_origin(self):
-        if self.origin is not None:
-            try:
-                self.move_absolute(self.origin)
-            except Exception:
-                self.log("WARNING: failed to restore origin")
+        if self.origin is None:
+            return
+        try:
+            # A move to where the stage already is can still do a backlash
+            # take up move: don't move calibrations that never moved
+            pos = self.pos()
+            epsilon = self.motion_epsilon()
+            moved = {
+                axis: val
+                for axis, val in self.origin.items()
+                if axis not in pos
+                or abs(pos[axis] - val) > epsilon.get(axis, 0.001)
+            }
+            if moved:
+                self.move_absolute(moved)
+        except Exception:
+            self.log("WARNING: failed to restore origin")
 
     def wait_imaging_ok(self):
         if self.plugin is not None:

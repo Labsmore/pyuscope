@@ -400,6 +400,9 @@ class CorrectFF1Plugin(IPPlugin):
         # Maybe should have a mechanism to exclude if it can't actually run?
         self.ff = None
         self.tables = None
+        # (tables, crop) => tables cropped to match the image
+        self._cropped_key = None
+        self._cropped = None
         try:
             self.tables = self.usc.imager.illumination_tables()
         except Exception:
@@ -438,27 +441,53 @@ class CorrectFF1Plugin(IPPlugin):
 
         return im
 
+    def _tables_for(self, tables, size):
+        """
+        tables matching an image of size, None if they can't be matched
+        Flat fields measured before a crop was set are full sensor size
+        """
+        if tables.size == size:
+            return tables
+        imager = self.usc.imager
+        try:
+            crop = imager.crop_tblr()
+            raw_wh = tuple(imager.raw_wh())
+        except Exception:
+            return None
+        if not crop or tables.size != raw_wh or tuple(
+                imager.cropped_wh()) != tuple(size):
+            return None
+        key = (id(tables), tuple(sorted(crop.items())))
+        if self._cropped_key != key:
+            self._cropped_key = key
+            self._cropped = tables.cropped(crop)
+        return self._cropped
+
     def _run(self, data_in, data_out, options={}):
         self.verbose and self.log("FF1: run")
 
         image_in = data_in["image"]
         im = image_in.to_mutable_im()
 
-        # Tables are per resolution: camera resolution / crop may have changed
-        if self.tables is not None and im.size != self.tables.size:
-            try:
-                self.tables = self.usc.imager.illumination_tables(
-                ) or self.tables
-            except Exception:
-                pass
+        # Objective / resolution / calibration may have changed (cached by file)
+        try:
+            tables = self.usc.imager.illumination_tables()
+        except Exception:
+            tables = None
+        if tables is not None:
+            self.tables = tables
         if self.tables is not None:
-            if im.size != self.tables.size:
-                raise Exception(
-                    "Calibration image size %uw x %uh but got image %uw x %uh"
-                    % (self.tables.size[0], self.tables.size[1], im.width,
-                       im.height))
+            tables = self._tables_for(self.tables, im.size)
+            if tables is None:
+                self.log(
+                    "WARNING: flat field size %uw x %uh doesn't match image "
+                    "%uw x %uh: skipping flat field correction (re-run Flat "
+                    "field)" % (self.tables.size[0], self.tables.size[1],
+                                im.width, im.height))
+                im.save(data_out["image"].get_filename(), quality=90)
+                return
             arr = np.array(im)
-            out = self.tables.apply(arr)
+            out = tables.apply(arr)
             if out.ndim == 2:
                 final_im = Image.fromarray(out).convert("RGB")
             else:
@@ -471,8 +500,11 @@ class CorrectFF1Plugin(IPPlugin):
             final_im.save(data_out["image"].get_filename(), quality=90)
             return
 
-        # Calibration must be loaded
-        assert self.ff, "FF correction requested but no calibration loaded"
+        if self.ff is None:
+            self.log("WARNING: flat field calibration file missing: skipping "
+                     "flat field correction")
+            im.save(data_out["image"].get_filename(), quality=90)
+            return
 
         if im.size != self.ff.size:
             raise Exception(

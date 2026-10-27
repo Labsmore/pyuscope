@@ -234,6 +234,23 @@ class IlluminationTables:
             return work.astype(orig_dtype)
         return work
 
+    def cropped(self, crop):
+        """
+        Tables for an image cropped by crop {"top", "bottom", "left", "right"}
+        (pixels) from the size these tables were measured at
+        """
+        def sub(table):
+            if table is None:
+                return None
+            h, w = table.shape[:2]
+            return table[crop["top"]:h - crop["bottom"],
+                         crop["left"]:w - crop["right"], ...]
+
+        return IlluminationTables(gain=sub(self.gain),
+                                  dark=sub(self.dark),
+                                  mask=sub(self.mask),
+                                  source=self.source)
+
     @staticmethod
     def _match_shape(table, work):
         table = np.asarray(table)

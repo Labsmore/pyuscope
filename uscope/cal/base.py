@@ -7,6 +7,8 @@ class ScopeKind:
     UNIT = "unit"
     OBJECTIVE = "objective"
     OBJECTIVE_IMAGER = "objective_imager"
+    # Sensor only (pixel format): independent of the optics
+    IMAGER = "imager"
 
 
 class Quality:
@@ -140,10 +142,12 @@ class Calibration:
             obj = ctx.objective_config() if ctx else None
             if obj:
                 scope["objective"] = obj.get("name")
-        if self.scope_kind == ScopeKind.OBJECTIVE_IMAGER and ctx:
+        if self.scope_kind in (ScopeKind.OBJECTIVE_IMAGER,
+                               ScopeKind.IMAGER) and ctx:
             fmt = ctx.capture_format()
             if fmt:
                 scope["pixel_format"] = fmt
+        if self.scope_kind == ScopeKind.OBJECTIVE_IMAGER and ctx:
             wh = ctx.imager_wh()
             if wh:
                 scope["wh"] = list(wh)

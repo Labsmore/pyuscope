@@ -192,6 +192,7 @@ class CalStore:
         store.load()
         store.migrate_legacy()
         store.migrate_crop_pixels()
+        store.migrate_response_scope()
         return store
 
     def subscribe(self, callback):
@@ -512,6 +513,48 @@ class CalStore:
         if migrated:
             self._notify(["imager.crop_fractions"])
         return len(migrated)
+
+    def migrate_response_scope(self):
+        """
+        imager.response used to be scoped by objective too. Drop it: the
+        response is the sensor's. Per pixel format, the newest entry wins and
+        older ones are disabled
+        Returns the number of entries changed
+        """
+        changed = []
+        with self._lock:
+            for pool in (self._user, self._factory):
+                old = [
+                    e for e in pool if e.key == "imager.response"
+                    and e.enabled and "objective" in (e.scope or {})
+                ]
+                for e in sorted(old,
+                                key=lambda e: e.measured_at or "",
+                                reverse=True):
+                    scope = {
+                        k: v
+                        for k, v in e.scope.items() if k != "objective"
+                    }
+                    ident = ("imager.response", _scope_tuple(scope))
+                    same = [
+                        x for x in pool if x is not e and x.enabled
+                        and x.identity() == ident
+                    ]
+                    if any((x.measured_at or "") >= (e.measured_at or "")
+                           for x in same):
+                        e.enabled = False
+                    else:
+                        for x in same:
+                            x.enabled = False
+                            changed.append(x)
+                        e.scope = scope
+                    changed.append(e)
+            user_changed = any(e in self._user for e in changed)
+        if user_changed:
+            self.save()
+        if changed:
+            self._notify(["imager.response"])
+        return len(changed)
 
     def migrate_um_per_pixel(self, value, source="legacy:argus.j5"):
         """One-time import of GUI-cache um_per_pixel_raw_1x."""

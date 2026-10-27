@@ -84,7 +84,9 @@ class ImagerControlThreadBase:
         new_exposure = None
         store = getattr(self.microscope, "cal_store", None)
         if store is not None:
-            entry = store.get("imager.response")
+            fmt = getattr(capim, "pixel_format", None)
+            entry = store.get("imager.response",
+                              {"pixel_format": fmt} if fmt else None)
             if entry is not None and entry.value:
                 try:
                     from uscope.cal.analysis.linearity import invert_response

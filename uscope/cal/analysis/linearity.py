@@ -69,11 +69,20 @@ def fit_response(exposures, values, min_frac=0.05, max_frac=0.90):
 def invert_response(target, model, exposure_now=None, average_now=None):
     """Exposure that should produce `target` (same units as fit values).
 
+    With exposure_now / average_now, a is rescaled from the current frame:
+    only gamma and black level carry over from the calibration, so it holds
+    for any objective / illumination / sample.
     Falls back to a simple ratio if the model is unusable.
     """
     a = float(model.get("a") or 0)
     gamma = float(model.get("gamma") or 1.0)
     b = float(model.get("black_level") or 0)
+    if exposure_now and average_now is not None and gamma > 0:
+        if average_now <= b or target <= b:
+            # At / below black level: brightness says nothing about exposure
+            return None
+        t = exposure_now * ((target - b) / (average_now - b))**(1.0 / gamma)
+        return float(t) if np.isfinite(t) and t > 0 else None
     resid = target - b
     if a <= 0 or resid <= 0 or gamma == 0:
         if exposure_now and average_now:

@@ -16,9 +16,11 @@ class ExposureLinearityCal(Calibration):
     description = (
         "Before starting, position the stage over the uniform flat field "
         "target. Sweeps exposure and fits v = a t^γ + b.")
-    scope_kind = ScopeKind.OBJECTIVE_IMAGER
+    # gamma / black level are the sensor's. a (brightness) depends on the
+    # optics and scene, so users rescale it from the current frame
+    scope_kind = ScopeKind.IMAGER
     cal_keys = ("imager.response", )
-    cal_scope_fields = ("objective", "pixel_format")
+    cal_scope_fields = ("pixel_format", )
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 45 if quality == Quality.QUICK else 120
@@ -94,9 +96,6 @@ class ExposureLinearityCal(Calibration):
             (model["gamma"], model["black_level"], model["rms"]))
         self._plot(ds, exps, means, model)
         scope = {}
-        obj = (ds.manifest.get("objective") or {}).get("name")
-        if obj:
-            scope["objective"] = obj
         imager = ds.manifest.get("imager") or {}
         if imager.get("pixel_format"):
             scope["pixel_format"] = imager["pixel_format"]

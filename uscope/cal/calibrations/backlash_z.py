@@ -142,8 +142,9 @@ class BacklashZCal(Calibration):
 
     def _plot(self, ds, series, backlash):
         try:
-            import matplotlib.pyplot as plt
-            fig, ax = plt.subplots()
+            from matplotlib.figure import Figure
+            ax = Figure().subplots()
+            fig = ax.figure
             for (direction, rep), d in series.items():
                 ax.plot(d["z"], d["s"], label="%s r%u" % (direction, rep))
             ax.set_xlabel("Z (mm)")
@@ -151,6 +152,5 @@ class BacklashZCal(Calibration):
             ax.set_title("Z backlash %0.1f um" % (backlash * 1000))
             ax.legend()
             fig.savefig(os.path.join(ds.path, "backlash_z.png"))
-            plt.close(fig)
         except Exception:
             pass

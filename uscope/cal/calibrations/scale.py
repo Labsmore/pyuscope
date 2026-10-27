@@ -187,8 +187,9 @@ class ScaleCal(Calibration):
 
     def _plot(self, ds, axes, old):
         try:
-            import matplotlib.pyplot as plt
-            fig, ax = plt.subplots()
+            from matplotlib.figure import Figure
+            ax = Figure().subplots()
+            fig = ax.figure
             ax.bar(["X", "Y"],
                    [axes["x"]["um_per_pix"], axes["y"]["um_per_pix"]])
             if old:
@@ -197,6 +198,5 @@ class ScaleCal(Calibration):
             ax.set_ylabel("um / pixel")
             fn = os.path.join(ds.path, "scale.png")
             fig.savefig(fn)
-            plt.close(fig)
         except Exception:
             pass

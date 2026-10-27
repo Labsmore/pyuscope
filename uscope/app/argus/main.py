@@ -3,7 +3,12 @@
 # Load Matplotlib before Qt and GStreamer. Mixing uv-managed Matplotlib with
 # distribution-provided native GUI bindings is sensitive to initialization
 # order and can otherwise abort while importing pyplot.
-import matplotlib.pyplot as plt  # noqa: F401
+# Plots are only saved to files. A GUI backend (gtk4agg is the default here)
+# loads GTK 4 next to Qt's GTK 3 and aborts the process
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: F401,E402
 
 from uscope.gui.gstwidget import gstwidget_main
 from uscope.util import add_bool_arg

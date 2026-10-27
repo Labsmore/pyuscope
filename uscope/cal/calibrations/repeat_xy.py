@@ -130,13 +130,13 @@ class RepeatXYCal(Calibration):
 
     def _plot(self, ds, axis, values):
         try:
-            import matplotlib.pyplot as plt
-            fig, ax = plt.subplots()
+            from matplotlib.figure import Figure
+            ax = Figure().subplots()
+            fig = ax.figure
             ax.plot(values)
             ax.set_ylabel("Offset (um)")
             ax.set_xlabel("Iteration")
             ax.set_title("Repeatability %s" % axis)
             fig.savefig(os.path.join(ds.path, "repeat_%s.png" % axis))
-            plt.close(fig)
         except Exception:
             pass

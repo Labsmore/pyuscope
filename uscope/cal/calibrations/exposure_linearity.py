@@ -116,11 +116,12 @@ class ExposureLinearityCal(Calibration):
 
     def _plot(self, ds, exps, means, model):
         try:
-            import matplotlib.pyplot as plt
+            from matplotlib.figure import Figure
             t = np.asarray(exps, dtype=float)
             pred = model["a"] * np.power(np.maximum(t, 1e-9),
                                          model["gamma"]) + model["black_level"]
-            fig, ax = plt.subplots()
+            ax = Figure().subplots()
+            fig = ax.figure
             ax.plot(exps, means, "o", label="measured")
             ax.plot(exps, pred, label="fit")
             ax.set_xlabel("Exposure")
@@ -128,6 +129,5 @@ class ExposureLinearityCal(Calibration):
             ax.set_title("γ=%0.3f" % model["gamma"])
             ax.legend()
             fig.savefig(os.path.join(ds.path, "linearity.png"))
-            plt.close(fig)
         except Exception:
             pass

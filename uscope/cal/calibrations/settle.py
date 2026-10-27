@@ -137,8 +137,9 @@ class SettleCal(Calibration):
 
     def _plot(self, ds, by):
         try:
-            import matplotlib.pyplot as plt
-            fig, ax = plt.subplots()
+            from matplotlib.figure import Figure
+            ax = Figure().subplots()
+            fig = ax.figure
             for (axis, rep), d in by.items():
                 v = np.asarray(d["v"], dtype=float)
                 v = v - v[-1]
@@ -147,6 +148,5 @@ class SettleCal(Calibration):
             ax.set_ylabel("Offset from final")
             ax.legend()
             fig.savefig(os.path.join(ds.path, "settle.png"))
-            plt.close(fig)
         except Exception:
             pass

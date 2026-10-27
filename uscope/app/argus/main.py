@@ -247,6 +247,9 @@ class MainWindow(AMainWindow):
         self.enableRtspServer.setVisible(expert)
         self.displayAdvancedMovement.setVisible(expert)
         self.displayAdvancedMovementTriggered()
+        self.displayAdvancedObjective.setVisible(expert)
+        self.displayAdvancedObjectiveTriggered()
+        self.mainTab.camera_resolution_widget.show_advanced(expert)
         all_tabs = list(self.ac.tabs.items())
         for name, tab in all_tabs:
             if tab not in (self.machineTab, self.calibrateTab, self.batchTab,
@@ -611,7 +614,8 @@ class MainWindow(AMainWindow):
 
     def displayAdvancedObjectiveTriggered(self):
         self.ac.mainTab.objective_widget.show_advanced(
-            bool(self.displayAdvancedObjective.isChecked()))
+            self.expertView.isChecked()
+            and bool(self.displayAdvancedObjective.isChecked()))
 
     """
     def full_hide(self):

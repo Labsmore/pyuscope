@@ -520,6 +520,9 @@ class CameraResolutionWidget(AWidget):
                                (usc_imager.crop_tblr() or "none",
                                 usc_imager.scalar()))
 
+    def show_advanced(self, visible):
+        self.size_l.setVisible(visible)
+
     def update_enabled(self):
         self.resolution_cb.setEnabled(self.selectable and not self.busy)
 

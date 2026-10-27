@@ -303,8 +303,6 @@ class SnapshotViewerTab(ArgusTab):
         self.preview = ImagePreview()
         self.preview.zoomChanged.connect(self.update_zoom_label)
 
-        self.dir_label = QLabel()
-        self.dir_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.info_label = QLabel()
         self.info_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.zoom_label = QLabel()
@@ -335,7 +333,10 @@ class SnapshotViewerTab(ArgusTab):
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.addWidget(self.dir_label)
+        # Owned by the Main tab (Panorama shares its file name / options)
+        main_tab = getattr(self.ac, "mainTab", None)
+        if main_tab is not None:
+            left_layout.addWidget(main_tab.imaging_widget)
         left_layout.addWidget(self.list)
         hl = QHBoxLayout()
         for pb in (self.refresh_pb, self.open_dir_pb, self.open_pb,
@@ -396,7 +397,8 @@ class SnapshotViewerTab(ArgusTab):
             self.watcher.removePaths(self.watcher.directories())
         directory = os.path.abspath(directory)
         self.directory = directory
-        self.dir_label.setText(directory)
+        self.open_dir_pb.setToolTip(
+            "Open snapshot directory in file manager\n%s" % directory)
         if os.path.isdir(directory):
             self.watcher.addPath(directory)
         self.refresh()

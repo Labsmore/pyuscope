@@ -1386,7 +1386,7 @@ class ImagingTaskWidget(AWidget):
         layout.addWidget(self.snapshot_pb)
         layout.addWidget(self.video_record_widget)
 
-        gb = QGroupBox("Imaging")
+        gb = QGroupBox()
         gb.setLayout(layout)
 
         layoutW = QVBoxLayout()
@@ -1734,7 +1734,7 @@ class MainTab(ArgusTab):
             layout.addWidget(self.objective_widget)
             layout.addWidget(self.camera_resolution_widget)
             layout.addWidget(self.motion_widget)
-            layout.addWidget(self.imaging_widget)
+            # imaging_widget is shown in the Snapshots tab
             layout.addWidget(self.log_widget, 1)
 
             widget = QWidget()

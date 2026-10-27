@@ -79,6 +79,14 @@ class Calibration:
     # Setup / verification step: nothing to apply. GUI offers Evaluate
     # (options off) and Evaluate + tune (selected options on)
     evaluate_only = False
+    # Calibration store keys this writes: GUI shows factory / per-unit / new
+    cal_keys = ()
+    # Scope fields ("objective", "wh", "pixel_format") of cal_keys entries
+    cal_scope_fields = ()
+    # Entries carry the measurement median (extra) / std: GUI shows them
+    cal_stats = False
+    # GUI offers Global or one objective (option "objective": name or None)
+    objective_target = False
     needs_z = False
     needs_fiducial = False
     needs_dark = False
@@ -95,6 +103,18 @@ class Calibration:
 
     def option_values(self, ctx):
         return {opt.key: self.option(ctx, opt.key) for opt in self.options}
+
+    def cal_key_scopes(self, current, objective=None):
+        """
+        (key, scope) the GUI shows: the entries that apply now
+        current: {"objective", "objectives", "wh", "pixel_format", "axes"}
+        objective: Applies to selection (objective_target), None => global
+        """
+        scope = {
+            k: current[k]
+            for k in self.cal_scope_fields if current.get(k) is not None
+        }
+        return [(key, scope) for key in self.cal_keys]
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 60.0

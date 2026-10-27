@@ -6,6 +6,7 @@ Used by Imager scale, XY backlash and XY repeatability
 Black background with white dot
 I used a piece of anodized aluminum w/ paint marker dot
 Should fill about 1/3 to 1/6 of image width
+A 20x objective is generally recommended
 
 Turn off auto brightness before starting test
 Make sure the white dot is saturated clearly vs background
@@ -34,3 +35,21 @@ Evaluate + tune first runs the selected tuning steps:
 
 Re-run it after changing objective, illumination or target
 Scripting: fiducial_check(auto_exposure=True, autofocus=True)
+
+Imager scale
+------------
+
+Applies to selects what gets calibrated:
+  * Global (default): measures the active objective and stores the 1x scale
+    (optics.um_per_pixel_raw_1x). Every objective's um/pixel and field of
+    view are derived from it, its magnification and the global
+    magnification scalar
+  * An objective: stores um/pixel for that objective only
+    (optics.objective_um_per_pixel). If it isn't the active objective it is
+    selected and you are asked to install it when the run starts. It replaces
+    the derived value, the global magnification scalar and any um_per_pixel
+    in microscope.j5. Factory reset removes it and goes back to the global
+    scale
+
+A dot sized for one magnification may be too small or large at another:
+run the Fiducial check with each objective

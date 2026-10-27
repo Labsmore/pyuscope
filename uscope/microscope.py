@@ -400,8 +400,10 @@ class Microscope:
             if hasattr(self.motion, "reconfigure_backlash"):
                 self.motion.reconfigure_backlash()
         # Crop changes the field of view
-        if keys & {"kinematics.tsettle_motion", "imager.crop_fractions"
-                   } and self.objectives:
+        if keys & {
+                "kinematics.tsettle_motion", "imager.crop_fractions",
+                "optics.objective_um_per_pixel"
+        } and self.objectives:
             self.objectives.recalculate_db()
         if keys & {"imager.illumination", "imager.dark"}:
             from uscope.cal.analysis.illumination import IlluminationTables

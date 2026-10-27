@@ -17,9 +17,15 @@ from uscope.cal.store import CalEntry
 class FlatFieldCal(Calibration):
     name = "flat_field"
     title = "Flat field"
-    description = "Grid-average a uniform target into a per-pixel gain map."
+    description = (
+        "Before starting, position the stage over the lower left of the "
+        "uniform calibration target: the grid moves up and right from there, "
+        "covering about 3 (quick) or 6.5 (full) fields of view each way. "
+        "Grid-averages the target into a per-pixel gain map.")
     scope_kind = ScopeKind.OBJECTIVE_IMAGER
     soft_requires = ("dark_frame", )
+    cal_keys = ("imager.illumination", )
+    cal_scope_fields = ("objective", "wh")
     needs_flat = True
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):

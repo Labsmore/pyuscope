@@ -16,6 +16,8 @@ class SettleCal(Calibration):
     title = "Motion settle"
     description = "Time after a move until the image stops changing."
     scope_kind = ScopeKind.OBJECTIVE
+    cal_keys = ("kinematics.tsettle_motion", )
+    cal_scope_fields = ("objective", )
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 40 if quality == Quality.QUICK else 90

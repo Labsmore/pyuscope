@@ -22,10 +22,38 @@ def _mean_without_outliers(vals):
 class ScaleCal(Calibration):
     name = "scale"
     title = "Imager scale"
-    description = "Measure um/pixel by moving a fiducial a known stage distance."
+    description = (
+        "Measure um/pixel by moving a fiducial a known stage distance. "
+        "Global calibrates the 1x scale all objectives are derived from; "
+        "selecting an objective calibrates only that objective.")
     scope_kind = ScopeKind.UNIT
     soft_requires = ("fiducial", )
     needs_fiducial = True
+    cal_keys = ("optics.um_per_pixel_raw_1x", "optics.objective_um_per_pixel")
+    objective_target = True
+
+    def cal_key_scopes(self, current, objective=None):
+        if objective:
+            return [("optics.objective_um_per_pixel", {
+                "objective": objective
+            })]
+        return [("optics.um_per_pixel_raw_1x", {})]
+
+    def _target_objective(self, ctx):
+        """Make the requested objective active. Returns it or None (global)"""
+        target = ctx.option(self.name, "objective")
+        if not target:
+            return None
+        if target != ctx.active_objective():
+            ctx.select_objective(target)
+            ans = ctx.prompt(
+                "Swap objective",
+                "Install '%s', focus on the fiducial, then continue." %
+                target,
+                buttons=("Continue", "Cancel"))
+            if ans == "Cancel":
+                raise RuntimeError("User cancelled")
+        return target
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 40 if quality == Quality.QUICK else 180
@@ -45,6 +73,7 @@ class ScaleCal(Calibration):
         return Check("Objective selected", True, obj.get("name", ""))
 
     def collect(self, ctx, ds, quality=Quality.FULL):
+        target = self._target_objective(ctx)
         obj = ctx.objective_config()
         moves = 10 if quality == Quality.QUICK else 50
         plus_minus = obj["x_view"] * 0.15
@@ -52,6 +81,8 @@ class ScaleCal(Calibration):
             "n_moves": moves,
             "plus_minus_mm": plus_minus,
             "delta_mm": plus_minus * 2,
+            # None => global (1x) calibration
+            "target_objective": target,
         }
         ds.manifest["objective"] = obj
         ds.save_manifest()
@@ -167,16 +198,37 @@ class ScaleCal(Calibration):
         ok = True
         if um_per_pix_old and abs(obj_um - um_per_pix_old) / um_per_pix_old > 0.25:
             ok = False
-        entry = CalEntry(
-            key="optics.um_per_pixel_raw_1x",
-            value=float(new_um_native_1x),
-            unit="um",
-            std=float(std),
-            n=int(axes["x"]["n"] + axes["y"]["n"]),
-            extra={"native_wh": native_wh} if native_wh else None,
-        )
-        msg = "um/pixel %0.4f (raw 1x %0.4f, native 1x %0.4f)" % (
-            obj_um, new_um_raw_1x, new_um_native_1x)
+        target = j.get("params", {}).get("target_objective")
+        if target:
+            if obj.get("name") != target:
+                return Result(self.name,
+                              ok=False,
+                              message="Measured %s, expected objective %s" %
+                              (obj.get("name"), target))
+            new_um_native = obj_um * soft * native_scalar
+            values["um_per_pixel_native"] = new_um_native
+            entry = CalEntry(
+                key="optics.objective_um_per_pixel",
+                value=float(new_um_native),
+                scope={"objective": target},
+                unit="um",
+                std=float(std * soft * native_scalar),
+                n=int(axes["x"]["n"] + axes["y"]["n"]),
+                extra={"native_wh": native_wh} if native_wh else None,
+            )
+            msg = "%s um/pixel %0.4f (native %0.4f)" % (target, obj_um,
+                                                         new_um_native)
+        else:
+            entry = CalEntry(
+                key="optics.um_per_pixel_raw_1x",
+                value=float(new_um_native_1x),
+                unit="um",
+                std=float(std),
+                n=int(axes["x"]["n"] + axes["y"]["n"]),
+                extra={"native_wh": native_wh} if native_wh else None,
+            )
+            msg = "um/pixel %0.4f (raw 1x %0.4f, native 1x %0.4f)" % (
+                obj_um, new_um_raw_1x, new_um_native_1x)
         self._plot(ds, axes, um_per_pix_old)
         return Result(self.name,
                       values=values,

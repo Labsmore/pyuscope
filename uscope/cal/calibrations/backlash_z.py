@@ -16,6 +16,10 @@ class BacklashZCal(Calibration):
     description = "Hysteresis between up and down focus peaks."
     scope_kind = ScopeKind.UNIT
     needs_z = True
+    cal_keys = ("motion.backlash", )
+
+    def cal_key_scopes(self, current, objective=None):
+        return [("motion.backlash", {"axis": "z"})]
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 50 if quality == Quality.QUICK else 140

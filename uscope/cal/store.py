@@ -265,7 +265,12 @@ class CalStore:
                 out = [e for e in out if e.enabled]
             return out
 
-    def get(self, key, scope=None, include_disabled=False):
+    def get(self,
+            key,
+            scope=None,
+            include_disabled=False,
+            include_user=True,
+            include_factory=True):
         """Best matching entry for key+scope, or None.
 
         Among matching enabled entries, the most specific scope wins.
@@ -276,9 +281,11 @@ class CalStore:
         best_spec = -1
         best_user = False
         with self._lock:
-            layered = [(e, True) for e in self._user] + [
-                (e, False) for e in self._factory
-            ]
+            layered = []
+            if include_user:
+                layered += [(e, True) for e in self._user]
+            if include_factory:
+                layered += [(e, False) for e in self._factory]
         for e, is_user in layered:
             if e.key != key:
                 continue

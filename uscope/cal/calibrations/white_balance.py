@@ -45,6 +45,7 @@ class WhiteBalanceCal(Calibration):
                    "For cameras without RGB gain control (ex: UVC).")
     scope_kind = ScopeKind.UNIT
     needs_flat = True
+    cal_keys = ("imager.white_balance", )
 
     roi_fraction = 0.5
     normalize = "green"

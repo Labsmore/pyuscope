@@ -11,6 +11,12 @@ class ParfocalCal(Calibration):
     description = "Z offset of each objective versus a reference. Auto-Z apply is off by default."
     scope_kind = ScopeKind.OBJECTIVE
     needs_z = True
+    cal_keys = ("optics.z_offset", )
+
+    def cal_key_scopes(self, current, objective=None):
+        return [("optics.z_offset", {
+            "objective": name
+        }) for name in current.get("objectives") or []]
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         n = 1

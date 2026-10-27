@@ -13,9 +13,14 @@ from uscope.cal.store import CalEntry
 class DarkFrameCal(Calibration):
     name = "dark_frame"
     title = "Dark frame"
-    description = "Median stack with light blocked; flags hot and stuck pixels."
+    description = (
+        "Before starting, block all light: cap the objective or turn the "
+        "illumination fully off and shade the sample from room light. "
+        "Captures a median stack and flags hot and stuck pixels.")
     scope_kind = ScopeKind.OBJECTIVE_IMAGER
     needs_dark = True
+    cal_keys = ("imager.dark", )
+    cal_scope_fields = ("objective", "wh", "pixel_format")
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 20 if quality == Quality.QUICK else 60
@@ -29,14 +34,6 @@ class DarkFrameCal(Calibration):
 
     def collect(self, ctx, ds, quality=Quality.FULL):
         n = 8 if quality == Quality.QUICK else 24
-        ans = ctx.prompt(
-            "Block the light",
-            "Cover the objective or turn illumination fully off, then continue.",
-            buttons=("Continue", "Skip"))
-        if ans == "Skip":
-            ds.manifest["params"] = {"skipped": True, "n": 0}
-            ds.save_manifest()
-            return
         ds.manifest["params"] = {"n": n}
         ds.save_manifest()
         for i in range(n):

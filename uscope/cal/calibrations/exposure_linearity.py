@@ -13,8 +13,12 @@ from uscope.cal.store import CalEntry
 class ExposureLinearityCal(Calibration):
     name = "exposure_linearity"
     title = "Exposure linearity"
-    description = "Sweep exposure on a fixed scene and fit v = a t^γ + b."
+    description = (
+        "Before starting, position the stage over the uniform flat field "
+        "target. Sweeps exposure and fits v = a t^γ + b.")
     scope_kind = ScopeKind.OBJECTIVE_IMAGER
+    cal_keys = ("imager.response", )
+    cal_scope_fields = ("objective", "pixel_format")
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 45 if quality == Quality.QUICK else 120

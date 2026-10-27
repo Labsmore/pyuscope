@@ -13,7 +13,8 @@ from uscope.cal.context import CalContext
 from uscope.cal.report import write_report
 from PIL import ImageStat
 
-DEFAULT_SET = ("scale", "backlash_xy", "repeat_xy", "dark_frame", "flat_field")
+# No dark_frame: it needs the light blocked (run it from Calibrate)
+DEFAULT_SET = ("scale", "backlash_xy", "repeat_xy", "flat_field")
 
 
 class Plugin(ScriptingPlugin):

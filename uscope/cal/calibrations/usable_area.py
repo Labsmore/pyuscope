@@ -17,6 +17,8 @@ class UsableAreaCal(Calibration):
     description = "Suggest a crop from the flat-field image circle."
     scope_kind = ScopeKind.UNIT
     soft_requires = ("flat_field", )
+    cal_keys = ("imager.crop_fractions", )
+    cal_scope_fields = ("objective", )
 
     def __init__(self, per_objective=False):
         """

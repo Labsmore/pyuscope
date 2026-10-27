@@ -222,6 +222,11 @@ class MicroscopeObjectives:
             if name in self.objectives:
                 raise ValueError(f"Objective '{name}' duplicated. Check there isn't another objective with the same Series and Magnification, or the same name.")
             self.objectives[name] = objective
+        self._explicit_um_per_pixel = {
+            name
+            for name, objective in self.objectives.items()
+            if "um_per_pixel" in objective
+        }
 
         # Now apply system specific sizing / calibration
         self.scale_objectives_resolution()
@@ -233,7 +238,42 @@ class MicroscopeObjectives:
 
         self.check_db()
         self.scale_mag()
+        self.apply_objective_um_per_pixel()
         self.check_db()
+
+    def apply_objective_um_per_pixel(self):
+        """
+        Per-objective measured scale (optics.objective_um_per_pixel) replaces
+        the derived / microscope.j5 value, including the global scalar
+        """
+        imager = self.microscope.usc.imager
+        optics = self.microscope.usc.optics
+        to_final = imager.hardware_resolution_scalar() * imager.scalar()
+        final_w, final_h = imager.final_wh()
+        store = getattr(self.microscope, "cal_store", None)
+        # name => um_per_pixel at native resolution without the store entry
+        self.um_per_pixel_native_nominal = {}
+        # name => "objective" (explicit in config) or "global"
+        self.um_per_pixel_nominal_source = {}
+        self.um_per_pixel_calibrated = set()
+        for name, objective in self.objectives.items():
+            self.um_per_pixel_native_nominal[
+                name] = objective["um_per_pixel"] * to_final
+            self.um_per_pixel_nominal_source[name] = (
+                "objective" if name in self._explicit_um_per_pixel else "global")
+            if not store:
+                continue
+            entry = store.get("optics.objective_um_per_pixel",
+                              {"objective": name})
+            if entry is None or not entry.scope.get("objective"):
+                continue
+            um_per_pixel = optics.cal_entry_um_per_pixel_native(
+                entry) / to_final
+            objective["um_per_pixel"] = um_per_pixel
+            # um to mm
+            objective["x_view"] = final_w * um_per_pixel / 1000
+            objective["y_view"] = final_h * um_per_pixel / 1000
+            self.um_per_pixel_calibrated.add(name)
 
     def set_global_scalar(self, magnification, recalculate=True):
         """
@@ -272,8 +312,8 @@ class ObjectiveState:
 
     # Calibration keys that change the computed objective DB
     CAL_KEYS = {
-        "optics.um_per_pixel_raw_1x", "kinematics.tsettle_motion",
-        "imager.crop_fractions"
+        "optics.um_per_pixel_raw_1x", "optics.objective_um_per_pixel",
+        "kinematics.tsettle_motion", "imager.crop_fractions"
     }
 
     def __init__(self, microscope, log=None):
@@ -366,6 +406,21 @@ class ObjectiveState:
         """Settle time (s) for name ignoring the calibration store"""
         with self.lock:
             return self._objectives().tsettle_motion_nominal.get(name)
+
+    def um_per_pixel_native_nominal(self, name):
+        """um/pixel at native resolution ignoring the per-objective calibration"""
+        with self.lock:
+            return self._objectives().um_per_pixel_native_nominal.get(name)
+
+    def um_per_pixel_nominal_source(self, name):
+        """Where the nominal um/pixel comes from: "objective" or "global" """
+        with self.lock:
+            return self._objectives().um_per_pixel_nominal_source.get(name)
+
+    def um_per_pixel_calibrated(self, name):
+        """True if name uses a per-objective scale calibration"""
+        with self.lock:
+            return name in self._objectives().um_per_pixel_calibrated
 
     def view_um(self):
         """(width, height) of the final image in um"""

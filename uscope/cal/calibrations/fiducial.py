@@ -54,7 +54,7 @@ class FiducialCal(Calibration):
     title = "Fiducial check"
     description = ("Set up and verify the dot target used by imager scale and "
                    "XY backlash / repeatability: contrast, size, centering, "
-                   "focus.")
+                   "focus. A 20x objective is generally recommended.")
     scope_kind = ScopeKind.UNIT
     needs_fiducial = True
     evaluate_only = True

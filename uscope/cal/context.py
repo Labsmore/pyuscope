@@ -98,6 +98,17 @@ class CalContext:
             return None
         return self.microscope.get_objectives().get_config(name)
 
+    def active_objective(self):
+        if self.plugin is not None:
+            return self.plugin.get_active_objective()
+        return self.microscope.get_active_objective()
+
+    def select_objective(self, name):
+        if self.plugin is not None:
+            self.plugin.set_active_objective(name)
+        else:
+            self.microscope.set_active_objective(name)
+
     def objectives(self):
         if self.plugin is not None:
             return self.plugin.get_objectives_config()

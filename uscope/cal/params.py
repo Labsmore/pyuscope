@@ -55,6 +55,10 @@ class CalParam:
     def nominal_extra(self, microscope, scope, name):
         return None
 
+    def nominal_label(self, microscope, scope):
+        """Where the nominal value comes from"""
+        return "microscope.j5 default"
+
     def effective(self, microscope, scope):
         """Value the system currently uses for scope"""
         entry = microscope.cal_store.get(self.key, scope)
@@ -83,6 +87,10 @@ class CalParam:
             return json.dumps(value, sort_keys=True)
         return str(value)
 
+    def format_table(self, value):
+        """Without unit, fixed decimals (see FloatParam.decimals) to line up"""
+        return self.format(value)
+
     def format_unit(self, value):
         s = self.format(value)
         if value is not None and s and self.unit:
@@ -93,6 +101,13 @@ class CalParam:
 class FloatParam(CalParam):
     minimum = None
     maximum = None
+    # Decimal places in tables (zero padded so a column lines up)
+    decimals = 4
+
+    def format_table(self, value):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return "%0.*f" % (self.decimals, value)
+        return super().format_table(value)
 
     def parse(self, text):
         val = float(text)
@@ -109,6 +124,22 @@ class FieldsParam(CalParam):
     fields: [(name, label, type)]
     """
     fields = ()
+    # Decimal places of float fields in tables
+    decimals = 4
+
+    def format_table(self, value):
+        if value is None:
+            return ""
+        fields = self.get_fields(value)
+        parts = []
+        for name, label, _type in self.fields:
+            v = fields.get(name)
+            if v is None:
+                v = "?"
+            elif isinstance(v, float):
+                v = "%0.*f" % (self.decimals, v)
+            parts.append("%s %s" % (label, v))
+        return ", ".join(parts)
 
     def get_fields(self, value):
         """value => {name: number}"""
@@ -156,7 +187,8 @@ class UmPerPixelParam(FloatParam):
             "resolution referenced to a 1x objective. Scaled to the selected "
             "camera resolution. Each objective's um/pixel and field of view are "
             "derived from this, the objective magnification and the global "
-            "magnification scalar. Measured by Imager scale.")
+            "magnification scalar unless the objective has its own Objective "
+            "scale. Measured by Imager scale.")
     minimum = 1e-9
 
     def nominal(self, microscope, scope):
@@ -164,6 +196,9 @@ class UmPerPixelParam(FloatParam):
             return microscope.usc.optics.um_per_pixel_native_1x_nominal()
         except Exception:
             return None
+
+    def nominal_label(self, microscope, scope):
+        return "microscope.j5 default"
 
     def effective(self, microscope, scope):
         return microscope.usc.optics.um_per_pixel_native_1x()
@@ -181,6 +216,37 @@ class UmPerPixelParam(FloatParam):
         raw_w, raw_h = imager.raw_wh()
         return "%0.6g um/pix at the current %ux%u" % (
             value / imager.hardware_resolution_scalar(), raw_w, raw_h)
+
+
+class ObjectiveUmPerPixelParam(UmPerPixelParam):
+    key = "optics.objective_um_per_pixel"
+    title = "Objective scale (native pixel)"
+    scope_field = "objective"
+    help = ("Measured um/pixel of this objective at the camera's native "
+            "resolution, scaled to the selected camera resolution. Replaces "
+            "the value derived from the global scale, the magnification "
+            "scalar and any um_per_pixel in microscope.j5. Remove it to use "
+            "the global scale again. Measured by Imager scale with this "
+            "objective selected.")
+
+    def nominal(self, microscope, scope):
+        return microscope.objective_state.um_per_pixel_native_nominal(
+            scope["objective"])
+
+    def nominal_label(self, microscope, scope):
+        if microscope.objective_state.um_per_pixel_nominal_source(
+                scope["objective"]) == "objective":
+            return "objective um_per_pixel in microscope.j5"
+        return "derived from the global scale"
+
+    def effective(self, microscope, scope):
+        config = microscope.objective_state.full_config().get(
+            scope["objective"])
+        if config is None:
+            return None
+        imager = microscope.usc.imager
+        return config["um_per_pixel"] * imager.hardware_resolution_scalar(
+        ) * imager.scalar()
 
 
 class ZOffsetParam(FloatParam):
@@ -251,6 +317,7 @@ class SettleParam(FloatParam):
     help = ("Wait after a move before capturing. Nominal value is scaled "
             "from the objective NA. Measured by Motion settle.")
     minimum = 0.0
+    decimals = 3
 
     def nominal(self, microscope, scope):
         return microscope.objective_state.tsettle_motion_nominal(
@@ -320,6 +387,7 @@ class WhiteBalanceParam(FieldsParam):
             "for cameras without RGB gain control. Measured by White "
             "balance.")
     fields = (("r", "R", float), ("g", "G", float), ("b", "B", float))
+    decimals = 3
 
     def get_fields(self, value):
         gains = (value or {}).get("gains") or [None, None, None]
@@ -355,6 +423,7 @@ class SoftwareGainParam(FloatParam):
             "balance. 1.0 => off.")
     minimum = 0.01
     maximum = 100.0
+    decimals = 3
 
     def nominal(self, microscope, scope):
         return microscope.usc.imager.software_gain(nominal=True)
@@ -386,6 +455,7 @@ class IlluminationParam(InfoParam):
 
 PARAMS = [
     UmPerPixelParam(),
+    ObjectiveUmPerPixelParam(),
     ZOffsetParam(),
     BacklashParam(),
     SettleParam(),

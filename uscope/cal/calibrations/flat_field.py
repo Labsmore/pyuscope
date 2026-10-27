@@ -10,8 +10,37 @@ from uscope.cal.analysis.illumination import (
     gain_map,
     stack_median,
 )
-from uscope.cal.base import Calibration, Check, Quality, Result, ScopeKind
+from uscope.cal.base import CalOption, Calibration, Check, Quality, Result, ScopeKind
 from uscope.cal.store import CalEntry
+
+# Auto exposure: bright end of the target this fraction of full scale
+LEVEL_PCT = 99.5
+LEVEL_TARGET = 0.75
+# but no more than this fraction of pixels clipped
+CLIP_LEVEL = 0.98
+CLIP_MAX_FRAC = 0.001
+
+
+def _clamp(v, rng):
+    if rng is None:
+        return max(1, v)
+    return max(rng[0], min(rng[1], v))
+
+
+def raw_levels(cap):
+    """(LEVEL_PCT percentile, clipped fraction) of a capture, 0 to 1"""
+    arr = cap.data if cap.data is not None else np.asarray(cap.image)
+    if cap.bit_depth:
+        full = float((1 << cap.bit_depth) - 1)
+    elif arr.dtype == np.uint16:
+        full = 65535.0
+    else:
+        full = 255.0
+    if arr.ndim == 3:
+        arr = arr.max(axis=2)
+    arr = arr[::4, ::4].astype(np.float32) / full
+    return (float(np.percentile(arr, LEVEL_PCT)),
+            float(np.mean(arr >= CLIP_LEVEL)))
 
 
 class FlatFieldCal(Calibration):
@@ -27,6 +56,12 @@ class FlatFieldCal(Calibration):
     cal_keys = ("imager.illumination", )
     cal_scope_fields = ("objective", "wh")
     needs_flat = True
+    options = (CalOption(
+        "auto_exposure", "Exposure", True,
+        "Before the grid, set exposure so the bright end of the target is "
+        "about %u%% of full scale without clipping. Turns off the camera's "
+        "auto exposure so every image uses the same exposure" %
+        (LEVEL_TARGET * 100)), )
 
     def estimate_seconds(self, ctx, quality=Quality.FULL):
         return 80 if quality == Quality.QUICK else 250
@@ -51,10 +86,17 @@ class FlatFieldCal(Calibration):
             "y_sites": sites,
             "x_pitch": x_pitch,
             "y_pitch": y_pitch,
+            "options": self.option_values(ctx),
         }
         ds.manifest["objective"] = obj
+        ds.manifest["exposure_start"] = ctx.exposure()
         ds.save_manifest()
         origin = ctx.save_origin()
+        if self.option(ctx, "auto_exposure"):
+            ctx.progress(0.0, "Auto exposure")
+            self.auto_expose(ctx)
+            ds.manifest["exposure"] = ctx.exposure()
+            ds.save_manifest()
         total = sites * sites
         i = 0
         for row in range(sites):
@@ -76,6 +118,55 @@ class FlatFieldCal(Calibration):
                 i += 1
                 ctx.progress(i / total, "FF %u/%u" % (i, total))
         ds.save_manifest()
+
+    def _settled_capture(self, ctx):
+        ctx.wait_imaging_ok()
+        ctx.sleep(0.3)
+        # The frame in flight may predate the last setting change
+        ctx.image()
+        return ctx.image_captured(mode="raw")
+
+    def auto_expose(self, ctx, max_iter=8):
+        """
+        Adjust exposure so the target is bright but not clipped (raw data)
+        Returns the final exposure or None
+        """
+        exp = ctx.exposure()
+        if exp is None:
+            if ctx.get_auto_exposure() is not None:
+                ctx.log("Camera has no manual exposure: using its auto "
+                        "exposure")
+                ctx.set_auto_exposure(True)
+                ctx.sleep(2.0)
+            else:
+                ctx.log("Camera has no exposure control: skipping")
+            return None
+        if ctx.get_auto_exposure():
+            ctx.log("Turning off camera auto exposure")
+            ctx.set_auto_exposure(False)
+        rng = ctx.exposure_range()
+        for _i in range(max_iter):
+            ctx.check_running()
+            level, clipped = raw_levels(self._settled_capture(ctx))
+            ctx.log("  exposure %s: level %0.3f, clipped %0.4f" %
+                    (exp, level, clipped))
+            if clipped > CLIP_MAX_FRAC:
+                factor = 0.5 if level >= CLIP_LEVEL else min(
+                    0.9, LEVEL_TARGET / max(level, 1e-3))
+            elif abs(level - LEVEL_TARGET) < 0.05:
+                break
+            else:
+                factor = min(4.0,
+                             max(0.25, LEVEL_TARGET / max(level, 1e-3)))
+            new = int(round(_clamp(exp * factor, rng)))
+            if new == exp:
+                ctx.log("  exposure limit reached")
+                break
+            ctx.set_exposure(new)
+            exp = new
+        else:
+            ctx.log("  exposure did not converge")
+        return exp
 
     def analyze(self, ds, log=None):
         log = log or (lambda s: None)

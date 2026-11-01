@@ -73,6 +73,30 @@ class SessionGeometry:
             self.log(f"ERROR: failed to apply crop: {type(e).__name__}: {e}")
         return False
 
+    def set_crop_enabled(self, enabled):
+        """
+        Turn the crop (camera ROI) on / off without changing its configuration
+        Off: full raw_wh() frames (ex: to measure the usable sensor area)
+        Returns True if the geometry changed
+        Raises GeometryBusy (ex: scan running); the setting is unchanged then
+        """
+        if self.vidpip is not None and not hasattr(self.vidpip,
+                                                   "reconfigure_geometry"):
+            raise ValueError("Camera source %s can't change crop at runtime" %
+                             (self.usc.imager.source(), ))
+        imager = self.usc.imager
+        old = imager.crop_enabled
+        imager.crop_enabled = bool(enabled)
+        try:
+            return self.reconfigure_geometry()
+        except GeometryBusy:
+            imager.crop_enabled = old
+            raise
+        except Exception:
+            imager.crop_enabled = old
+            self.apply_crop()
+            raise
+
     def geometry_changed(self):
         """
         Refresh everything that depends on the image size

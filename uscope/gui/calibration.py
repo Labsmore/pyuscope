@@ -42,6 +42,7 @@ from uscope.threads import ShutdownPhase
 from uscope.gui.scripting import QtScriptHost, exec_prompt
 from uscope.gui.widgets import ArgusTab
 from uscope.cal import params as cal_params
+from uscope.cal.analysis import track
 from uscope.cal.base import Quality, session_root
 from uscope.cal.registry import all_cals, get as get_cal
 from uscope.cal.session import CalSession
@@ -777,6 +778,20 @@ class CalRunWidget(QWidget):
             cb.setToolTip(opt.tooltip)
             self.option_cbs[opt.key] = cb
             row.addWidget(cb)
+        self.track_cb = None
+        if cal.needs_fiducial:
+            row.addWidget(QLabel("Target"))
+            self.track_cb = QComboBox()
+            self.track_cb.setToolTip(
+                "Fiducial dot: white dot on a black background (default). "
+                "Stage features: track the texture in view (stage surface, "
+                "sample) when no fiducial is available or to check against "
+                "the raw stage. Shared by all fiducial calibrations")
+            for mode in track.MODES:
+                self.track_cb.addItem(track.LABELS[mode], mode)
+            self.track_cb.currentIndexChanged.connect(
+                lambda _i: self.tab.set_track_mode(self.track_mode()))
+            row.addWidget(self.track_cb)
         self.target_cb = None
         if cal.objective_target:
             row.addWidget(QLabel("Applies to"))
@@ -866,7 +881,25 @@ class CalRunWidget(QWidget):
         ret = {k: tune and cb.isChecked() for k, cb in self.option_cbs.items()}
         if self.target_cb is not None:
             ret["objective"] = self.target_objective()
-        return {self.name: ret}
+        ret = {self.name: ret}
+        # Required calibrations run along with this one track the same target
+        if self.track_cb is not None:
+            for n in self.names():
+                if get_cal(n).needs_fiducial:
+                    ret.setdefault(n, {})[track.OPTION] = self.track_mode()
+        return ret
+
+    def track_mode(self):
+        if self.track_cb is None:
+            return track.FIDUCIAL
+        return self.track_cb.currentData()
+
+    def set_track_mode(self, mode):
+        if self.track_cb is None:
+            return
+        self.track_cb.blockSignals(True)
+        self.track_cb.setCurrentIndex(max(self.track_cb.findData(mode), 0))
+        self.track_cb.blockSignals(False)
 
     def target_objective(self):
         """Objective selected in Applies to, None => global"""
@@ -986,6 +1019,9 @@ class CalRunWidget(QWidget):
             cb.setEnabled(not mine)
         if self.target_cb is not None:
             self.target_cb.setEnabled(not mine)
+        if self.track_cb is not None:
+            # Shared: don't change it under a running calibration
+            self.track_cb.setEnabled(other is None)
         for pb in self.run_pbs:
             pb.setEnabled(other is None)
         if other is not None and not mine:
@@ -1208,6 +1244,11 @@ class CalibrateTab(ArgusTab):
         self.running_page = page
         for other in self.pages.values():
             other.update_buttons()
+
+    def set_track_mode(self, mode):
+        """Fiducial calibrations all track the same target"""
+        for page in self.pages.values():
+            page.set_track_mode(mode)
 
     def _shutdown_request(self, phase):
         if phase == ShutdownPhase.INITIAL and self.running_page is not None:

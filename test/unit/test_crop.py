@@ -350,6 +350,110 @@ class TestPrecedence(unittest.TestCase):
         del self.j["crop_fractions"]
         self.assertIsNone(im.crop_tblr())
 
+    def test_crop_disabled(self):
+        im = self.im
+        im.crop_enabled = False
+        self.assertIsNone(im.crop_tblr())
+        self.assertEqual(im.cropped_wh(), (1000, 800))
+        self.assertEqual(im.final_wh(), (1000, 800))
+        # Configuration is unchanged
+        self.assertEqual(im.crop_tblr(nominal=True)["left"], 10)
+        im.crop_enabled = True
+        self.assertEqual(im.cropped_wh(), (980, 800))
+
+
+class _CropCtx:
+    """CalContext stand-in recording camera ROI changes"""
+    def __init__(self, crop_enabled=True):
+        self.crop = crop_enabled
+        self.crop_changes = []
+        self.crop_during_capture = []
+
+    def crop_enabled(self):
+        return self.crop
+
+    def set_crop_enabled(self, enabled):
+        self.crop = enabled
+        self.crop_changes.append(enabled)
+
+    def log(self, _msg):
+        pass
+
+    def objective_config(self):
+        return {"name": "10X"}
+
+    def check_running(self):
+        pass
+
+    def wait_imaging_ok(self):
+        pass
+
+    def image(self):
+        pass
+
+    def sleep(self, _t):
+        pass
+
+    def image_captured(self, mode=None):
+        self.crop_during_capture.append(self.crop)
+        return self
+
+    def save(self, fn):
+        open(fn, "w").close()
+
+
+class TestUsableAreaCrop(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def collect(self, ctx):
+        from uscope.cal.calibrations.usable_area import UsableAreaCal
+        from uscope.cal.dataset import Dataset
+        ds = Dataset.create(self.tmp,
+                            "usable_area",
+                            meta={"imager": {
+                                "crop": {
+                                    "left": 10
+                                }
+                            }})
+        UsableAreaCal().collect(ctx, ds)
+        return ds
+
+    def test_crop_disabled_while_capturing(self):
+        ctx = _CropCtx()
+        ds = self.collect(ctx)
+        self.assertEqual(ctx.crop_during_capture, [False] * 3)
+        self.assertEqual(ctx.crop_changes, [False, True])
+        self.assertIsNone(ds.manifest["imager"]["crop"])
+
+    def test_crop_already_disabled(self):
+        ctx = _CropCtx(crop_enabled=False)
+        self.collect(ctx)
+        self.assertEqual(ctx.crop_changes, [])
+
+    def test_cropped_flat_field_not_reused(self):
+        from uscope.cal.dataset import Dataset
+        ff = Dataset.create(self.tmp,
+                            "flat_field",
+                            meta={"imager": {
+                                "crop": {
+                                    "left": 10
+                                }
+                            }})
+        open(os.path.join(ff.path, "ff.npz"), "w").close()
+        ctx = _CropCtx()
+        ds = self.collect(ctx)
+        self.assertNotIn("from", ds.manifest["params"])
+        self.assertEqual(len(ds.captures()), 3)
+
+        ff.manifest["imager"]["crop"] = None
+        ff.save_manifest()
+        ds = self.collect(_CropCtx())
+        self.assertEqual(ds.manifest["params"]["from"], ff.path)
+
 
 class TestStoreMigration(unittest.TestCase):
     def setUp(self):

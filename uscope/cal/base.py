@@ -90,6 +90,7 @@ class Calibration:
     # GUI offers Global or one objective (option "objective": name or None)
     objective_target = False
     needs_z = False
+    # Tracks a target: fiducial dot or stage features (option "track")
     needs_fiducial = False
     needs_dark = False
     needs_flat = False

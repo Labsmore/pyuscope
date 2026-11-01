@@ -263,7 +263,7 @@
   * HDR flow improvements
   * Mock microscope improvements
 
-## 4.7.0
+## 4.7.0 (WIP dev release)
   * Compatible with
     * gst-plugin-toupcam: v0.7.0
   * Calibration suite (uscope/cal/, Argus Calibration tab)
@@ -283,6 +283,10 @@
       centering, focus, jitter) with suggested fixes, optional auto exposure
       and autofocus. Recommended before scale, XY backlash, XY repeatability
       (scripting: fiducial_check())
+    * Target: fiducial dot (default) or stage features. Stage features track
+      the texture in view (phase correlation) when no fiducial is available
+      or to check against the raw stage. Fiducial check scores texture,
+      exposure and repeating patterns in this mode
   * Capture pixel format: 8 bit RGB, 16 bit RGB, 8 / 16 bit sensor raw
     * Negotiated with the camera through gstreamer caps
     * Config: imager.format sets the default

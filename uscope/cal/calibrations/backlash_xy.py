@@ -1,5 +1,5 @@
 """
-XY backlash from a fiducial, compensation disabled
+XY backlash from a fiducial (or stage features), compensation disabled
 
 Run the Fiducial check first: backlash is a few um, so centroid noise from a
 low contrast or out of focus dot dominates the result
@@ -9,7 +9,7 @@ import os
 
 import numpy as np
 
-from uscope.cal.analysis.centroid import find_centroid_fn
+from uscope.cal.analysis import track
 from uscope.cal.calibrations.fiducial import fiducial_preflight
 from uscope.cal.analysis.fitting import distance, invert_linear, linear_fit
 from uscope.cal.base import Calibration, Check, Quality, Result, ScopeKind
@@ -43,7 +43,7 @@ class BacklashXYCal(Calibration):
         return [
             Check("Objective selected", bool(obj),
                   obj.get("name") if obj else "Select an objective"),
-            fiducial_preflight(ctx),
+            fiducial_preflight(ctx, track.ctx_mode(ctx, self.name)),
         ]
 
     def collect(self, ctx, ds, quality=Quality.FULL):
@@ -59,6 +59,7 @@ class BacklashXYCal(Calibration):
             "n_moves": n_moves,
             "n_repeat": repeat,
             "step_size": step,
+            track.OPTION: track.ctx_mode(ctx, self.name),
         }
         ds.manifest["objective"] = obj
         ds.save_manifest()
@@ -99,6 +100,7 @@ class BacklashXYCal(Calibration):
         um_per_pix = obj.get("um_per_pixel") or 1.0
         params = ds.manifest.get("params") or {}
         step = params.get("step_size") or {}
+        mode = track.ds_mode(ds)
         pj = {}
         entries = []
         for axis in "xy":
@@ -109,11 +111,12 @@ class BacklashXYCal(Calibration):
                               message="No captures for axis %s" % axis)
             # stepi => repeat => (x, y) um
             points = {}
-            for r in recs:
-                try:
-                    x, y = find_centroid_fn(ds.capture_abspath(r))
-                except ValueError:
+            poss = track.positions([ds.capture_abspath(r) for r in recs],
+                                   mode)
+            for r, pos in zip(recs, poss):
+                if pos is None:
                     continue
+                x, y = pos
                 points.setdefault(r.get("stepi", 0),
                                   {})[r.get("repeat", 0)] = (x * um_per_pix,
                                                              -y * um_per_pix)

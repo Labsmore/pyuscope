@@ -1,5 +1,6 @@
 """
-Imager scale: um per pixel from a known stage move of a fiducial
+Imager scale: um per pixel from a known stage move of a fiducial (or stage
+features)
 
 Run the Fiducial check first: the dot must be high contrast and centered
 enough to stay in frame during the +/- 15% field of view moves
@@ -9,7 +10,7 @@ import os
 
 import numpy as np
 
-from uscope.cal.analysis.centroid import find_centroid_fn
+from uscope.cal.analysis import track
 from uscope.cal.base import Calibration, Quality, Result, ScopeKind
 from uscope.cal.store import CalEntry
 
@@ -23,7 +24,8 @@ class ScaleCal(Calibration):
     name = "scale"
     title = "Imager scale"
     description = (
-        "Measure um/pixel by moving a fiducial a known stage distance. "
+        "Measure um/pixel by moving a fiducial (or stage features) a known "
+        "stage distance. "
         "Global calibrates the 1x scale all objectives are derived from; "
         "selecting an objective calibrates only that objective.")
     scope_kind = ScopeKind.UNIT
@@ -62,7 +64,7 @@ class ScaleCal(Calibration):
         from uscope.cal.calibrations.fiducial import fiducial_preflight
         return [
             self._check_obj(ctx.objective_config()),
-            fiducial_preflight(ctx)
+            fiducial_preflight(ctx, track.ctx_mode(ctx, self.name))
         ]
 
     @staticmethod
@@ -83,10 +85,18 @@ class ScaleCal(Calibration):
             "delta_mm": plus_minus * 2,
             # None => global (1x) calibration
             "target_objective": target,
+            track.OPTION: track.ctx_mode(ctx, self.name),
         }
         ds.manifest["objective"] = obj
         ds.save_manifest()
         origin = ctx.save_origin()
+        # Stage features reference: each side is then a 15% field of view
+        # match instead of plus vs minus (30%)
+        ctx.image_captured().save(ds.capture_path("origin.tif"))
+        ds.manifest["captures"].append({
+            "fn": "images/origin.tif",
+            "side": "origin",
+        })
         for axis in "xy":
             for movei in range(moves):
                 ctx.check_running()
@@ -126,6 +136,9 @@ class ScaleCal(Calibration):
         if not delta_um:
             return Result(self.name, ok=False, message="Missing delta_mm")
 
+        mode = track.ds_mode(ds)
+        origin = ds.captures(side="origin")
+        ref_fn = ds.capture_abspath(origin[0]) if origin else None
         axes = {}
         for axis in "xy":
             plus = {
@@ -137,13 +150,16 @@ class ScaleCal(Calibration):
                 for r in ds.captures(axis=axis, side="minus")
             }
             keys = sorted(set(plus) & set(minus))
+            poss = track.positions(
+                [ds.capture_abspath(plus[k]) for k in keys] +
+                [ds.capture_abspath(minus[k]) for k in keys],
+                mode,
+                ref_fn=ref_fn)
             ums = []
-            for k in keys:
-                try:
-                    xp, yp = find_centroid_fn(ds.capture_abspath(plus[k]))
-                    xm, ym = find_centroid_fn(ds.capture_abspath(minus[k]))
-                except ValueError:
+            for pp, pm in zip(poss[:len(keys)], poss[len(keys):]):
+                if pp is None or pm is None:
                     continue
+                (xp, yp), (xm, ym) = pp, pm
                 delta_pix = ((xp - xm)**2 + (yp - ym)**2)**0.5
                 if delta_pix <= 0:
                     continue

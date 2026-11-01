@@ -5,7 +5,9 @@ Click on the map to move the stage there
 """
 
 from uscope.gui.widgets import ArgusTab
+from uscope.microscope import MicroscopeStop, StopEvent
 from uscope.minimap import MapCoords, MinimapStack, nice_mm_per_pix, DEFAULT_MAX_BYTES
+from uscope.minimap import explore_points, selection_to_centers, xy2p_roi, xy3p_roi
 from uscope.threads import ShutdownPhase
 from uscope.scan_runner import ScanRunnerListener
 
@@ -44,11 +46,26 @@ TSETTLE_MIN = 0.1
 MOVING_Z = 100.0
 # Mouse movement in view pixels below which a press / release is a click
 CLICK_SLOP = 4
+# (label, mode, help)
+CLICK_MODES = [
+    ("Go", "go", "Click to move there. Drag to pan, wheel to zoom"),
+    ("Explore", "explore",
+     "Drag to select an area to quickly image. Middle drag to pan, wheel to zoom"
+     ),
+    ("XY2P", "xy2p",
+     "Drag to set the XY2P scan area. Middle drag to pan, wheel to zoom"),
+    ("XY3P", "xy3p",
+     "Drag to set the XY3P scan area. Middle drag to pan, wheel to zoom"),
+]
+# Only needs to cover dead reckoning / backlash error at map resolution
+EXPLORE_OVERLAP = 0.05
 
 
 class MinimapView(QGraphicsView):
     # Scene coordinates
     clicked = pyqtSignal(float, float)
+    # Scene coordinates, select mode only
+    selected = pyqtSignal(QRectF)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -60,6 +77,25 @@ class MinimapView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
         self.press_pos = None
+        # Left drag selects a region instead of panning
+        self.select_mode = False
+        self.sel_start = None
+        # Middle drag pans in any mode
+        self.pan_pos = None
+
+        pen = QPen(QColor(0, 255, 255))
+        pen.setCosmetic(True)
+        pen.setWidth(2)
+        self.roi_item = self.scene().addPolygon(QPolygonF(), pen)
+        self.roi_item.setZValue(999)
+        self.roi_item.setVisible(False)
+        pen = QPen(QColor(255, 255, 255))
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        self.sel_item = self.scene().addRect(QRectF(), pen,
+                                             QBrush(QColor(255, 255, 255, 40)))
+        self.sel_item.setZValue(1001)
+        self.sel_item.setVisible(False)
         # (mm_per_pix, tu, tv) => QGraphicsPixmapItem
         self.tile_items = {}
 
@@ -133,8 +169,9 @@ class MinimapView(QGraphicsView):
         """rect: QRectF in scene coordinates"""
         if rect is None or rect.isEmpty():
             return
-        self.setSceneRect(rect.adjusted(-rect.width(), -rect.height(),
-                                        rect.width(), rect.height()))
+        self.setSceneRect(
+            rect.adjusted(-rect.width(), -rect.height(), rect.width(),
+                          rect.height()))
         self.fitInView(rect, Qt.KeepAspectRatio)
 
     def ensure_scene_rect(self, rect):
@@ -153,12 +190,65 @@ class MinimapView(QGraphicsView):
         factor = 1.25 if event.angleDelta().y() > 0 else 1 / 1.25
         self.scale(factor, factor)
 
+    def set_roi(self, points):
+        """points: scene (u, v) polygon or None"""
+        if points is None:
+            self.roi_item.setVisible(False)
+            return
+        self.roi_item.setPolygon(QPolygonF([QPointF(u, v) for u, v in points]))
+        self.roi_item.setVisible(True)
+
+    def set_select_mode(self, select):
+        self.select_mode = select
+        self.sel_start = None
+        self.sel_item.setVisible(False)
+        self.setDragMode(
+            QGraphicsView.NoDrag if select else QGraphicsView.ScrollHandDrag)
+
     def mousePressEvent(self, event):
+        if event.button() == Qt.MiddleButton:
+            self.pan_pos = event.pos()
+            return
+        if self.select_mode and event.button() == Qt.LeftButton:
+            self.press_pos = event.pos()
+            self.sel_start = self.mapToScene(event.pos())
+            self.sel_item.setRect(QRectF(self.sel_start, self.sel_start))
+            self.sel_item.setVisible(True)
+            return
         if event.button() == Qt.LeftButton:
             self.press_pos = event.pos()
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event):
+        if self.pan_pos is not None:
+            delta = event.pos() - self.pan_pos
+            self.pan_pos = event.pos()
+            hbar = self.horizontalScrollBar()
+            vbar = self.verticalScrollBar()
+            hbar.setValue(hbar.value() - delta.x())
+            vbar.setValue(vbar.value() - delta.y())
+            return
+        if self.sel_start is not None:
+            self.sel_item.setRect(
+                QRectF(self.sel_start,
+                       self.mapToScene(event.pos())).normalized())
+            return
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MiddleButton:
+            self.pan_pos = None
+            return
+        if self.sel_start is not None and event.button() == Qt.LeftButton:
+            rect = QRectF(self.sel_start,
+                          self.mapToScene(event.pos())).normalized()
+            delta = event.pos() - self.press_pos
+            self.sel_start = None
+            self.press_pos = None
+            self.sel_item.setVisible(False)
+            if delta.manhattanLength() > CLICK_SLOP:
+                self.selected.emit(rect)
+            return
         super().mouseReleaseEvent(event)
         if event.button() != Qt.LeftButton or self.press_pos is None:
             return
@@ -198,6 +288,10 @@ class MinimapScanListener(QObject, ScanRunnerListener):
 class MinimapTab(ArgusTab):
     # dict from capture thread
     frameReady = pyqtSignal(dict)
+    # dict from explore task
+    exploreFrame = pyqtSignal(dict)
+    # status string from explore task
+    exploreDone = pyqtSignal(str)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -225,6 +319,12 @@ class MinimapTab(ArgusTab):
         self.last_mm_per_pix = None
         self.fit_pending = False
         self.frameReady.connect(self.frame_ready)
+        # StopEvent while an explore is running
+        self.explore_se = None
+        self.exploreFrame.connect(self.explore_frame)
+        self.exploreDone.connect(self.explore_done)
+        # Planner ROI last drawn: (mode, corners, fov_wh)
+        self.last_roi = None
 
         layout = QVBoxLayout()
 
@@ -243,9 +343,18 @@ class MinimapTab(ArgusTab):
         self.resolution_cb = QComboBox()
         for label, _mm_per_pix in RESOLUTIONS:
             self.resolution_cb.addItem(label)
-        self.resolution_cb.currentIndexChanged.connect(
-            self.resolution_changed)
+        self.resolution_cb.currentIndexChanged.connect(self.resolution_changed)
         hl.addWidget(self.resolution_cb)
+        hl.addWidget(QLabel("Click"))
+        self.mode_cb = QComboBox()
+        for label, _mode, _help in CLICK_MODES:
+            self.mode_cb.addItem(label)
+        self.mode_cb.setToolTip(
+            "Go: move there\n"
+            "Explore: quickly image a dragged area to fill in the map\n"
+            "XY2P / XY3P: set the panorama scan area by dragging")
+        self.mode_cb.currentIndexChanged.connect(self.mode_changed)
+        hl.addWidget(self.mode_cb)
         hl.addStretch()
         layout.addLayout(hl)
 
@@ -261,30 +370,53 @@ class MinimapTab(ArgusTab):
         self.clear_pb = QPushButton("Clear")
         self.clear_pb.clicked.connect(self.clear)
         hl.addWidget(self.clear_pb)
+        self.stop_pb = QPushButton("Stop explore")
+        self.stop_pb.clicked.connect(self.explore_stop)
+        self.stop_pb.setEnabled(False)
+        hl.addWidget(self.stop_pb)
         hl.addStretch()
         layout.addLayout(hl)
 
         self.view = MinimapView()
         self.view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.view.clicked.connect(self.map_clicked)
+        self.view.selected.connect(self.map_selected)
         layout.addWidget(self.view)
 
         self.status_label = QLabel("")
         layout.addWidget(self.status_label)
-        layout.addWidget(
-            QLabel("Click to move there. Drag to pan, wheel to zoom"))
+        self.help_label = QLabel("")
+        layout.addWidget(self.help_label)
 
         self.setLayout(layout)
+        self.mode_changed()
         self.update_status()
 
     def _cache_save(self, cachej):
         cachej["minimap"] = {
             "enable": self.enable_cb.isChecked(),
+            "click_mode": self.click_mode(),
         }
 
     def _cache_load(self, cachej):
         j = cachej.get("minimap", {})
         self.enable_cb.setChecked(j.get("enable", True))
+        modes = [mode for _label, mode, _help in CLICK_MODES]
+        mode = j.get("click_mode", "go")
+        if mode in modes:
+            self.mode_cb.setCurrentIndex(modes.index(mode))
+
+    def click_mode(self):
+        return CLICK_MODES[self.mode_cb.currentIndex()][1]
+
+    def mode_changed(self):
+        self.help_label.setText(CLICK_MODES[self.mode_cb.currentIndex()][2])
+        self.view.set_select_mode(self.click_mode() != "go")
+        self.last_roi = None
+        self.update_roi()
+
+    def exploring(self):
+        return self.explore_se is not None
 
     def enabled(self):
         return self.stack is not None
@@ -328,6 +460,9 @@ class MinimapTab(ArgusTab):
             self.view.update_tiles(layer, layer.pop_dirty())
 
     def free_map(self):
+        self.explore_stop()
+        self.last_roi = None
+        self.view.set_roi(None)
         self.generation += 1
         self.pasted_pos = None
         if self.stack is not None:
@@ -399,6 +534,8 @@ class MinimapTab(ArgusTab):
             return
         if not self.ac.is_idle():
             return
+        if self.click_mode() != "go":
+            return
         # Don't move off into the unknown: stay near what we've seen
         bounds = self.scene_bounds()
         if bounds is None or self.last_fov is None:
@@ -413,6 +550,239 @@ class MinimapTab(ArgusTab):
                     self.ac.usc.motion.format_positions(pos))
         # backlash compensation is applied by the motion HAL
         self.ac.motion_thread.move_absolute(pos)
+
+    def map_selected(self, rect):
+        if not self.enabled():
+            return
+        xa, ya = self.coords.map_to_stage(rect.left(), rect.top())
+        xb, yb = self.coords.map_to_stage(rect.right(), rect.bottom())
+        x0, x1 = min(xa, xb), max(xa, xb)
+        y0, y1 = min(ya, yb), max(ya, yb)
+        mode = self.click_mode()
+        if mode == "explore":
+            self.explore_selected(x0, y0, x1, y1)
+        elif mode in ("xy2p", "xy3p"):
+            self.planner_selected(mode, x0, y0, x1, y1)
+
+    def planner_selected(self, mode, x0, y0, x1, y1):
+        fov_w, fov_h = self.fov_wh()
+        cx0, cy0, cx1, cy1 = selection_to_centers(x0, y0, x1, y1, fov_w, fov_h)
+        panorama = self.ac.panoramaTab
+        if mode == "xy2p":
+            panorama.set_xy2p_corners({
+                "ll": {
+                    "x": cx0,
+                    "y": cy0
+                },
+                "ur": {
+                    "x": cx1,
+                    "y": cy1
+                },
+            })
+        else:
+            corners = {
+                "ll": {
+                    "x": cx0,
+                    "y": cy0
+                },
+                "ul": {
+                    "x": cx0,
+                    "y": cy1
+                },
+                "lr": {
+                    "x": cx1,
+                    "y": cy0
+                },
+            }
+            pos = self.ac.motion_thread.get_pos_cache() or {}
+            if "z" in pos:
+                for corner in corners.values():
+                    corner["z"] = pos["z"]
+            panorama.set_xy3p_corners(corners)
+        self.ac.log("Minimap: %s scan area set to %0.3f x %0.3f mm" %
+                    (mode.upper(), x1 - x0, y1 - y0))
+        self.last_roi = None
+        self.update_roi()
+
+    def update_roi(self):
+        """Show the scan area of the planner the click mode edits"""
+        mode = self.click_mode()
+        if not self.enabled() or mode not in ("xy2p", "xy3p"):
+            self.view.set_roi(None)
+            return
+        panorama = getattr(self.ac, "panoramaTab", None)
+        if panorama is None:
+            return
+        widget = {
+            "xy2p": panorama.planner_widget_xy2p,
+            "xy3p": panorama.planner_widget_xy3p,
+        }[mode]
+        try:
+            corners = widget.peek_corners()
+            fov_wh = self.fov_wh()
+        except Exception:
+            return
+        key = (mode, corners, fov_wh)
+        if key == self.last_roi:
+            return
+        self.last_roi = key
+        if corners is None:
+            self.view.set_roi(None)
+            return
+        if mode == "xy2p":
+            points = xy2p_roi(corners["ll"], corners["ur"], *fov_wh)
+        else:
+            points = xy3p_roi(corners["ll"], corners["ul"], corners["lr"],
+                              *fov_wh)
+        self.view.set_roi([self.coords.stage_to_map(x, y) for x, y in points])
+
+    def clamp_soft_limits(self, points):
+        try:
+            limits = self.ac.motion_thread.motion.get_soft_limits()
+        except Exception:
+            return points
+        mins = limits.get("mins", {})
+        maxs = limits.get("maxs", {})
+        ret = []
+        for x, y in points:
+            if "x" in mins:
+                x = max(x, mins["x"])
+            if "x" in maxs:
+                x = min(x, maxs["x"])
+            if "y" in mins:
+                y = max(y, mins["y"])
+            if "y" in maxs:
+                y = min(y, maxs["y"])
+            ret.append((x, y))
+        return ret
+
+    def explore_selected(self, x0, y0, x1, y1):
+        if self.exploring():
+            self.ac.log("Minimap: explore already running")
+            return
+        if self.ac.is_planner_running():
+            self.ac.log("Minimap: can't explore while scan is running")
+            return
+        if not self.ac.is_idle():
+            return
+        if self.ac.imager is None:
+            return
+        fov_w, fov_h = self.fov_wh()
+        planner_j = self.ac.usc.usj.get("planner", {})
+        serpentine = planner_j.get("xy-serpentine")
+        points = explore_points(
+            x0,
+            y0,
+            x1,
+            y1,
+            fov_w,
+            fov_h,
+            EXPLORE_OVERLAP,
+            reverse_x=planner_j.get("xy-pattern") == "x+:x-",
+            serpentine=True if serpentine is None else serpentine)
+        points = self.clamp_soft_limits(points)
+        cols = len(set(x for x, _y in points))
+        rows = len(set(y for _x, y in points))
+        # Planner adds the objective's settle time on top of the system's
+        tsettle_extra = self.ac.objective_config().get("tsettle_motion", 0.0)
+        tsettle = self.ac.kinematics.tsettle_motion + tsettle_extra
+        ret = QMessageBox.question(
+            self, "Explore?",
+            "Explore %0.2f x %0.2f mm?\n\n%u images (%u cols x %u rows)\n"
+            "At least %0.0f seconds" %
+            (x1 - x0, y1 - y0, len(points), cols, rows, len(points) * tsettle),
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        if ret != QMessageBox.Yes:
+            return
+        # State may have changed while the dialog was up
+        if self.exploring() or self.ac.is_planner_running(
+        ) or not self.ac.is_idle() or not self.enabled():
+            return
+        mm_per_pix = self.mm_per_pix()
+        args = {
+            "points": points,
+            "generation": self.generation,
+            "mm_per_pix": mm_per_pix,
+            "downscaler": self.stack.layer(mm_per_pix),
+            "x_view": self.ac.objective_config()["x_view"],
+            "tsettle_extra": tsettle_extra,
+        }
+        self.explore_se = StopEvent(self.ac.microscope)
+        self.stop_pb.setEnabled(True)
+        self.mode_cb.setEnabled(False)
+        self.ac.joystick_disable()
+        self.ac.log("Minimap: exploring %u positions" % len(points))
+        se = self.explore_se
+        self.ac.task_thread.offload(lambda ac: self.explore_run(ac, se, args))
+
+    def explore_run(self, ac, se, args):
+        """Task thread: visit each position and grab a single frame"""
+        points = args["points"]
+        status = "done"
+        try:
+            with se:
+                for i, (x, y) in enumerate(points):
+                    se.poll()
+                    # Same path as the planner: motion HAL backlash compensates
+                    ac.motion_thread.move_absolute({
+                        "x": x,
+                        "y": y
+                    },
+                                                   block=True)
+                    se.poll()
+                    ac.kinematics.wait_motion()
+                    if args["tsettle_extra"] > 0:
+                        time.sleep(args["tsettle_extra"])
+                    ac.kinematics.wait_imaging_ok()
+                    capim = ac.imager.get(recover_errors=False, timeout=5.0)
+                    w, h = capim.image.size
+                    fov_w = args["x_view"]
+                    small = args["downscaler"].downscale(
+                        capim.image, fov_w, fov_w * h / w)
+                    self.exploreFrame.emit({
+                        "small": small,
+                        "xy": (x, y),
+                        "i": i,
+                        "n": len(points),
+                        "generation": args["generation"],
+                        "mm_per_pix": args["mm_per_pix"],
+                        "x_view": args["x_view"],
+                    })
+        except MicroscopeStop:
+            status = "stopped"
+        except Exception as e:
+            traceback.print_exc()
+            status = "failed: %s" % (e, )
+        try:
+            self.exploreDone.emit(status)
+        except RuntimeError:
+            # GUI already torn down
+            pass
+
+    def explore_frame(self, j):
+        self.status_label.setText("Explore %u / %u" % (j["i"] + 1, j["n"]))
+        if j["generation"] != self.generation or not self.enabled():
+            return
+        if self.ac.objective_config()["x_view"] != j["x_view"]:
+            return
+        layer = self.stack.layer(j["mm_per_pix"])
+        self.stack.paste(layer, j["small"], *j["xy"])
+        self.update_view_tiles()
+        bounds = self.scene_bounds()
+        if bounds:
+            self.view.ensure_scene_rect(bounds)
+
+    def explore_done(self, status):
+        self.explore_se = None
+        self.stop_pb.setEnabled(False)
+        self.mode_cb.setEnabled(True)
+        self.ac.joystick_enable()
+        self.ac.log("Minimap: explore %s" % (status, ))
+        self.update_status()
+
+    def explore_stop(self):
+        if self.explore_se is not None:
+            self.explore_se.event.set()
 
     def tsettle(self):
         kinematics = self.ac.microscope.kinematics
@@ -444,6 +814,7 @@ class MinimapTab(ArgusTab):
             self.update_status()
         self.last_fov = self.coords.fov_map_rect(pos["x"], pos["y"], *fov_wh)
         self.view.set_fov(self.last_fov)
+        self.update_roi()
         xy = (pos["x"], pos["y"])
         if self.fit_pending:
             self.fit_pending = False
@@ -463,6 +834,9 @@ class MinimapTab(ArgusTab):
             self.last_z = z
             self.tpos_changed = now
         if self.capture_thread is not None:
+            return
+        # Explore owns the camera and pastes its own frames
+        if self.exploring():
             return
         if now < self.tbackoff:
             return
@@ -597,6 +971,7 @@ class MinimapTab(ArgusTab):
     def _shutdown_request(self, phase):
         if phase == ShutdownPhase.FINAL:
             self.generation += 1
+            self.explore_stop()
 
     def _shutdown_join(self):
         thread = self.capture_thread

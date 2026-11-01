@@ -10,7 +10,7 @@ import random
 
 import numpy as np
 
-from uscope.cal.analysis.centroid import find_centroid_fn
+from uscope.cal.analysis import track
 from uscope.cal.calibrations.fiducial import fiducial_preflight
 from uscope.cal.analysis.fitting import distance
 from uscope.cal.base import Calibration, Check, Quality, Result, ScopeKind
@@ -19,7 +19,8 @@ from uscope.cal.base import Calibration, Check, Quality, Result, ScopeKind
 class RepeatXYCal(Calibration):
     name = "repeat_xy"
     title = "XY repeatability"
-    description = "How tightly the stage returns to a fiducial after random moves."
+    description = ("How tightly the stage returns to a fiducial (or stage "
+                   "features) after random moves.")
     scope_kind = ScopeKind.UNIT
     requires = ("scale", )
     soft_requires = ("fiducial", )
@@ -33,7 +34,7 @@ class RepeatXYCal(Calibration):
         return [
             Check("Objective selected", bool(obj),
                   obj.get("name") if obj else "Select an objective"),
-            fiducial_preflight(ctx),
+            fiducial_preflight(ctx, track.ctx_mode(ctx, self.name)),
         ]
 
     def collect(self, ctx, ds, quality=Quality.FULL):
@@ -45,6 +46,7 @@ class RepeatXYCal(Calibration):
             "n_moves": n,
             "backlash": backlash,
             "max_random_offset": max_rand,
+            track.OPTION: track.ctx_mode(ctx, self.name),
         }
         ds.manifest["objective"] = obj
         ds.save_manifest()
@@ -72,15 +74,16 @@ class RepeatXYCal(Calibration):
         log = log or (lambda s: None)
         obj = ds.manifest.get("objective") or {}
         um_per_pix = obj.get("um_per_pixel") or 1.0
+        mode = track.ds_mode(ds)
         pj = {}
         for axis in "xy":
             recs = ds.captures(axis=axis)
             xs, ys = [], []
-            for r in recs:
-                try:
-                    x, y = find_centroid_fn(ds.capture_abspath(r))
-                except ValueError:
+            for pos in track.positions([ds.capture_abspath(r) for r in recs],
+                                       mode):
+                if pos is None:
                     continue
+                x, y = pos
                 xs.append(x * um_per_pix)
                 ys.append(y * um_per_pix)
             if len(xs) < 3:

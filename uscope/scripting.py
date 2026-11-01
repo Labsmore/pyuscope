@@ -794,6 +794,20 @@ class ScriptingPlugin:
         else:
             self.imager().set_capture_format(fmt)
 
+    def imager_get_crop_enabled(self):
+        """
+        True if the configured crop (camera ROI, imager.crop_fractions) is applied
+        """
+        return self.session.usc.imager.crop_enabled
+
+    def imager_set_crop_enabled(self, enabled):
+        """
+        Turn the crop (camera ROI) on / off. Off captures the full sensor
+        The camera is restarted if the image size changes
+        Temporary: wrap in try/finally to restore it when your script is done
+        """
+        self.session.set_crop_enabled(enabled)
+
     def image_captured(self, wait_imaging_ok=True, mode=None):
         """
         Like image() but return the full CapturedImage object
@@ -835,12 +849,17 @@ class ScriptingPlugin:
     def fiducial_check(self,
                        auto_exposure=False,
                        autofocus=False,
-                       quality="quick"):
+                       quality="quick",
+                       track="fiducial"):
         """
-        Check the fiducial dot (white dot on black) used by the imager scale
-        and XY backlash / repeatability calibrations
-        auto_exposure: set exposure so the dot is saturated, background dark
-        autofocus: autofocus on the dot first
+        Check the target used by the imager scale and XY backlash /
+        repeatability calibrations
+        track: "fiducial" (white dot on black) or "features" (stage /
+        sample texture, when no fiducial is available or to check against
+        the raw stage)
+        auto_exposure: fiducial: set exposure so the dot is saturated,
+        background dark. features: bright but not clipped
+        autofocus: autofocus on the target first
         Returns the Result: .ok, .message, .values (levels, contrast, ...),
         .extra["issues"] (problems with suggested fixes)
         """
@@ -855,6 +874,7 @@ class ScriptingPlugin:
                              name: {
                                  "auto_exposure": auto_exposure,
                                  "autofocus": autofocus,
+                                 "track": track,
                              }
                          })
         cal_session = CalSession(self.session.microscope, [name],

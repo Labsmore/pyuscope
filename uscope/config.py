@@ -107,6 +107,9 @@ class USCImager:
         #    raise ValueError("width/height required")
         # Set by the video pipeline (Argus can override imager.format)
         self.active_capture_format = None
+        # False: ignore the configured crop (camera ROI), use the full sensor
+        # Runtime only, see SessionGeometry.set_crop_enabled()
+        self.crop_enabled = True
         self._crop_pixels_hinted = False
         self.cache_constants()
 
@@ -206,9 +209,11 @@ class USCImager:
         top/bottom/left/right
         nominal: ignore the calibration store (microscope.j5 value only)
 
-        Returns either None (no crop) or a dict with 4 keys
+        Returns either None (no crop or crop_enabled is False) or a dict with 4 keys
         """
         from uscope.imager import crop
+        if not self.crop_enabled and not nominal:
+            return None
         fractions = self.crop_fractions(nominal=nominal)
         if fractions is None:
             return None

@@ -688,6 +688,20 @@ class PlannerWidget(AWidget):
     def _post_ui_init(self):
         self.fill_minmax()
 
+    def peek_corners(self):
+        """
+        Corner field of view centers as {name: (x, y)}
+        None if any is unset / invalid. Doesn't log: safe to poll
+        """
+        ret = OrderedDict()
+        for name, widgets in self.corner_widgets.items():
+            try:
+                ret[name] = (float(widgets["x_le"].text().replace(" ", "")),
+                             float(widgets["y_le"].text().replace(" ", "")))
+            except ValueError:
+                return None
+        return ret
+
     # Thread safety to bring back to GUI thread for GUI operations
     def emit_click_corner(self, corner_name, done=None):
         self.click_corner.emit((corner_name, done))
@@ -933,6 +947,16 @@ class XYPlanner2PWidget(PlannerWidget):
 
     def get_corner_move_pos(self, corner_name):
         return self.get_corner_widget_pos(corner_name)
+
+    def set_corners(self, corners):
+        """
+        corners: "ll" / "ur" => {"x", "y"} field of view centers
+        """
+        for corner_name, pos in corners.items():
+            widgets = self.corner_widgets[corner_name]
+            for axis in "xy":
+                widgets[axis + "_le"].setText(
+                    self.ac.usc.motion.format_position(axis, pos[axis]))
 
     def get_corner_planner_pos(self, corner_name):
         pos = self.get_corner_widget_pos(corner_name)
@@ -1864,6 +1888,10 @@ class PanoramaTab(ArgusTab):
         self.planner_widget_xy3p.set_corners(corners)
         self.planner_widget_tabs.setCurrentWidget(self.planner_widget_xy3p)
 
+    def set_xy2p_corners(self, corners):
+        self.planner_widget_xy2p.set_corners(corners)
+        self.planner_widget_tabs.setCurrentWidget(self.planner_widget_xy2p)
+
     def _cache_save(self, cachej):
         cachej["panorama"] = {
             "planner_tab": self.planner_widget_tabs.currentIndex(),
@@ -1929,17 +1957,82 @@ class ImagerTab(ArgusTab):
             widget.setLayout(layout)
             return widget
 
+        def advanced_widget():
+            layout = QGridLayout()
+            row = 0
+
+            self.roi_cb = QCheckBox("Enable camera ROI")
+            self.roi_cb.setToolTip(
+                "Crop to the usable sensor area (imager.crop_fractions). "
+                "Off: full sensor. Not saved: on at startup")
+            layout.addWidget(self.roi_cb, row, 0)
+            self.roi_l = QLabel("")
+            layout.addWidget(self.roi_l, row, 1)
+            row += 1
+
+            layout.setRowStretch(row, 1)
+            layout.setColumnStretch(1, 1)
+            widget = QWidget()
+            widget.setLayout(layout)
+            return widget
+
         self.capture_tabs = QTabWidget()
         self.capture_tabs.addTab(hdr_widget(), "HDR")
         if self.stacking_widget:
             self.capture_tabs.addTab(self.stacking_widget, "Stacking")
         self.capture_tabs.addTab(self.stabilization_widget, "Stabilization")
+        # Expert view only, see show_advanced()
+        self.advanced_widget = advanced_widget()
+        self.capture_tabs.addTab(self.advanced_widget, "Advanced")
         self.capture_tabs.setSizePolicy(QSizePolicy.Preferred,
                                         QSizePolicy.Maximum)
         self.layout.addWidget(self.capture_tabs)
         self.layout.addWidget(self.ac.control_scroll)
 
         self.setLayout(self.layout)
+
+    def _post_ui_init(self):
+        self.roi_cb.toggled.connect(self.roi_toggled)
+        # Also follows calibrations that temporarily disable the ROI
+        self.ac.imageGeometryChanged.connect(self.refresh_roi)
+        self.refresh_roi()
+
+    def show_advanced(self, visible):
+        index = self.capture_tabs.indexOf(self.advanced_widget)
+        if visible and index < 0:
+            self.capture_tabs.addTab(self.advanced_widget, "Advanced")
+        elif not visible and index >= 0:
+            self.capture_tabs.removeTab(index)
+
+    def roi_toggled(self, checked):
+        try:
+            self.ac.set_crop_enabled(checked)
+        except Exception as e:
+            self.ac.log("Failed to %s camera ROI: %s" %
+                        ("enable" if checked else "disable", e))
+        else:
+            if not checked:
+                self.ac.log("Camera ROI disabled: capturing the full sensor")
+        # Also snaps back on failure
+        self.refresh_roi()
+
+    def refresh_roi(self):
+        usc_imager = self.ac.usc.imager
+        configured = usc_imager.crop_fractions() is not None
+        self.roi_cb.blockSignals(True)
+        try:
+            self.roi_cb.setChecked(usc_imager.crop_enabled)
+        finally:
+            self.roi_cb.blockSignals(False)
+        # Leave enabled if off so it can always be turned back on
+        self.roi_cb.setEnabled(configured or not usc_imager.crop_enabled)
+        if not configured:
+            self.roi_l.setText("No crop configured")
+        elif usc_imager.crop_enabled:
+            self.roi_l.setText("%u x %u of %u x %u" %
+                               (usc_imager.cropped_wh() + usc_imager.raw_wh()))
+        else:
+            self.roi_l.setText("Full sensor %u x %u" % usc_imager.raw_wh())
 
     def _poll_misc(self):
         auto = self.hdr_auto.isChecked()

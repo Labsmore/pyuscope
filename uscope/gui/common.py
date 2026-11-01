@@ -266,6 +266,8 @@ class ArgusCommon(QObject, SessionGeometry):
     Emitted in the GUI thread after everything depending on it was refreshed
     """
     imageGeometryChanged = pyqtSignal()
+    # (enabled, (result list, threading.Event)), see set_crop_enabled()
+    setCropEnabled = pyqtSignal(bool, object)
     # list of scan hconfigs, see ScriptingPlugin.run_planner_hconfig()
     runPlannerHConfigs = pyqtSignal(object)
     # dict, see ScriptingPlugin.planner_set_xy3p_corners()
@@ -297,6 +299,7 @@ class ArgusCommon(QObject, SessionGeometry):
         if self.check_threads:
             print("ArgusCommon: checking threads")
         self.main_thread = threading.get_ident()
+        self.setCropEnabled.connect(self._set_crop_enabled_slot)
 
         try:
             self.microscope = Microscope(auto=False,
@@ -502,6 +505,29 @@ class ArgusCommon(QObject, SessionGeometry):
     def crop_maybe_changed(self, *_args):
         self.apply_crop()
 
+    def set_crop_enabled(self, enabled):
+        """
+        Thread safe: the pipeline is reconfigured in the GUI thread
+        """
+        if threading.get_ident() == self.main_thread:
+            return super().set_crop_enabled(enabled)
+        box = []
+        ev = threading.Event()
+        self.setCropEnabled.emit(bool(enabled), (box, ev))
+        ev.wait()
+        if isinstance(box[0], Exception):
+            raise box[0]
+        return box[0]
+
+    def _set_crop_enabled_slot(self, enabled, box_ev):
+        box, ev = box_ev
+        try:
+            box.append(SessionGeometry.set_crop_enabled(self, enabled))
+        except Exception as e:
+            box.append(e)
+        finally:
+            ev.set()
+
     def geometry_changed(self):
         super().geometry_changed()
         self.imageGeometryChanged.emit()
@@ -642,6 +668,10 @@ class ArgusCommon(QObject, SessionGeometry):
         # if not self.mw.mainTab.imaging_widget.snapshot_pb.isEnabled():
         if self.mw.mainTab.imaging_widget.taking_snapshot:
             self.log("Wait for snapshot to complete before CNC'ing")
+            return False
+        minimap = getattr(self.mw, "minimapTab", None)
+        if minimap is not None and minimap.exploring():
+            self.log("Wait for minimap explore to complete before CNC'ing")
             return False
         return True
 

@@ -19,6 +19,7 @@ def solid(w, h, rgb):
 
 
 class TestMinimap(unittest.TestCase):
+
     def test_nice_mm_per_pix(self):
         self.assertAlmostEqual(minimap.nice_mm_per_pix(1.28, 128), 0.01)
         self.assertAlmostEqual(minimap.nice_mm_per_pix(1.5, 128), 0.02)
@@ -145,7 +146,70 @@ class TestMinimap(unittest.TestCase):
         self.assertEqual(small.shape, (1, 1, 3))
 
 
+class TestRegions(unittest.TestCase):
+
+    def test_explore_axis(self):
+        # Fits in one view: centered
+        self.assertEqual(minimap.explore_axis(0.0, 0.5, 1.0, 0.1), [0.25])
+        # Exactly two views with no overlap needs a third for 10% overlap
+        xs = minimap.explore_axis(0.0, 2.0, 1.0, 0.1)
+        self.assertEqual(len(xs), 3)
+        self.assertAlmostEqual(xs[0], 0.5)
+        self.assertAlmostEqual(xs[-1], 1.5)
+        # Coverage: first / last views touch the ends, neighbors overlap
+        for lo, hi, overlap in ((0.0, 7.3, 0.05), (-3.0, 4.0, 0.3)):
+            xs = minimap.explore_axis(lo, hi, 1.0, overlap)
+            self.assertAlmostEqual(xs[0] - 0.5, lo)
+            self.assertAlmostEqual(xs[-1] + 0.5, hi)
+            for a, b in zip(xs, xs[1:]):
+                self.assertLessEqual(b - a, (1.0 - overlap) * 1.0 + 1e-9)
+
+    def test_explore_points_order(self):
+        points = minimap.explore_points(0.0, 0.0, 3.0, 2.0, 1.0, 1.0, 0.0)
+        self.assertEqual(points, [(0.5, 0.5), (1.5, 0.5), (2.5, 0.5),
+                                  (2.5, 1.5), (1.5, 1.5), (0.5, 1.5)])
+        points = minimap.explore_points(0.0,
+                                        0.0,
+                                        3.0,
+                                        2.0,
+                                        1.0,
+                                        1.0,
+                                        0.0,
+                                        reverse_x=True,
+                                        serpentine=False)
+        self.assertEqual(points, [(2.5, 0.5), (1.5, 0.5), (0.5, 0.5),
+                                  (2.5, 1.5), (1.5, 1.5), (0.5, 1.5)])
+
+    def test_selection_to_centers(self):
+        self.assertEqual(
+            minimap.selection_to_centers(4.0, 3.0, 0.0, 0.0, 1.0, 0.5),
+            (0.5, 0.25, 3.5, 2.75))
+        # Smaller than a view: collapse to the center
+        self.assertEqual(
+            minimap.selection_to_centers(0.0, 0.0, 0.5, 2.0, 1.0, 1.0),
+            (0.25, 0.5, 0.25, 1.5))
+
+    def test_roi_roundtrip(self):
+        # Selection => planner corners => imaged area is the selection
+        cx0, cy0, cx1, cy1 = minimap.selection_to_centers(
+            1.0, 2.0, 5.0, 4.0, 1.0, 0.5)
+        self.assertEqual(minimap.xy2p_roi((cx0, cy0), (cx1, cy1), 1.0, 0.5),
+                         [(1.0, 2.0), (1.0, 4.0), (5.0, 4.0), (5.0, 2.0)])
+        self.assertEqual(
+            minimap.xy3p_roi((cx0, cy0), (cx0, cy1), (cx1, cy0), 1.0, 0.5),
+            [(1.0, 2.0), (1.0, 4.0), (5.0, 4.0), (5.0, 2.0)])
+
+    def test_xy3p_roi_skewed(self):
+        ll, ul, ur, lr = minimap.xy3p_roi((0.0, 0.0), (1.0, 10.0), (10.0, 1.0),
+                                          2.0, 2.0)
+        self.assertEqual(ll, (-1.0, -1.0))
+        self.assertEqual(ul, (0.0, 11.0))
+        self.assertEqual(lr, (11.0, 0.0))
+        self.assertEqual(ur, (12.0, 12.0))
+
+
 class TestMinimapStack(unittest.TestCase):
+
     def test_layer_per_resolution(self):
         s = MinimapStack()
         lo = s.layer(0.02)

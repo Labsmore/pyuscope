@@ -126,6 +126,12 @@ class CalContext:
         if fmt:
             self.plugin.imager_set_capture_format(fmt)
 
+    def crop_enabled(self):
+        return self.plugin.imager_get_crop_enabled()
+
+    def set_crop_enabled(self, enabled):
+        self.plugin.imager_set_crop_enabled(enabled)
+
     def imager_wh(self):
         try:
             return self.microscope.usc.imager.raw_wh()

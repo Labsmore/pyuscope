@@ -44,7 +44,91 @@ def nice_mm_per_pix(fov_w_mm, target_pix=128):
     return base * 10
 
 
+def explore_axis(lo, hi, view, overlap):
+    """
+    Field of view centers (mm) covering [lo, hi] with at least overlap
+    (fraction of view) between neighbors. Same spacing rule as PlannerAxis
+    """
+    span = hi - lo
+    if span <= view:
+        return [(lo + hi) / 2]
+    ideal = 1.0 + (span - view) / ((1.0 - overlap) * view)
+    # Within 1% of fitting: don't take an extra image
+    n = max(1, int(math.ceil(ideal - 0.01)))
+    if n == 1:
+        return [(lo + hi) / 2]
+    step = (span - view) / (n - 1)
+    return [lo + view / 2 + i * step for i in range(n)]
+
+
+def explore_points(x0,
+                   y0,
+                   x1,
+                   y1,
+                   fov_w,
+                   fov_h,
+                   overlap,
+                   reverse_x=False,
+                   serpentine=True):
+    """
+    Field of view centers covering the stage area (x0, y0) to (x1, y1) mm
+    Row order follows the planner (XYPosGenerator): rows from -Y,
+    each row from -X (+X if reverse_x), alternating direction if serpentine
+    """
+    xs = explore_axis(min(x0, x1), max(x0, x1), fov_w, overlap)
+    ys = explore_axis(min(y0, y1), max(y0, y1), fov_h, overlap)
+    if reverse_x:
+        xs = xs[::-1]
+    ret = []
+    for row, y in enumerate(ys):
+        row_xs = xs[::-1] if serpentine and row % 2 == 1 else xs
+        ret += [(x, y) for x in row_xs]
+    return ret
+
+
+def selection_to_centers(x0, y0, x1, y1, fov_w, fov_h):
+    """
+    Planners take field of view centers: shrink a selected stage area (mm)
+    so that the imaged area is the selection
+    Return (x0, y0, x1, y1) with x0 <= x1, y0 <= y1
+    """
+    x0, x1 = min(x0, x1), max(x0, x1)
+    y0, y1 = min(y0, y1), max(y0, y1)
+    cx0, cx1 = x0 + fov_w / 2, x1 - fov_w / 2
+    cy0, cy1 = y0 + fov_h / 2, y1 - fov_h / 2
+    if cx0 > cx1:
+        cx0 = cx1 = (x0 + x1) / 2
+    if cy0 > cy1:
+        cy0 = cy1 = (y0 + y1) / 2
+    return cx0, cy0, cx1, cy1
+
+
+def xy2p_roi(c0, c1, fov_w, fov_h):
+    """
+    Imaged area of an XY2P scan as a stage (x, y) polygon
+    c0, c1: opposite corner field of view centers
+    """
+    x0 = min(c0[0], c1[0]) - fov_w / 2
+    x1 = max(c0[0], c1[0]) + fov_w / 2
+    y0 = min(c0[1], c1[1]) - fov_h / 2
+    y1 = max(c0[1], c1[1]) + fov_h / 2
+    return [(x0, y0), (x0, y1), (x1, y1), (x1, y0)]
+
+
+def xy3p_roi(ll, ul, lr, fov_w, fov_h):
+    """
+    Imaged area of an XY3P scan as a stage (x, y) polygon
+    ll, ul, lr: corner field of view centers. May be skewed
+    """
+    ll = (ll[0] - fov_w / 2, ll[1] - fov_h / 2)
+    ul = (ul[0] - fov_w / 2, ul[1] + fov_h / 2)
+    lr = (lr[0] + fov_w / 2, lr[1] - fov_h / 2)
+    ur = (ul[0] + lr[0] - ll[0], ul[1] + lr[1] - ll[1])
+    return [ll, ul, ur, lr]
+
+
 class Tile:
+
     def __init__(self):
         self.rgba = np.zeros((TILE_PIX, TILE_PIX, 4), dtype=np.uint8)
         self.seq = 0
@@ -56,11 +140,12 @@ class Tile:
             self.bbox = (u0, v0, u1, v1)
         else:
             b = self.bbox
-            self.bbox = (min(b[0], u0), min(b[1], v0), max(b[2], u1),
-                         max(b[3], v1))
+            self.bbox = (min(b[0], u0), min(b[1], v0), max(b[2],
+                                                           u1), max(b[3], v1))
 
 
 class MapCoords:
+
     def __init__(self, mm_per_pix, origin="ll"):
         assert mm_per_pix > 0
         assert origin in ("ll", "ul"), origin
@@ -92,6 +177,7 @@ class MapCoords:
 
 
 class Minimap(MapCoords):
+
     def __init__(self,
                  mm_per_pix,
                  origin="ll",
@@ -255,9 +341,9 @@ class Minimap(MapCoords):
                 iu1 = min(u1, (tu + 1) * TILE_PIX)
                 iv0 = max(v0, tv * TILE_PIX)
                 iv1 = min(v1, (tv + 1) * TILE_PIX)
-                ret[iv0 - v0:iv1 - v0, iu0 - u0:iu1 - u0] = tile.rgba[
-                    iv0 - tv * TILE_PIX:iv1 - tv * TILE_PIX,
-                    iu0 - tu * TILE_PIX:iu1 - tu * TILE_PIX]
+                ret[iv0 - v0:iv1 - v0, iu0 - u0:iu1 -
+                    u0] = tile.rgba[iv0 - tv * TILE_PIX:iv1 - tv * TILE_PIX,
+                                    iu0 - tu * TILE_PIX:iu1 - tu * TILE_PIX]
         return ret
 
 
@@ -269,6 +355,7 @@ class MinimapStack:
     on top so moving frames only fill in where nothing still was taken
     Memory is shared: the least recently pasted tile of any layer is evicted first
     """
+
     def __init__(self, origin="ll", max_bytes=DEFAULT_MAX_BYTES):
         assert origin in ("ll", "ul"), origin
         self.origin = origin

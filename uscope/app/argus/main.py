@@ -250,6 +250,7 @@ class MainWindow(AMainWindow):
         self.displayAdvancedObjective.setVisible(expert)
         self.displayAdvancedObjectiveTriggered()
         self.mainTab.camera_resolution_widget.show_advanced(expert)
+        self.imagerTab.show_advanced(expert)
         all_tabs = list(self.ac.tabs.items())
         for name, tab in all_tabs:
             if tab not in (self.machineTab, self.calibrateTab, self.batchTab,

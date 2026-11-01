@@ -1,0 +1,125 @@
+/*
+lip-m2 optics with lip-vm1 camera and motion
+
+FIXME: Z axis homing cable not connected
+Homing is disabled until it is. Coordinates are relative to power-on position
+To restore homing:
+-Remove "limit_switches": false
+-Remove "$X" and "$22=0" from rc_pre_home (and set "$22=1" once on the controller)
+-Restore soft_limits and the "T1" homing hack (see lip-vm1)
+*/
+{
+    "kinematics": {
+        //Taken from lip-vm1: not tuned for this camera
+        "tsettle_autofocus": 0.3,
+        "tsettle_motion_na1": 0.5,
+        "tsettle_motion_base": 0.4,
+        "tsettle_hdr": 0.6,
+        "hdr_closed_loop": true,
+    },
+
+    "motion": {
+        "hal": "grbl-ser",
+        "backlash": 0.1,
+
+        //Skip homing: Z limit switch cable missing
+        "limit_switches": false,
+
+        /*
+        lip-vm1 limits assume a homed machine
+        Unhomed, power-on position is 0,0,0 => those would trap the stage
+        Re-enable once homing works
+
+        "soft_limits": {
+            "xmin": 10.0,
+            "xmax": 275.0,
+            "ymin": 10.0,
+            "ymax": 170.0,
+            "zmin": -32.5,
+            "zmax": -1.0,
+        },
+        */
+
+        "max_home_time": 90,
+        "grbl": {
+            "rc_pre_home": [
+                //Disable homing so controller doesn't power up locked
+                //Also force disables GRBL soft limits
+                "$22=0",
+                //Clear alarm lock in case homing was previously enabled
+                "$X",
+
+                //$100, $101 and $102 – [X,Y,Z] steps/mm
+                "$100=500.000", "$101=500.000", "$102=500.000",
+                //X - Max Rate (mm/min)
+                "$110=960.000", "$111=960.000", "$112=480.000",
+                //$120, $121, $122 – [X,Y,Z] Acceleration, mm/sec^2
+                "$120=24.000", "$121=24.000", "$122=24.000",
+                //max travel
+                "$130=480.000", "$131=320.000", "$132=128.000",
+                //Homing adjustments to account for gearbox etc
+                "$24=80.0","$25=400.000",
+                "$26=250","$27=3.2",
+            ],
+            "rc_post_home": [
+                "G10 L2 P1 X0 Y0 Z+0.000",
+                "G10 L2 P2 X0 Y0 Z0",
+                //Select WCS2
+                "G55",
+            ]
+        },
+        "scalars": {
+            "x": 1.6,
+            "y": 1.6,
+            "z": 1.6,
+        },
+    },
+
+    "imager": {
+        "source":"gst-v4l2src-hy800b",
+        //Find first device matching this name
+        "v4l2_name": "Hayear Camera: HY-800B",
+        "native_width": 3840,
+        "native_height": 2160,
+        "native_pixel_pitch_um": 2.0,
+        "width": 1280,
+        "height": 960,
+        //FIXME: crop and flip taken from lip-vm1, not checked on these optics
+        "crop_fractions": {
+            "top": 0.0,
+            "bottom": 0.0,
+            "left": 0.125,
+            "right": 0.125,
+        },
+
+        "videoflip_method": "rotate-180",
+    },
+
+    "optics": {
+        //FIXME: estimate, not calibrated
+        //lip-m2 relay ratio (2.3364486 um / 2.4 um pitch) applied to 2.0 um pitch at 1280 wide (3x binned)
+        "um_per_pixel_raw_1x": 5.841,
+        "infinity_tube_length": 200,
+        "telecentric": true,
+    },
+
+    "systems": [
+        //Default configuration
+        {
+            "camera_sn": null,
+            "objectives_db": [
+                "vendor: Mitutoyo, model: 58-235, magnification: 1, na: 0.025",
+                "vendor: Mitutoyo, model: 46-142, magnification: 2, na: 0.055",
+                "vendor: Mitutoyo, model: 46-143, magnification: 5, na: 0.14",
+                "vendor: Mitutoyo, model: 46-144, magnification: 10, na: 0.28",
+                "vendor: Mitutoyo, model: 46-145, magnification: 20, na: 0.42",
+                "vendor: Mitutoyo, model: 46-147, magnification: 100, na: 0.70",
+                "vendor: Nikon, model: CF Plan 10X",
+                "vendor: Nikon, model: CF Plan 20X",
+                "vendor: Nikon, model: CF Plan 50X",
+                "vendor: Nikon, model: CF Plan 100X",
+                "vendor: Nikon, model: VC 60X",
+            ],
+        },
+   ],
+}

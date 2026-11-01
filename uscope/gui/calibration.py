@@ -206,21 +206,35 @@ class CalValuePanel(QGroupBox):
         labels.append("New" + suffix)
         self.table.setColumnCount(len(labels))
         self.table.setHorizontalHeaderLabels(labels)
-        self.table.setRowCount(len(rows))
+        # A parameter made of a few numbers (ex: crop top / bottom / left /
+        # right) gets one row per number
+        one_param = len({key for key, _scope in rows}) == 1
+        table_rows = []
+        for key, scope in rows:
+            fields = getattr(cal_params.get_param(key), "fields", ())
+            for field in [f[0] for f in fields] or [None]:
+                table_rows.append((key, scope, field))
+        self.table.setRowCount(len(table_rows))
         never = []
         dates = []
-        for i, (key, scope) in enumerate(rows):
+        for i, (key, scope, field) in enumerate(table_rows):
             try:
-                cells = self._row_cells(microscope, key, scope,
-                                        mixed_units=len(units) > 0)
+                cells = self._row_cells(microscope,
+                                        key,
+                                        scope,
+                                        mixed_units=len(units) > 0,
+                                        field=field,
+                                        field_only=one_param)
             except Exception as e:
                 traceback.print_exc()
                 cells = [(key, None), (str(e), None)]
             user = self.user.get((key, _scope_tuple(scope)))
             if user is not None and user.enabled:
                 dates.append(user.measured_at)
-            else:
+            elif field is None:
                 never.append(cells[0][0])
+            elif not never or never[-1] != cal_params.get_param(key).title:
+                never.append(cal_params.get_param(key).title)
             for col in range(len(labels)):
                 text, tip = cells[col] if col < len(cells) else ("", None)
                 item = QTableWidgetItem(text)
@@ -232,7 +246,7 @@ class CalValuePanel(QGroupBox):
             last = "never (using factory values)"
         else:
             last = _format_when(max(dates))
-            if never and len(rows) > 1:
+            if never and len(table_rows) > 1:
                 last += "  (not calibrated: %s)" % ", ".join(never)
         self.last_l.setText("<b>Last calibration:</b> %s" % last)
         self.table.resizeRowsToContents()
@@ -262,16 +276,34 @@ class CalValuePanel(QGroupBox):
         return "%g" % round(
             (float(entry.value) - entry.extra["median"]) / entry.std, 2)
 
-    def _row_cells(self, microscope, key, scope, mixed_units=False):
-        """[(text, tooltip)] per column"""
+    def _row_cells(self,
+                   microscope,
+                   key,
+                   scope,
+                   mixed_units=False,
+                   field=None,
+                   field_only=False):
+        """
+        [(text, tooltip)] per column
+        field: just this field of a FieldsParam value
+        field_only: name the row by the field alone (one parameter table)
+        """
         store = microscope.cal_store
         param = cal_params.get_param(key)
         row = cal_params.CalRow(microscope, param, scope)
 
+        def table_text(value):
+            if field is None:
+                return param.format_table(value)
+            v = param.get_fields(value).get(field)
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return "?" if v is None else str(v)
+            return "%0.*f" % (param.decimals, v)
+
         def fmt(value):
             if value is None:
                 return "none", "No correction"
-            s = param.format_table(value)
+            s = table_text(value)
             if len(s) > self.MAX_CHARS:
                 s = s[:self.MAX_CHARS] + "…"
             full = param.format_unit(value)
@@ -283,11 +315,17 @@ class CalValuePanel(QGroupBox):
         # Not measured yet: as wide as a number so the layout doesn't change
         # U+2007 FIGURE SPACE is digit width
         try:
-            blank = "\u2007" * len(param.format_table(0.0))
+            blank = "\u2007" * len(
+                param.format_table(0.0) if field is None else "%0.*f" %
+                (param.decimals, 0.0))
         except Exception:
             blank = ""
 
         name = param.title
+        if field is not None:
+            field_name = field.replace("_", " ")
+            name = (field_name.capitalize() if field_only else "%s: %s" %
+                    (param.title, field_name))
         if scope:
             name += " (%s)" % cal_params.scope_label(scope)
         if mixed_units and param.unit:

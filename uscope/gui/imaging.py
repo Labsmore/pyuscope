@@ -1347,6 +1347,7 @@ class ImagingTaskWidget(AWidget):
             aname="video_record",
             parent=self)
         # Shown in PanoramaTab, but also drive batch runs
+        self.scan_name_le = QLineEdit("unknown")
         self.go_pause_pb = QPushButton("Scan")
         self.go_pause_pb.clicked.connect(self.go_pause_clicked)
         self.go_pause_pb.setIcon(QIcon(config.GUI.icon_files['go']))
@@ -1400,7 +1401,7 @@ class ImagingTaskWidget(AWidget):
         # return scan_dir_fn(user=str(self.le.text()), parent=parent)
         return {
             "dt_prefix": True,
-            "user_basename": str(self.job_name_le.text()),
+            "user_basename": str(self.scan_name_le.text()),
         }
 
     def dry(self):
@@ -1649,6 +1650,7 @@ class ImagingTaskWidget(AWidget):
     def _cache_save(self, cachej):
         cachej["imaging"] = {
             "file_name": str(self.job_name_le.text()),
+            "scan_file_name": str(self.scan_name_le.text()),
             "extension": self.snapshot_suffix_cb.currentIndex(),
             "stitch": self.options.stitch_gb.isChecked(),
             "cloudstitch": self.options.cloudstitch_cb.isChecked(),
@@ -1664,6 +1666,9 @@ class ImagingTaskWidget(AWidget):
     def _cache_load(self, cachej):
         j = cachej.get("imaging", {})
         self.job_name_le.setText(j.get("file_name", "unknown"))
+        # Snapshots and scans used to share the file name
+        self.scan_name_le.setText(
+            j.get("scan_file_name", j.get("file_name", "unknown")))
         self.snapshot_suffix_cb.setCurrentIndex(j.get("extension", 0))
         self.options.stitch_gb.setChecked(j.get("stitch", True))
         # Without creds the checkbox is disabled and must stay unchecked
@@ -1791,7 +1796,7 @@ class MainTab(ArgusTab):
 class PanoramaTab(ArgusTab):
     """
     Panoramic (XY tiled) scan setup and run
-    Shares file name / options with the Main tab imaging widget
+    Shares options with the Main tab imaging widget (shown in Snapshots)
     """
     go_current_pconfig_signal = pyqtSignal(tuple)
 
@@ -1822,6 +1827,10 @@ class PanoramaTab(ArgusTab):
         self.planner_widget_tabs.addTab(self.planner_widget_xy3p, "XY3P")
         self.planner_widget_tabs.addTab(self.planner_widget_xy2p, "XY2P")
         layout.addWidget(self.planner_widget_tabs)
+        name_layout = QHBoxLayout()
+        name_layout.addWidget(QLabel("File name"))
+        name_layout.addWidget(self.imaging_widget.scan_name_le)
+        layout.addLayout(name_layout)
         layout.addWidget(self.imaging_widget.options.panorama_widget)
         layout.addWidget(self.imaging_widget.go_pause_pb)
         layout.addWidget(self.imaging_widget.progress_bar)

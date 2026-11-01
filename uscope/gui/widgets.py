@@ -1104,6 +1104,7 @@ class JogListener(QPushButton):
         """
         super().focusInEvent(event)
         # Styled size hint differs from native: don't let layout jump
+        self.unfocused_minimum_size = self.minimumSize()
         self.setMinimumSize(self.size())
         self.setStyleSheet(self.FOCUS_STYLESHEET)
 
@@ -1114,7 +1115,8 @@ class JogListener(QPushButton):
         super().focusOutEvent(event)
         # Back to native look
         self.setStyleSheet("")
-        self.setMinimumSize(0, 0)
+        self.setMinimumSize(
+            getattr(self, "unfocused_minimum_size", QSize(0, 0)))
 
 
 class HLinearSlider100(QSlider):
@@ -1342,9 +1344,9 @@ class TopMotionWidget(AWidget):
 
     def update_jog_text(self):
         if self.fine_move:
-            label = "Jog (fine)"
+            label = "Jog\n(fine)"
         else:
-            label = "Jog (coarse)"
+            label = "Jog\n(coarse)"
         self.listener.setText(label)
 
     def _cache_save(self, cachej):
@@ -1445,6 +1447,10 @@ class TopWidget(AWidget):
         layout = QHBoxLayout()
 
         self.stop_pb = QPushButton("STOP")
+        self.stop_pb.setStyleSheet(
+            "QPushButton { background-color: #a8504c; color: white; "
+            "font-weight: bold; }"
+            "QPushButton:pressed { background-color: #86403c; }")
         self.stop_pb.clicked.connect(self.stop_pushed)
         layout.addWidget(self.stop_pb)
 
@@ -1467,7 +1473,19 @@ class TopWidget(AWidget):
 
         layout.addLayout(right_layout())
 
+        self.machine_status_pb = MachineStatusButton(ac=self.ac, parent=self)
+        layout.addWidget(self.machine_status_pb)
+
         self.setLayout(layout)
+
+    def _post_ui_init(self):
+        # Motion widget buttons don't exist until its initUI()
+        size = self.machine_status_pb.sizeHint()
+        buttons = [self.stop_pb, self.motion_widget.listener]
+        if self.motion_widget.joystick_listener:
+            buttons.append(self.motion_widget.joystick_listener)
+        for button in buttons:
+            button.setMinimumSize(size)
 
     def stop_pushed(self):
         self.ac.log("System stop requested")
@@ -1480,6 +1498,7 @@ class TopWidget(AWidget):
         last_pos = self.ac.motion_thread.get_pos_cache()
         if last_pos is not None:
             self.update_pos(last_pos)
+        self.machine_status_pb.poll()
 
     def update_pos(self, pos):
         got = self.ac.usc.motion.format_positions(pos)
@@ -1493,6 +1512,103 @@ class TopWidget(AWidget):
     def _cache_load(self, cachej):
         j = cachej.get("top", {})
     '''
+
+
+class MachineStatusButton(QPushButton):
+    """
+    Green while motion is OK, red on a motion alarm (ex: limit switch hit)
+    Details go to the log. Click while red to recover (re-home / unlock)
+    Call poll() periodically from the GUI thread
+    """
+    recoverDone = pyqtSignal(object)
+
+    def __init__(self, ac, parent=None):
+        super().__init__(parent)
+        self.ac = ac
+        self.alarm = None
+        self.clicked.connect(self.recover_clicked)
+        # Motion thread => GUI thread
+        self.recoverDone.connect(self.recover_done)
+        self.set_ok()
+
+    def set_ok(self):
+        self.setText("Machine\nOK")
+        self.setStyleSheet("QPushButton { background-color: #5a8a5e; "
+                           "color: white; font-weight: bold; }")
+        self.setToolTip("Motion controller OK")
+
+    def set_alarm(self, alarm):
+        if alarm["recovering"]:
+            self.setText("Machine\n" + alarm["recover"] + "...")
+        else:
+            self.setText("Machine\nALARM")
+        self.setStyleSheet("QPushButton { background-color: #c00000; "
+                           "color: white; font-weight: bold; }")
+        self.setToolTip(
+            f"{alarm['message']}\nClick to {alarm['recover'].lower()}")
+
+    def log_alarm(self, alarm):
+        self.ac.log("")
+        self.ac.log("Machine status: ALARM")
+        self.ac.log("  " + alarm["message"])
+        if alarm["limit_pins"]:
+            self.ac.log(f"  Limit switch input active: {alarm['limit_pins']}")
+        self.ac.log("  Motion is disabled. Fix the cause (ex: move the stage "
+                    "off the limit switch by hand)")
+        self.ac.log(f"  Then click the Machine status button to "
+                    f"{alarm['recover'].lower()}")
+
+    def poll(self):
+        motion_thread = self.ac.motion_thread
+        alarm = motion_thread.alarm() if motion_thread else None
+        if alarm == self.alarm:
+            return
+        last = self.alarm
+        self.alarm = alarm
+        if alarm is None:
+            self.set_ok()
+            if last is not None:
+                self.ac.log("Machine status: OK")
+            return
+        self.set_alarm(alarm)
+        if last is None or last["message"] != alarm["message"] or (
+                alarm["limit_pins"]
+                and alarm["limit_pins"] != last["limit_pins"]):
+            self.log_alarm(alarm)
+        elif last["limit_pins"] and not alarm["limit_pins"]:
+            self.ac.log(f"Machine status: limit switch released. Click the "
+                        f"Machine status button to "
+                        f"{alarm['recover'].lower()}")
+
+    def recover_clicked(self):
+        if self.alarm is None:
+            self.ac.log("Machine status: OK")
+            return
+        if self.alarm["recovering"]:
+            return
+        name = self.alarm["recover"]
+        # Homing moves the stage. Unlock doesn't
+        if name != "Unlock":
+            ret = QMessageBox.warning(
+                self.window(), name,
+                "Home the stage? Ensure system is clear of fingers, "
+                "cables, etc before proceeding",
+                QMessageBox.Ok | QMessageBox.Cancel, QMessageBox.Cancel)
+            if ret != QMessageBox.Ok:
+                return
+        self.ac.log(f"Motion alarm: {name} requested")
+        self.ac.motion_thread.alarm_recover(
+            callback=lambda _command, _args, ret: self.recoverDone.emit(ret))
+        self.poll()
+
+    def recover_done(self, ret):
+        name = self.alarm["recover"] if self.alarm else "Recovery"
+        if isinstance(ret, BaseException):
+            self.ac.log(f"Machine status: {name} failed: {ret}")
+        elif name == "Unlock":
+            self.ac.log("Machine status: unlocked. Position may be off since "
+                        "the stage was stopped abruptly")
+        self.poll()
 
 
 class ImageViewerDialog(QDialog):

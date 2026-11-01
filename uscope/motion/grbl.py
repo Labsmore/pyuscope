@@ -5,7 +5,7 @@ ok
 Case insensitive best I can tell
 """
 
-from uscope.motion.hal import MotionHAL, MotionCritical
+from uscope.motion.hal import MotionHAL, MotionCritical, MotionAlarm
 from uscope import util
 from uscope.motion.motion_util import parse_move
 from uscope.util import tobytes, tostr
@@ -36,7 +36,7 @@ class HomingFailed(GrblException):
     pass
 
 
-class Estop(GrblException):
+class Estop(GrblException, MotionAlarm):
     pass
 
 
@@ -48,12 +48,31 @@ class NoGRBL(GrblException):
     pass
 
 
-class GrblAlarm(GrblException):
+class GrblAlarm(GrblException, MotionAlarm):
     """
     Controller is in Alarm (or Door) state and won't move until cleared
     ex: limit switch hit, homing failed, hard reset
     """
     pass
+
+
+ESTOP_MSG = "Emergency stop is activated. Check estop button and/or power supply and then re-home"
+LIMIT_SWITCH_MSG = "Limit switch tripped. Manually move away from limit switches and then re-home"
+
+
+def alarm_msg_exception(s):
+    """
+    Exception for a controller message that means it won't move, else None
+    s: a [MSG:...] line or raw flushed text
+    """
+    if "Estop is activated" in s:
+        return Estop(ESTOP_MSG)
+    if "Check Limits" in s:
+        return LimitSwitchActive(LIMIT_SWITCH_MSG)
+    if "Reset to continue" in s:
+        return GrblAlarm(
+            "Controller halted (ex: hard limit) and needs a reset")
+    return None
 
 
 def default_port():
@@ -299,6 +318,14 @@ info_c2s = {
 }
 
 
+def alarm_line_str(l):
+    """ALARM:1 => ALARM:1 (Hard limit triggered. Position Lost)"""
+    try:
+        return f"{l} ({alarm_i2s[int(l.split(':')[1])]})"
+    except (ValueError, IndexError, KeyError):
+        return l
+
+
 def status_is_alarm(status):
     """
     Is this a GRBL machine state that blocks motion until cleared?
@@ -368,9 +395,11 @@ class GrblError(Exception):
 
     def __init__(self, msg):
         # error:9
+        self.code = None
         try:
             if "error" in msg:
                 code = int(msg.split(":")[1])
+                self.code = code
                 human = error_i2s[code]
                 new_msg = f"error {code} ({human})"
             else:
@@ -518,6 +547,8 @@ class GRBLSer:
         self.check_threads = get_bc().dev_mode()
         self.last_thread = None
         self.ser_timeout = ser_timeout
+        # Saw [MSG:Reset to continue]: GRBL ignores commands until ^X
+        self.critical_alarm = False
 
         self.verbose and print("opening %s in thread %s" %
                                (port, threading.get_ident()))
@@ -585,19 +616,16 @@ class GRBLSer:
             self.serial.timeout = 0.1
             while True:
                 c = self.serial.read(1024)
-                if c:
-                    self.stats.inc("flushed_bytes", len(c))
-                    self.stats.event("flush_discard", data=repr(c[:80]))
-                if b"Estop is activated" in c:
-                    raise Estop(
-                        "Emergency stop is activated. Check estop button and/or power supply and then re-home"
-                    )
-                if b"Check Limits" in c:
-                    raise LimitSwitchActive(
-                        "Limit switch tripped. Manually move away from limit switches and then re-home"
-                    )
                 if not c:
                     return
+                self.stats.inc("flushed_bytes", len(c))
+                self.stats.event("flush_discard", data=repr(c[:80]))
+                s = c.decode("ascii", errors="replace")
+                if "Reset to continue" in s:
+                    self.critical_alarm = True
+                e = alarm_msg_exception(s)
+                if e:
+                    raise e
         finally:
             self.serial.timeout = timeout
 
@@ -641,6 +669,26 @@ class GRBLSer:
         # (and retry / recover) rather than raise from deep in the protocol
         return b.decode("ascii", errors="replace").strip()
 
+    def async_line(self, l):
+        """
+        Unsolicited line that can show up in the middle of any response
+        ex: ALARM:1, [MSG:Reset to continue], [MSG:Check Limits]
+        Returns True if l is one (and has been accounted for)
+        """
+        if l.startswith("ALARM:"):
+            try:
+                self.stats.alarm(int(l.split(":")[1]), l)
+            except ValueError:
+                self.stats.alarm(None, l)
+            return True
+        if l.startswith("[MSG:") and l.endswith("]"):
+            self.stats.inc("messages")
+            self.stats.event("message", line=l)
+            if "Reset to continue" in l:
+                self.critical_alarm = True
+            return True
+        return False
+
     def txrxs(self, out, nl=True, trim_data=True, timeout=None):
         """
         Send a command and return array of lines before ok line
@@ -650,6 +698,8 @@ class GRBLSer:
         self.stats.inc("commands")
         self.tx(out, nl=nl)
         ret = []
+        # Raised once the response completes so the next command starts in sync
+        alarm = None
         tstart = time.time()
         while True:
             if time.time() - tstart > timeout:
@@ -663,17 +713,24 @@ class GRBLSer:
             elif l == "ok":
                 self.stats.inc("oks")
                 self.stats.rx("command", time.time() - tstart)
+                if alarm:
+                    raise alarm
                 return ret
             elif l.find("error") == 0:
                 self.stats.error_line(l, out)
+                if alarm:
+                    raise alarm
                 raise GrblError(l)
-            else:
+            elif self.async_line(l):
+                alarm = alarm_msg_exception(l) or alarm
                 if l.startswith("ALARM:"):
-                    try:
-                        self.stats.alarm(int(l.split(":")[1]), l)
-                    except ValueError:
-                        self.stats.alarm(None, l)
-                elif trim_data and not (l[0] == "[" and l[-1] == "]"):
+                    # Raw callers want it (ex: h() detects failed homing)
+                    if not trim_data:
+                        ret.append(l)
+                    elif not alarm:
+                        alarm = GrblAlarm(alarm_line_str(l))
+            else:
+                if trim_data and not (l[0] == "[" and l[-1] == "]"):
                     # trim_data asserts on these
                     self.stats.inc("unexpected_lines")
                     self.stats.event("unexpected_line", line=l, command=out)
@@ -796,14 +853,11 @@ class GRBLSer:
             l = self.readline()
             self.verbose and print("rx '%s'" % (l, ))
             # Skip blank lines (ex: stray newline before the status report)
-            if l:
+            # and unsolicited messages (ex: ALARM:1 right after a limit trip)
+            # The status report itself still says Alarm
+            if l and not self.async_line(l):
                 if not (l[0] == "<" and l[-1] == ">"):
                     # trim_status_line rejects it below
-                    if l.startswith("ALARM:"):
-                        try:
-                            self.stats.alarm(int(l.split(":")[1]), l)
-                        except ValueError:
-                            self.stats.alarm(None, l)
                     self.stats.inc("garbled_status_lines")
                     self.stats.event("garbled_status_line", line=l)
                 l = trim_status_line(l)
@@ -876,7 +930,14 @@ class GRBLSer:
         """
         $J=G90 X0.0 Y0.0 F1
         """
-        self.txrx0("$J=" + command)
+        try:
+            self.txrx0("$J=" + command)
+        except GrblError as e:
+            # Jogs are accepted while jogging => only Alarm / Door rejects
+            if e.code == 9:
+                raise GrblAlarm(
+                    "Controller in alarm state: motion refused") from e
+            raise
 
     def n(self):
         """
@@ -968,7 +1029,29 @@ class MockGRBLSer(GRBLSer):
         self.serial = None
         self.stats = GrblStats()
         self.check_threads = get_bc().dev_mode()
+        self.critical_alarm = False
+        # Active Pn: inputs (see trip_limit())
+        self.pins = ""
         self.reset()
+
+    def trip_limit(self, pins="Y"):
+        """Emulate a hard limit trip with the switch still pressed"""
+        self.state = "Alarm"
+        self.pins = pins
+        self.stats.alarm(1, "ALARM:1")
+
+    def release_limit(self):
+        self.pins = ""
+
+    def x(self):
+        if self.state == "Alarm":
+            self.state = self.STATE_IDLE
+
+    def h(self, timeout=None):
+        if self.pins:
+            raise HomingFailed("Limit switch still pressed")
+        self.mpos = {"x": 0.0, "y": 0.0, "z": 0.0}
+        self.state = self.STATE_IDLE
 
     def in_reset(self):
         return self.state == self.STATE_RESET
@@ -997,12 +1080,17 @@ class MockGRBLSer(GRBLSer):
         """
         assert self.state
         mock_sleep(0.05)
-        return "%s|MPos:%0.3f,%0.3f,%0.3f|FS:0,0" % (
+        ret = "%s|MPos:%0.3f,%0.3f,%0.3f|FS:0,0" % (
             self.state, self.mpos["x"], self.mpos["y"], self.mpos["z"])
+        if self.pins:
+            ret += "|Pn:" + self.pins
+        return ret
 
     def j(self, command):
         # Parse a jog command and update state
         # Command completes instantly
+        if status_is_alarm(self.state):
+            raise GrblAlarm("Controller in alarm state: motion refused")
         command = command.upper()
         # remove feedrate
         if "F" in command:
@@ -1037,7 +1125,8 @@ class MockGRBLSer(GRBLSer):
         mock_sleep(0.05)
 
     def jog_cancel(self):
-        self.state = self.STATE_IDLE
+        if not status_is_alarm(self.state):
+            self.state = self.STATE_IDLE
         mock_sleep(0.05)
 
     def tilda(self):
@@ -1242,6 +1331,8 @@ class GRBL:
                 self.verbose and print("Recovering")
                 self.stats.inc("recovers")
                 self.stats.event("recover", attempt=tryi + 1)
+                # Hard limit: GRBL ignores everything until reset
+                self.clear_critical_alarm()
                 # might have been put into hold
                 self.gs.tilda()
                 # Clear any commands in progress
@@ -1250,6 +1341,9 @@ class GRBL:
                 self.qstatus(retry=retry)
                 # Success!
                 return
+            # Talking fine, but the user needs to fix something (ex: limit switch)
+            except MotionAlarm:
+                raise
             except Exception as e:
                 if not retry:
                     raise
@@ -1259,6 +1353,19 @@ class GRBL:
                     raise MotionCritical(
                         f"Unable to recover GRBL comms: {e}") from e
                 continue
+
+    def clear_critical_alarm(self):
+        """
+        Soft reset if GRBL asked for one ([MSG:Reset to continue])
+        Position is already lost. GRBL comes back up in Alarm
+        Returns True if a reset was done
+        """
+        if not self.gs.critical_alarm:
+            return False
+        self.stats.event("critical_alarm_reset")
+        self.gs.critical_alarm = False
+        self.reset()
+        return True
 
     def set_pos_cache(self, pos):
         self.pos_cache = dict(pos)
@@ -1349,7 +1456,7 @@ class GRBL:
                 if blocking:
                     self.wait_idle()
                 return
-            except GrblAlarm:
+            except MotionAlarm:
                 # Retrying won't help and recovery could mask the fault
                 raise
             except Exception as e:
@@ -1505,11 +1612,17 @@ class GRBL:
                         )
                     self.gs.jog_cancel()
                     cancels += 1
-                    if self.qstatus()["status"] == "Idle":
+                    status = self.qstatus()["status"]
+                    if status == "Idle":
                         dt = time.time() - main_tstart
                         # print(f"cancel jog after {cancels} attempts, {dt} seconds")
                         return
+                    # Already halted and will never report Idle
+                    if status_is_alarm(status):
+                        return
                     self.verbose and print("cancel: not idle yet")
+            except MotionAlarm:
+                raise
             except Exception as e:
                 self.verbose and print("WARNING: bad cancel jog")
                 self.stats.event("jog_cancel_failure", error=exc_str(e))
@@ -1675,6 +1788,7 @@ class GrblHal(MotionHAL):
         self._abs_max_velocities = None
         self._abs_max_accelerations = None
         self._nominal_rates_unsaved = False
+        self._configure_options = {}
 
         MotionHAL.__init__(self, verbose=verbose, **kwargs)
         self._axes = self.microscope.usc.motion.axes()
@@ -1710,6 +1824,8 @@ class GrblHal(MotionHAL):
         assert 0, "Failed to parse WCS offset"
 
     def configure(self, options):
+        # alarm_recover() redoes part of this
+        self._configure_options = options
         # Can't issue rc commands if spamming limit switch messages
         self.assert_not_limit_switch()
 
@@ -1911,9 +2027,53 @@ class GrblHal(MotionHAL):
         # X1 doesn't spam limit switch trip estop
         # Need to manually check for it
         if self.grbl.limit_switch_triggered():
-            raise LimitSwitchActive(
-                "Limit switch tripped. Manually move away from limit switches and then re-home"
-            )
+            raise LimitSwitchActive(LIMIT_SWITCH_MSG)
+
+    def can_home(self):
+        return self.microscope.usc.motion.limit_switches() != False
+
+    def alarm_recover_name(self):
+        return "Re-home" if self.can_home() else "Unlock"
+
+    def alarm_recover(self):
+        """
+        Get back to the state configure() left us in
+        """
+        self.check_thread_safety()
+        # Ex: hard limit => GRBL won't even accept $H / $X until reset
+        self.grbl.clear_critical_alarm()
+        self.assert_not_limit_switch()
+        if self.can_home():
+            self.home(force=True)
+        else:
+            # Can't home => keep the (unreferenced) position
+            self.grbl.gs.x()
+        # A reset reverts modal state (ex: G55 WCS selection)
+        rc = self._configure_options.get("rc_post_home")
+        if rc is not None:
+            self.rc_commands(rc)
+        self.grbl.qstatus()
+
+    def alarm_state(self):
+        qstatus = self.last_qstatus
+        if qstatus is None or not status_is_alarm(qstatus["status"]):
+            return None
+        status = qstatus["status"]
+        # Some X1s report Y or Z for any switch => don't claim an axis
+        limit_pins = "".join(c for c in qstatus.get("Pn", "") if c in "XYZ")
+        if status.startswith("Door"):
+            message = "Safety door input active"
+        else:
+            alarm = self.grbl.stats.snapshot()["last"].get("alarm")
+            if alarm and alarm.get("code") is not None:
+                message = f"ALARM:{alarm['code']} ({alarm['message']})"
+            else:
+                message = "Controller in alarm state"
+        return {
+            "status": status,
+            "limit_pins": limit_pins,
+            "message": message,
+        }
 
     def home(self, force=False, homing_cache=None):
         """

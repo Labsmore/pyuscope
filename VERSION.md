@@ -297,6 +297,9 @@
       hanging them, soft limit violations reach the planner
     * GRBL: wait_idle() / stop() are bounded and raise GrblAlarm on alarm,
       retry off by one fixed, emergency stop only sends realtime jog cancel
+    * Hitting a limit switch / estop no longer kills the motion thread (and Argus).
+      Argus: Machine status button next to Jog turns red on alarm, click it to
+      re-home / unlock
     * Planner: scan_abort() plugin hook restores HDR properties on stop / crash,
       drift clamp fix, dry run path works without hardware
     * Imager: capture requests serialized (no lost / cross wired images),

@@ -32,8 +32,9 @@ from uscope.imager.image_sequence import CapturedImage
 from uscope.imager.imager import MockImager
 from uscope.joystick import Joystick
 from uscope.microscope import Microscope, MicroscopeStop
-from uscope.motion.grbl import parse_rc_rates
-from uscope.motion.hal import AxisExceeded, MotionCritical
+from uscope.motion.grbl import (GRBL, GRBLSer, GrblAlarm, GrblStats,
+                                LimitSwitchActive, parse_rc_rates)
+from uscope.motion.hal import AxisExceeded, MotionAlarm, MotionCritical
 from uscope.motion.thread import SimpleMotionThread
 from uscope.planner.planner_util import microscope_to_planner_config, get_planner
 from uscope.planner.plugins import PlannerStacker
@@ -295,6 +296,51 @@ class MotionThreadTestCase(TestCommon):
                 mt.move_absolute({"x": 1.0}, block=True)
         self.assertIsNotNone(mt.dead)
 
+    def test_limit_switch_alarm(self):
+        """Hitting a limit switch must not kill the motion thread"""
+        _microscope, mt = self.make_thread("mock-grbl")
+        gs = mt.motion.grbl.gs
+        self.assertIsNone(mt.alarm())
+        gs.trip_limit("Y")
+        # Status polls keep working so the GUI can show the alarm
+        mt.pos()
+        alarm = mt.alarm()
+        self.assertIsNotNone(alarm)
+        self.assertEqual(alarm["limit_pins"], "Y")
+        self.assertIn("Hard limit", alarm["message"])
+        self.assertEqual(alarm["recover"], "Re-home")
+        with self.assertRaises(MotionAlarm):
+            mt.move_absolute({"x": 1.0}, block=True)
+        mt.jog_fractioned({"x": 0.5}, period=0.1)
+        mt.jog_cancel()
+        mt.pos()
+        self.assertGreaterEqual(
+            mt.diagnostics()["counters"]["jogs_dropped_alarm"], 1)
+        # Switch still pressed => refuse to home
+        with self.assertRaises(LimitSwitchActive):
+            mt.alarm_recover(block=True)
+        self.assertFalse(mt.alarm()["recovering"])
+        self.assertIsNone(mt.dead)
+
+        gs.release_limit()
+        mt.alarm_recover(block=True)
+        self.assertIsNone(mt.alarm())
+        mt.move_absolute({"x": 1.0}, block=True)
+        self.assertAlmostEqual(mt.pos()["x"], 1.0)
+
+    def test_limit_switch_unlock_without_homing(self):
+        _microscope, mt = self.make_thread("mock-grbl")
+        gs = mt.motion.grbl.gs
+        mt.motion.can_home = lambda: False
+        gs.trip_limit("Z")
+        mt.pos()
+        self.assertEqual(mt.alarm()["recover"], "Unlock")
+        gs.release_limit()
+        with mock.patch.object(mt.motion, "home") as home:
+            mt.alarm_recover(block=True)
+        home.assert_not_called()
+        self.assertIsNone(mt.alarm())
+
     def test_proxy_backlash_compensation(self):
         """Stacker direction must see the real HAL's backlash config"""
         _microscope, mt = self.make_thread(start=False)
@@ -512,6 +558,99 @@ class JoystickTestCase(unittest.TestCase):
             pygame.event.get.return_value = []
             js.execute()
         js.jog_controller.update.assert_called_once_with({"x": 0.5})
+
+
+class FakeSerial:
+    """Replays canned controller output"""
+
+    def __init__(self, lines=(), flushed=b""):
+        self.lines = [l.encode("ascii") + b"\r\n" for l in lines]
+        self.flushed = flushed
+        self.timeout = 0.05
+        self.tx = []
+
+    def readline(self):
+        if self.lines:
+            return self.lines.pop(0)
+        return b""
+
+    def read(self, n):
+        ret, self.flushed = self.flushed, b""
+        return ret
+
+    def write(self, b):
+        self.tx.append(b)
+
+    def flush(self):
+        pass
+
+    def flushInput(self):
+        pass
+
+    def flushOutput(self):
+        pass
+
+
+class GrblProtocolTestCase(unittest.TestCase):
+    """Controller output seen around a limit switch trip"""
+
+    def make_gs(self, lines=(), flushed=b""):
+        gs = GRBLSer.__new__(GRBLSer)
+        gs.serial = FakeSerial(lines, flushed)
+        gs.stats = GrblStats()
+        gs.verbose = False
+        gs.check_threads = False
+        gs.last_thread = None
+        gs.ser_timeout = 0.05
+        gs.critical_alarm = False
+        return gs
+
+    def test_status_skips_alarm_messages(self):
+        gs = self.make_gs([
+            "ALARM:1",
+            "[MSG:Reset to continue]",
+            "<Alarm|MPos:1.000,2.000,3.000|FS:0,0|Pn:Y>",
+        ])
+        self.assertEqual(gs.question(),
+                         "Alarm|MPos:1.000,2.000,3.000|FS:0,0|Pn:Y")
+        self.assertTrue(gs.critical_alarm)
+        self.assertEqual(gs.stats.snapshot()["alarm_codes"], {1: 1})
+
+    def test_command_check_limits(self):
+        gs = self.make_gs(["[MSG:Check Limits]", "ok", "ok"])
+        with self.assertRaises(LimitSwitchActive):
+            gs.txrx0("G90")
+        # Response fully consumed
+        gs.txrx0("G90")
+
+    def test_jog_in_alarm(self):
+        gs = self.make_gs(["error:9"])
+        with self.assertRaises(GrblAlarm):
+            gs.j("G91 X1.000 F100")
+
+    def test_unlock_message(self):
+        gs = self.make_gs(["[MSG:Caution: Unlocked]", "ok"])
+        gs.x()
+
+    def test_homing_keeps_alarm_line(self):
+        gs = self.make_gs(["ALARM:9", "ok"])
+        self.assertEqual(gs.txrxs("$H", trim_data=False), ["ALARM:9"])
+
+    def test_recover_limit_switch_is_not_critical(self):
+        """Regression: limit switch message during recovery killed the GUI"""
+        gs = self.make_gs(flushed=b"[MSG:Check Limits]\r\n")
+        grbl = GRBL(gs=gs, probe=False)
+        with self.assertRaises(LimitSwitchActive):
+            grbl.general_recover()
+
+    def test_recover_resets_critical_alarm(self):
+        gs = self.make_gs(["<Alarm|MPos:0.000,0.000,0.000|FS:0,0>"])
+        gs.critical_alarm = True
+        grbl = GRBL(gs=gs, probe=False)
+        with mock.patch.object(grbl, "reset") as reset:
+            grbl.general_recover()
+        reset.assert_called_once_with()
+        self.assertFalse(gs.critical_alarm)
 
 
 class GrblDamperTestCase(TestCommon):

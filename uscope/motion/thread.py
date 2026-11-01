@@ -1,5 +1,5 @@
 from uscope.motion.plugins import get_motion_hal
-from uscope.motion.hal import AxisExceeded, MotionHAL, MotionCritical
+from uscope.motion.hal import AxisExceeded, MotionHAL, MotionCritical, MotionAlarm
 from uscope.threads import CommandThreadBase, CommandThreadDead, SimpleThread
 from uscope.microscope import MicroscopeStop
 
@@ -213,6 +213,9 @@ class MotionThreadBase(CommandThreadBase):
         # XXX: add config directive
         self.allow_motion_reboot = False
         self._jog_enabled = True
+        # Last MotionAlarm (see alarm()). Cleared by alarm_recover()
+        self._alarm = None
+        self._alarm_recovering = False
         # Diagnostics (see diagnostics()). Written here, read from GUI
         self._diag_lock = threading.Lock()
         self._tstart = time.time()
@@ -355,7 +358,62 @@ class MotionThreadBase(CommandThreadBase):
         self.command("move_relative", pos, block=block, callback=callback)
 
     def update_pos_cache(self):
+        # Recovery can home for minutes: don't pile up polls behind it
+        if self._alarm_recovering:
+            return
         self.command("update_pos_cache")
+
+    def alarm(self):
+        """
+        Thread safe: None if the controller isn't in an alarm
+        Otherwise dict:
+            message: what happened
+            limit_pins: active limit switch inputs (ex: "Y"), may be empty
+            recover: name of the alarm_recover() action (ex: "Re-home")
+            recovering: alarm_recover() in progress
+        """
+        motion = self.motion
+        if motion is None:
+            return None
+        latched = self._alarm
+        state = motion.alarm_state()
+        if latched is None and state is None:
+            return None
+        messages = []
+        if latched:
+            messages.append(latched["message"])
+        if state and state["message"] not in messages:
+            messages.append(state["message"])
+        return {
+            "message": ". ".join(messages),
+            "limit_pins": state["limit_pins"] if state else "",
+            "recover": motion.alarm_recover_name(),
+            "recovering": self._alarm_recovering,
+        }
+
+    def alarm_recover(self, block=False, callback=None):
+        """
+        Clear an alarm (ex: re-home)
+        Caller should confirm with the user first: the stage may move
+        """
+
+        # Also called if the command is discarded (ex: queue_clear())
+        def done(command, args, ret):
+            self._alarm_recovering = False
+            if callback:
+                callback(command, args, ret)
+
+        self._alarm_recovering = True
+        self.command("alarm_recover", block=block, callback=done)
+
+    def _alarm_latch(self, e, command):
+        if self._alarm is None or self._alarm["message"] != str(e):
+            self.log(f"MOTION ALARM: {e}")
+        self._alarm = {"time": time.time(), "message": str(e)}
+        self._diag_inc("alarms")
+        self._diag_event("alarm", command=command, error=str(e))
+        # Queued jogs / moves were requested before the alarm
+        self.queue_clear(exception=e)
 
     def apply_damper(self, damper, block=False, callback=None):
         self.command("apply_damper", damper, block=block, callback=callback)
@@ -436,26 +494,28 @@ class MotionThreadBase(CommandThreadBase):
     def shutdown(self):
         self.running.clear()
 
-    def _jog_rel(self, *args, **kwargs):
-        if self._jog_enabled:
-            self.motion.jog_rel(*args, **kwargs)
-        else:
+    def _jog_allowed(self):
+        # Controller would refuse anyway. Already reported => drop quietly
+        if self._alarm is not None:
+            self._diag_inc("jogs_dropped_alarm")
+            return False
+        if not self._jog_enabled:
             self.log("WARNING: jog disabled, dropping jog")
             self._diag_inc("jogs_dropped_disabled")
+            return False
+        return True
+
+    def _jog_rel(self, *args, **kwargs):
+        if self._jog_allowed():
+            self.motion.jog_rel(*args, **kwargs)
 
     def _jog_abs(self, *args, **kwargs):
-        if self._jog_enabled:
+        if self._jog_allowed():
             self.motion.jog_abs(*args, **kwargs)
-        else:
-            self.log("WARNING: jog disabled, dropping jog")
-            self._diag_inc("jogs_dropped_disabled")
 
     def _jog_fractioned(self, *args, **kwargs):
-        if self._jog_enabled:
+        if self._jog_allowed():
             self.motion.jog_fractioned(*args, **kwargs)
-        else:
-            self.log("WARNING: jog disabled, dropping jog")
-            self._diag_inc("jogs_dropped_disabled")
 
     def _jog_cancel(self, *args, **kwargs):
         # Always honored: dropping it would leave the HAL thinking it is
@@ -520,14 +580,20 @@ class MotionThreadBase(CommandThreadBase):
 
                 if self._estop:
                     self._diag_inc("estops")
-                    self.motion.estop()
+                    try:
+                        self.motion.estop()
+                    except MotionAlarm as e:
+                        self._alarm_latch(e, "estop")
                     self.queue_clear()
                     self._estop = False
                     continue
 
                 if self._stop_requested:
                     self._diag_inc("stops")
-                    self.motion.stop()
+                    try:
+                        self.motion.stop()
+                    except MotionAlarm as e:
+                        self._alarm_latch(e, "stop")
                     self.queue_clear()
                     self._stop_requested = False
                     continue
@@ -566,6 +632,12 @@ class MotionThreadBase(CommandThreadBase):
                     self._pos_cache = pos
                     # print("register_status_cb: via update_pos_cache: %s" % (pos,))
 
+                def alarm_recover():
+                    self.motion.alarm_recover()
+                    if self._alarm is not None:
+                        self.log("Motion alarm cleared")
+                    self._alarm = None
+
                 self.verbose and print("")
                 self.verbose and print(
                     "process @ %s" %
@@ -593,6 +665,7 @@ class MotionThreadBase(CommandThreadBase):
                     'log_info': self.motion.log_info,
                     'apply_damper': self.motion.apply_damper,
                     'machine_state': self.motion.machine_state,
+                    'alarm_recover': alarm_recover,
                 }.get(command, default)
                 tstart = time.time()
                 # Either the return value or the exception that was raised
@@ -618,6 +691,10 @@ class MotionThreadBase(CommandThreadBase):
                     if command_done:
                         command_done(command, args, e)
                     continue
+                # Ex: limit switch hit. Controller is fine but needs the user
+                except MotionAlarm as e:
+                    self._alarm_latch(e, command)
+                    ret = e
                 except AxisExceeded as e:
                     # Expected / routine: ex soft limit trimmed a jog
                     self.log(f"Motion command failed: {e}")

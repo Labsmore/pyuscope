@@ -58,6 +58,15 @@ class MotionCritical(Exception):
     pass
 
 
+class MotionAlarm(Exception):
+    """
+    Controller is alive but refuses to move until the user intervenes
+    ex: limit switch hit, estop pressed
+    Unlike MotionCritical communications are fine
+    """
+    pass
+
+
 class MotionModifier:
 
     def __init__(self, motion):
@@ -1500,6 +1509,29 @@ class MotionHAL:
         None if not supported
         """
         return None
+
+    def alarm_state(self):
+        """
+        Thread safe: controller alarm as of the last status poll
+        None if no alarm (or not supported)
+        Otherwise dict:
+            status: controller state (ex: "Alarm")
+            limit_pins: active limit switch inputs (ex: "Y"), may be empty
+            message: human readable description
+        """
+        return None
+
+    def alarm_recover_name(self):
+        """Short user facing name of what alarm_recover() does"""
+        return "Re-home"
+
+    def alarm_recover(self):
+        """
+        Make the controller usable again after an alarm (ex: limit switch hit)
+        Caller is responsible for confirming with the user first
+        Raises MotionAlarm if the condition is still present
+        """
+        self.home()
 
     def diagnostics(self):
         """

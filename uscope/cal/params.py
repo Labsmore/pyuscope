@@ -12,6 +12,7 @@ every known parameter even if not calibrated so nominal values are visible
 import copy
 import json
 
+from uscope.cal import target as cal_target
 from uscope.cal.store import CalEntry, SCOPE_FIELDS, _scope_tuple
 from uscope.util import utcnow
 
@@ -453,6 +454,13 @@ class IlluminationParam(InfoParam):
     help = "Per pixel gain map. Measured by Flat field."
 
 
+class TargetParam(InfoParam):
+    key = cal_target.KEY
+    title = "Calibration target"
+    help = ("Selected calibration slide and the stage positions of its "
+            "features. Set on Calibrate => Fiducial check.")
+
+
 PARAMS = [
     UmPerPixelParam(),
     ObjectiveUmPerPixelParam(),
@@ -465,6 +473,7 @@ PARAMS = [
     ResponseParam(),
     DarkParam(),
     IlluminationParam(),
+    TargetParam(),
 ]
 GROUPS = ("Optics", "Motion", "Imager", "Other")
 

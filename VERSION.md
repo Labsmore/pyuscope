@@ -279,14 +279,27 @@
     * Argus: File => Advanced options => Optics holds the global magnification
       scalar (moved from the Main tab) and per objective um/pixel, FOV, settle
     * Argus: Calibrate tab (expert view), one page per calibration
+      * Results tables with the run settings (ex: XY repeatability per axis
+        σ / max, Imager scale X / Y / mean), newest run shown on open
+      * Value tables: % Change of the new value versus current
+      * Imager scale: objective selector, values used for the measurement,
+        logged derivation from measured um/pixel to the stored value
     * Fiducial check: verifies the dot target (contrast vs threshold, size,
       centering, focus, jitter) with suggested fixes, optional auto exposure
       and autofocus. Recommended before scale, XY backlash, XY repeatability
       (scripting: fiducial_check())
+    * Fiducial check: Center moves the stage (backlash compensated) to put
+      the dot in the center of the image and verifies it (within 3% of the
+      width)
     * Target: fiducial dot (default) or stage features. Stage features track
       the texture in view (phase correlation) when no fiducial is available
       or to check against the raw stage. Fiducial check scores texture,
       exposure and repeating patterns in this mode
+  * Camera resolution
+    * v4l2 cameras: select resolution at runtime (Main tab), raw modes probed
+      from the camera, microscope.j5 native size kept as the scale reference
+    * Main tab: calibrated resolution + date below the camera resolution,
+      green if the scale was measured at the current resolution, red if not
   * Capture pixel format: 8 bit RGB, 16 bit RGB, 8 / 16 bit sensor raw
     * Negotiated with the camera through gstreamer caps
     * Config: imager.format sets the default

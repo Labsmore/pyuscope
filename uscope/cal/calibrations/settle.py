@@ -18,8 +18,9 @@ class SettleCal(Calibration):
     scope_kind = ScopeKind.OBJECTIVE
     cal_keys = ("kinematics.tsettle_motion", )
     cal_scope_fields = ("objective", )
+    xy_sleep = False
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 40 if quality == Quality.QUICK else 90
 
     def preflight(self, ctx):
@@ -29,7 +30,7 @@ class SettleCal(Calibration):
                   obj.get("name") if obj else "Select an objective"),
         ]
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         obj = ctx.objective_config()
         repeats = 2 if quality == Quality.QUICK else 4
         window = 1.0 if quality == Quality.QUICK else 2.0

@@ -22,7 +22,7 @@ class ExposureLinearityCal(Calibration):
     cal_keys = ("imager.response", )
     cal_scope_fields = ("pixel_format", )
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 45 if quality == Quality.QUICK else 120
 
     def preflight(self, ctx):
@@ -32,7 +32,7 @@ class ExposureLinearityCal(Calibration):
                   blocking=False),
         ]
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         n = 8 if quality == Quality.QUICK else 16
         repeats = 2 if quality == Quality.QUICK else 3
         current = ctx.get_exposure() or 100

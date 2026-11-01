@@ -21,7 +21,7 @@ class BacklashZCal(Calibration):
     def cal_key_scopes(self, current, objective=None):
         return [("motion.backlash", {"axis": "z"})]
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 50 if quality == Quality.QUICK else 140
 
     def preflight(self, ctx):
@@ -34,7 +34,7 @@ class BacklashZCal(Calibration):
                   obj.get("name") if obj else "Select an objective"))
         return checks
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         obj = ctx.objective_config()
         repeats = 2 if quality == Quality.QUICK else 4
         # Span roughly a coarse autofocus window

@@ -823,7 +823,7 @@ class ScriptingPlugin:
             self.wait_imaging_ok()
         return self.imager().get_by_mode(mode=mode)
 
-    def white_balance_calibrate(self, quality="full", apply=True):
+    def white_balance_calibrate(self, quality="quick", apply=True):
         """
         Measure software white balance gains from a centered white target
         Set exposure so the target isn't saturated and turn off auto white balance first
@@ -850,7 +850,8 @@ class ScriptingPlugin:
                        auto_exposure=False,
                        autofocus=False,
                        quality="quick",
-                       track="fiducial"):
+                       track="fiducial",
+                       center=False):
         """
         Check the target used by the imager scale and XY backlash /
         repeatability calibrations
@@ -860,6 +861,8 @@ class ScriptingPlugin:
         auto_exposure: fiducial: set exposure so the dot is saturated,
         background dark. features: bright but not clipped
         autofocus: autofocus on the target first
+        center: fiducial: move the stage (backlash compensated) so the dot is
+        in the center of the image, then verify it
         Returns the Result: .ok, .message, .values (levels, contrast, ...),
         .extra["issues"] (problems with suggested fixes)
         """
@@ -875,6 +878,7 @@ class ScriptingPlugin:
                                  "auto_exposure": auto_exposure,
                                  "autofocus": autofocus,
                                  "track": track,
+                                 "center": center,
                              }
                          })
         cal_session = CalSession(self.session.microscope, [name],

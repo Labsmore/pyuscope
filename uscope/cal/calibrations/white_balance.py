@@ -50,7 +50,7 @@ class WhiteBalanceCal(Calibration):
     roi_fraction = 0.5
     normalize = "green"
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 5 if quality == Quality.QUICK else 15
 
     def preflight(self, ctx):
@@ -61,7 +61,7 @@ class WhiteBalanceCal(Calibration):
                   blocking=False),
         ]
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         n = 3 if quality == Quality.QUICK else 8
         props = ctx.get_disp_properties() or {}
         ds.manifest["params"] = {

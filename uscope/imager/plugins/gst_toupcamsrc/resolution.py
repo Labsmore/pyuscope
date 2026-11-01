@@ -345,9 +345,10 @@ class ResolutionSelector:
         if self.how == "user":
             self.override = user_wh
         apply_to_imagerj(imagerj, self.active, max_r=self.camera_max)
-        self.log("Camera resolution: %ux%u (esize %s, %s)" %
+        esize = self.active["esize"]
+        self.log("Camera resolution: %ux%u (%s%s)" %
                  (self.active["width"], self.active["height"],
-                  self.active["esize"], self.how))
+                  "" if esize is None else "esize %s, " % esize, self.how))
 
     def label(self, r):
         return resolution_label(r, self.resolutions)

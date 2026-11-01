@@ -67,6 +67,10 @@ class Result:
         return lines
 
 
+# Calibration.result_tables() entry: following tables start a new row
+ROW_BREAK = None
+
+
 class Calibration:
     name = "unnamed"
     title = "Unnamed"
@@ -87,13 +91,33 @@ class Calibration:
     cal_scope_fields = ()
     # Entries carry the measurement median (extra) / std: GUI shows them
     cal_stats = False
+    # GUI splits configuration (factory / current / proposed / editable new
+    # value to apply) from measured (median / std dev / proposed). Needs
+    # cal_stats
+    split_values = False
+    # Header of the proposed value column and its tooltip (how it's derived)
+    derived_label = "Proposed"
+    derived_help = None
+    # GUI shows these cal_keys in another unit than stored:
+    # {key: (unit, scale from stored, decimals)}
+    display_units = {}
     # GUI offers Global or one objective (option "objective": name or None)
     objective_target = False
+    # GUI shows / selects the active objective
+    select_objective = False
     needs_z = False
     # Tracks a target: fiducial dot or stage features (option "track")
     needs_fiducial = False
+    # GUI selects the calibration slide and records its feature positions
+    select_target = False
+    # Can measure at every calibration target fiducial (see cal.sites)
+    multi_site = False
+    sites_default = False
     needs_dark = False
     needs_flat = False
+    # Sleep the calibration flow's XY sleep (CalContext.xy_sleep) after XY
+    # moves. Off for calibrations that measure settling themselves
+    xy_sleep = True
 
     def preflight(self, ctx):
         return []
@@ -119,10 +143,29 @@ class Calibration:
         }
         return [(key, scope) for key in self.cal_keys]
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def result_tables(self, values, stats, params):
+        """
+        Measured results the GUI shows as tables (processed.json values /
+        stats, manifest params). Lets measurement only calibrations show
+        their numbers and the settings they were taken with
+        Returns [(title, columns, [(label, [cell, ...], tooltip)])], each
+        optionally followed by [(text, tooltip)] shown below the table.
+        Tables go side by side; ROW_BREAK starts a new row
+        """
+        return []
+
+    def input_rows(self, microscope, options, quality):
+        """
+        Current settings / calibration values a run would use, shown before
+        running: [(label, value text, tooltip)]
+        options: this calibration's GUI options (ex: "objective")
+        """
+        return []
+
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 60.0
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         raise NotImplementedError
 
     def analyze(self, ds, log=None):

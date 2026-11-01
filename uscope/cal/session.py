@@ -34,7 +34,7 @@ def order_names(names):
 
 
 class CalSession:
-    def __init__(self, microscope, names, quality=Quality.FULL, path=None):
+    def __init__(self, microscope, names, quality=Quality.QUICK, path=None):
         self.microscope = microscope
         self.names = order_names(list(names))
         self.quality = quality
@@ -78,6 +78,9 @@ class CalSession:
         meta = microscope_meta(self.microscope, plugin=ctx.plugin)
         meta["quality"] = self.quality
         meta["params"] = {}
+        enabled_was = ctx.xy_sleep_enabled
+        ctx.xy_sleep_enabled = cal.xy_sleep
+        meta["xy_sleep_s"] = ctx.xy_sleep_active()
         ds = Dataset.create(self.path, name, meta=meta)
         t0 = time.time()
         ctx.save_origin()
@@ -85,6 +88,7 @@ class CalSession:
             cal.collect(ctx, ds, quality=self.quality)
         finally:
             ctx.restore_origin()
+            ctx.xy_sleep_enabled = enabled_was
         ds.finish(seconds=int(time.time() - t0))
         self.datasets[name] = ds
         return ds

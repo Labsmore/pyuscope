@@ -26,6 +26,8 @@ BG_MAX = 70
 # Components smaller than this fraction of the frame are treated as specks
 SPECK_FRACTION = 0.0005
 EDGE_WIDTH_WARN = 0.03
+# Dot center to image center, fraction of the image width: "centered"
+CENTER_TOL = 0.03
 
 
 class Issue:
@@ -181,6 +183,12 @@ def analyze_image(im, threshold=THRESHOLD, move_fraction=MOVE_FRACTION):
         "diameter_frac": diameter / w,
         "bbox": (dot_c["x"], dot_c["y"], dot_c["w"], dot_c["h"]),
         "edge_width_px": edge,
+        # Dot center - image center (pixel centers are at integer coordinates)
+        "center_offset_px": (dot_c["cx"] - (w - 1) / 2,
+                             dot_c["cy"] - (h - 1) / 2),
+        "center_offset_frac": float(
+            np.hypot(dot_c["cx"] - (w - 1) / 2, dot_c["cy"] - (h - 1) / 2) /
+            w),
     })
 
     # Contrast vs the fixed centroid threshold

@@ -1,5 +1,5 @@
 """
-Machine tab (expert view): motion controller parameters and status
+GRBL tab (expert view): motion controller parameters and status
 Currently GRBL: settings ($$), offsets ($#), parser state ($G), build info ($I)
 and the last status report (?)
 Diagnostics: motion thread / controller communication counters

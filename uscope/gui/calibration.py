@@ -6,13 +6,14 @@ import os
 import subprocess
 import traceback
 
-from PyQt5.QtCore import QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QBrush, QColor, QFont, QImage, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QAbstractScrollArea,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -28,6 +29,7 @@ from PyQt5.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -42,8 +44,10 @@ from uscope.threads import ShutdownPhase
 from uscope.gui.scripting import QtScriptHost, exec_prompt
 from uscope.gui.widgets import ArgusTab
 from uscope.cal import params as cal_params
+from uscope.cal import sites as cal_sites
+from uscope.cal import target as cal_target
 from uscope.cal.analysis import track
-from uscope.cal.base import Quality, session_root
+from uscope.cal.base import ROW_BREAK, Calibration, Quality, session_root
 from uscope.cal.registry import all_cals, get as get_cal
 from uscope.cal.session import CalSession
 from uscope.cal.store import CalEntry, _scope_matches, _scope_tuple
@@ -61,13 +65,15 @@ class CalibrationRunPlugin(ScriptingPlugin):
     def __init__(self,
                  session,
                  names,
-                 quality=Quality.FULL,
+                 quality=Quality.QUICK,
                  host=None,
-                 options=None):
+                 options=None,
+                 xy_sleep=0.0):
         super().__init__(session, host=host)
         self._names = names
         self._quality = quality
         self._options = options
+        self._xy_sleep = xy_sleep
         self.cal_session = None
 
     def show_run_button(self):
@@ -81,7 +87,8 @@ class CalibrationRunPlugin(ScriptingPlugin):
                          quality=self._quality,
                          prompt_fn=self.prompt,
                          progress_fn=self.host.progress,
-                         options=self._options)
+                         options=self._options,
+                         xy_sleep=self._xy_sleep)
         self.cal_session = CalSession(self.session.microscope,
                                       self._names,
                                       quality=self._quality)
@@ -117,6 +124,41 @@ def _format_when(iso):
     return when.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
+class _DisplayParam:
+    """A number parameter shown in another unit: stored value × scale"""
+    def __init__(self, param, unit, scale, decimals):
+        self._param = param
+        self.unit = unit
+        self.scale = scale
+        self.decimals = decimals
+
+    def __getattr__(self, name):
+        return getattr(self._param, name)
+
+    def _scaled(self, value):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value * self.scale
+        return None
+
+    def format_table(self, value):
+        v = self._scaled(value)
+        if v is None:
+            return self._param.format_table(value)
+        return "%0.*f" % (self.decimals, v)
+
+    def format(self, value):
+        v = self._scaled(value)
+        if v is None:
+            return self._param.format(value)
+        return "%0.6g" % v
+
+    def format_unit(self, value):
+        s = self.format(value)
+        if value is not None and s and self.unit:
+            s += " " + self.unit
+        return s
+
+
 class CalValuePanel(QGroupBox):
     """
     Table of factory / current / newly measured value of each store key a
@@ -130,15 +172,26 @@ class CalValuePanel(QGroupBox):
     MAX_CHARS = 60
     COL_PARAM, COL_FACTORY, COL_CURRENT = range(3)
 
-    def __init__(self, ac, targets, stats=False, title=None, parent=None):
+    def __init__(self,
+                 ac,
+                 targets,
+                 stats=False,
+                 title=None,
+                 display_units=None,
+                 parent=None):
         super().__init__(parent)
         self.ac = ac
         self.stats = stats
+        # See Calibration.display_units
+        self.display_units = dict(display_units or {})
         self.targets = []
         self.new_entries = []
         # (key, scope) => per-unit entry in use (see user_entries())
         self.user = {}
+        # (key, scope tuple, field) => {"current", "new", "new_entry"}
+        self.raw = {}
         layout = QVBoxLayout()
+        self.layout_ = layout
         if title:
             title_l = QLabel("<b>%s</b>" % title)
             layout.addWidget(title_l)
@@ -179,6 +232,14 @@ class CalValuePanel(QGroupBox):
                 return e
         return None
 
+    def _param(self, key):
+        """Parameter as displayed here (unit override)"""
+        param = cal_params.get_param(key)
+        display = self.display_units.get(key)
+        if display is None:
+            return param
+        return _DisplayParam(param, *display)
+
     def _rows(self):
         """targets plus new entries that don't apply to any target"""
         rows = list(self.targets)
@@ -190,6 +251,7 @@ class CalValuePanel(QGroupBox):
 
     def refresh(self):
         self.user = {}
+        self.raw = {}
         microscope = getattr(self.ac, "microscope", None)
         if microscope is None or getattr(microscope, "cal_store",
                                          None) is None:
@@ -197,16 +259,14 @@ class CalValuePanel(QGroupBox):
             self.table.setRowCount(0)
             return
         rows = self._rows()
-        units = {cal_params.get_param(key).unit for key, _scope in rows}
+        units = {self._param(key).unit for key, _scope in rows}
         # Mixed units (unusual): each row names its unit instead
         unit = units.pop() if len(units) == 1 else None
         suffix = "\n(%s)" % unit if unit else ""
         labels = ["Parameter", "Factory" + suffix, "Current" + suffix]
         if self.stats:
             labels += ["Median" + suffix, "Std dev" + suffix]
-        labels.append("New" + suffix)
-        self.table.setColumnCount(len(labels))
-        self.table.setHorizontalHeaderLabels(labels)
+        labels += ["New" + suffix, "% Change"]
         # A parameter made of a few numbers (ex: crop top / bottom / left /
         # right) gets one row per number
         one_param = len({key for key, _scope in rows}) == 1
@@ -215,10 +275,10 @@ class CalValuePanel(QGroupBox):
             fields = getattr(cal_params.get_param(key), "fields", ())
             for field in [f[0] for f in fields] or [None]:
                 table_rows.append((key, scope, field))
-        self.table.setRowCount(len(table_rows))
         never = []
         dates = []
-        for i, (key, scope, field) in enumerate(table_rows):
+        all_cells = []
+        for key, scope, field in table_rows:
             try:
                 cells = self._row_cells(microscope,
                                         key,
@@ -229,6 +289,7 @@ class CalValuePanel(QGroupBox):
             except Exception as e:
                 traceback.print_exc()
                 cells = [(key, None), (str(e), None)]
+            all_cells.append(cells)
             user = self.user.get((key, _scope_tuple(scope)))
             if user is not None and user.enabled:
                 dates.append(user.measured_at)
@@ -236,13 +297,7 @@ class CalValuePanel(QGroupBox):
                 never.append(cells[0][0])
             elif not never or never[-1] != cal_params.get_param(key).title:
                 never.append(cal_params.get_param(key).title)
-            for col in range(len(labels)):
-                text, tip = cells[col] if col < len(cells) else ("", None)
-                item = QTableWidgetItem(text)
-                item.setToolTip(tip or text)
-                if col != self.COL_PARAM:
-                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                self.table.setItem(i, col, item)
+        self._show(labels, table_rows, all_cells, suffix)
         if not dates:
             last = "never (using factory values)"
         else:
@@ -250,12 +305,34 @@ class CalValuePanel(QGroupBox):
             if never and len(table_rows) > 1:
                 last += "  (not calibrated: %s)" % ", ".join(never)
         self.last_l.setText("<b>Last calibration:</b> %s" % last)
-        self.table.resizeRowsToContents()
+
+    @staticmethod
+    def _fill(table, labels, cells_rows):
+        """cells_rows: [[(text, tooltip)] per column] per row"""
+        table.setColumnCount(len(labels))
+        table.setHorizontalHeaderLabels(labels)
+        table.setRowCount(len(cells_rows))
+        for i, cells in enumerate(cells_rows):
+            for col in range(len(labels)):
+                text, tip = cells[col] if col < len(cells) else ("", None)
+                item = QTableWidgetItem(text)
+                item.setToolTip(tip or text)
+                if col != CalValuePanel.COL_PARAM:
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                table.setItem(i, col, item)
+        table.resizeRowsToContents()
+
+    def _show(self, labels, table_rows, all_cells, suffix):
+        """
+        labels: column headers, all_cells: _row_cells() of each table_rows
+        (key, scope, field)
+        """
+        self._fill(self.table, labels, all_cells)
         self._fit_height()
 
-    def _fit_height(self):
+    def _fit_height(self, table=None):
         """Show every row without a vertical scroll bar"""
-        table = self.table
+        table = table or self.table
         header = table.horizontalHeader()
         height = header.sizeHint().height() + 2 * table.frameWidth()
         for i in range(table.rowCount()):
@@ -290,8 +367,8 @@ class CalValuePanel(QGroupBox):
         field_only: name the row by the field alone (one parameter table)
         """
         store = microscope.cal_store
-        param = cal_params.get_param(key)
-        row = cal_params.CalRow(microscope, param, scope)
+        row = cal_params.CalRow(microscope, cal_params.get_param(key), scope)
+        param = self._param(key)
 
         def table_text(value):
             if field is None:
@@ -347,8 +424,10 @@ class CalValuePanel(QGroupBox):
                          include_disabled=True,
                          include_factory=False)
         self.user[(key, _scope_tuple(scope))] = user
+        current = factory
         if user is not None and user.enabled:
-            s, tip = fmt(param.entry_value(microscope, user))
+            current = param.entry_value(microscope, user)
+            s, tip = fmt(current)
             current_cell = (s, "%s: per-unit calibration, measured %s%s" %
                             (tip, _format_when(user.measured_at),
                              ", %s" % user.source if user.source else ""))
@@ -371,10 +450,18 @@ class CalValuePanel(QGroupBox):
                     stats_cells.append(
                         (param.format_table(value),
                          "%s of the measurements%s" % (what, n)))
+        change_cell = ("", "Not measured yet")
+        self.raw[(key, _scope_tuple(scope), field)] = {
+            "current": current,
+            "new": None if new is None else param.entry_value(microscope, new),
+            "new_entry": new,
+        }
         if new is None:
             new_cell = (blank, "Not measured yet")
         else:
-            s, tip = fmt(param.entry_value(microscope, new))
+            new_value = param.entry_value(microscope, new)
+            change_cell = self._change_cell(param, field, current, new_value)
+            s, tip = fmt(new_value)
             if new.extra.get("median") is not None:
                 tip += " (median + %s std dev)" % self._n_std(new)
             applied = (user is not None
@@ -385,7 +472,206 @@ class CalValuePanel(QGroupBox):
                 new_cell = (s,
                             tip + ": not applied yet, Apply results to use it")
         return [(name, param.help), factory_cell, current_cell
-                ] + stats_cells + [new_cell]
+                ] + stats_cells + [new_cell, change_cell]
+
+    @staticmethod
+    def _change_cell(param, field, current, new):
+        """New versus Current in percent"""
+        if field is not None:
+            current = param.get_fields(current).get(field)
+            new = param.get_fields(new).get(field)
+        if not all(
+                isinstance(v, (int, float)) and not isinstance(v, bool)
+                for v in (current, new)):
+            return ("", "Not a number")
+        if not current:
+            return ("", "Current value is 0")
+        return ("%+0.2f%%" % ((new - current) / current * 100),
+                "(New - Current) / Current")
+
+
+class CalSplitValuePanel(CalValuePanel):
+    """
+    CalValuePanel as two tables:
+      Configuration: factory / current / proposed / new value and the
+        changes. New is what Apply results stores (editable: tweak it first)
+      Measured: median / std dev and the proposed value derived from them
+    Only plain number parameters (no fields)
+    """
+    (C_PARAM, C_FACTORY, C_CURRENT, C_PROPOSED, C_PROPOSED_CHANGE, C_NEW,
+     C_NEW_CHANGE) = range(7)
+
+    def __init__(self,
+                 ac,
+                 targets,
+                 stats=True,
+                 title=None,
+                 display_units=None,
+                 derived_label="Proposed",
+                 derived_help=None,
+                 parent=None):
+        self.config_table = None
+        # CalEntry.identity() => value to apply (stored unit)
+        self.overrides = {}
+        self.derived_label = derived_label
+        self.derived_help = derived_help
+        self.apply_rows = []
+        super().__init__(ac,
+                         targets,
+                         stats=True,
+                         title=title,
+                         display_units=display_units,
+                         parent=parent)
+        layout = self.layout_
+        table = QTableWidget(0, 0)
+        table.verticalHeader().setVisible(False)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.NoSelection)
+        table.setWordWrap(False)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeToContents)
+        table.horizontalHeader().setStretchLastSection(False)
+        table.setSizeAdjustPolicy(QAbstractScrollArea.AdjustToContents)
+        table.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        table.setEditTriggers(QAbstractItemView.DoubleClicked |
+                              QAbstractItemView.SelectedClicked |
+                              QAbstractItemView.EditKeyPressed)
+        table.itemChanged.connect(self._new_edited)
+        self.config_table = table
+        index = layout.indexOf(self.table)
+        layout.insertWidget(index, QLabel("<b>Configuration</b>"))
+        layout.insertWidget(index + 1, table, 0, Qt.AlignLeft)
+        layout.insertWidget(index + 2, QLabel("<b>Measured</b>"))
+        self.refresh()
+
+    def set_new_entries(self, entries):
+        self.overrides = {}
+        super().set_new_entries(entries)
+
+    def apply_overrides(self, entries):
+        """Copies of entries with the edited values to apply"""
+        ret = []
+        for e in entries:
+            value = self.overrides.get(e.identity())
+            if value is not None:
+                derived = e.extra.get("derived", e.value)
+                e = CalEntry.from_j(e.to_j())
+                e.extra["derived"] = derived
+                e.value = value
+                e.notes = "Edited before applying (derived %s)" % (
+                    cal_params.get_param(e.key).format_unit(derived))
+            ret.append(e)
+        return ret
+
+    def _show(self, labels, table_rows, all_cells, suffix):
+        if self.config_table is None:
+            return
+        self.apply_rows = []
+        measured = []
+        config = []
+        for (key, scope, field), cells in zip(table_rows, all_cells):
+            cells = list(cells) + [("", None)] * (7 - len(cells))
+            name, factory, current, median, std, new, change = cells
+            param = self._param(key)
+            raw = self.raw.get((key, _scope_tuple(scope), field)) or {}
+            entry = raw.get("new_entry")
+            self.apply_rows.append(entry)
+            override = None if entry is None else self.overrides.get(
+                entry.identity())
+            proposed = new
+            if entry is not None:
+                proposed = (new[0], "Proposed from the measurements: %s" %
+                            new[1].split(":")[0])
+            if override is None:
+                new_cell = (new[0], "Value Apply results stores. Edit to "
+                            "change it" if entry is not None else
+                            "Not measured yet")
+                new_change = change
+            else:
+                new_cell = (param.format_table(override),
+                            "%s: edited (proposed %s). Clear it to go back "
+                            "to the proposed value" %
+                            (param.format_unit(override), proposed[0]))
+                new_change = self._change_cell(param, field,
+                                               raw.get("current"), override)
+            measured.append([name, median, std, proposed])
+            config.append([
+                name, factory, current, proposed, change, new_cell, new_change
+            ])
+
+        derived = "%s%s" % (self.derived_label, suffix)
+        self._fill(self.table, [
+            "Parameter", "Median" + suffix, "Std dev" + suffix, derived
+        ], measured)
+        self._header_help(self.table, 3)
+        self._fit_height(self.table)
+
+        table = self.config_table
+        table.blockSignals(True)
+        self._fill(table, [
+            "Parameter", "Factory" + suffix, "Current" + suffix, derived,
+            "%% Change\n(%s)" % self.derived_label.lower(), "New" + suffix,
+            "% Change\n(new)"
+        ], config)
+        self._header_help(table, self.C_PROPOSED)
+        table.horizontalHeaderItem(self.C_NEW).setToolTip(
+            "Value Apply results stores. Starts at the %s value; edit it "
+            "to tweak before applying" % self.derived_label.lower())
+        for i, entry in enumerate(self.apply_rows):
+            for col in range(table.columnCount()):
+                item = table.item(i, col)
+                flags = item.flags() & ~Qt.ItemIsEditable
+                if col == self.C_NEW and entry is not None:
+                    flags |= Qt.ItemIsEditable
+                    font = QFont(item.font())
+                    font.setBold(True)
+                    item.setFont(font)
+                item.setFlags(flags)
+        table.blockSignals(False)
+        self._fit_height(table)
+
+    def _header_help(self, table, col):
+        if self.derived_help:
+            table.horizontalHeaderItem(col).setToolTip(self.derived_help)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.config_table is not None:
+            self._fit_height(self.config_table)
+
+    def _new_edited(self, item):
+        if item.column() != self.C_NEW:
+            return
+        entry = self.apply_rows[item.row()]
+        if entry is None:
+            return
+        param = self._param(entry.key)
+        scale = getattr(param, "scale", 1.0)
+        s = item.text().strip()
+        ident = entry.identity()
+        if not s:
+            self.overrides.pop(ident, None)
+        else:
+            try:
+                value = float(s) / scale
+            except ValueError:
+                QMessageBox.warning(self, "New value",
+                                    "Can't parse '%s'" % s)
+                value = None
+            if value is not None and value < 0:
+                QMessageBox.warning(self, "New value",
+                                    "%s must be >= 0" % param.title)
+                value = None
+            if value is not None:
+                if param.format_table(value) == param.format_table(
+                        float(entry.value)):
+                    self.overrides.pop(ident, None)
+                else:
+                    self.overrides[ident] = value
+        # Rebuilding the table from its own itemChanged is unsafe
+        QTimer.singleShot(0, self.refresh)
 
 
 class _MapView(QLabel):
@@ -700,6 +986,358 @@ class CalFlatPanel(CalMapPanel):
         return lines
 
 
+class CalResultPanel(QGroupBox):
+    """
+    Measured results and run settings of one calibration as small tables
+    (Calibration.result_tables()). Shows the newest saved run until a new
+    one finishes
+    """
+    def __init__(self, ac, name, title=None, parent=None):
+        super().__init__(parent)
+        self.ac = ac
+        self.name = name
+        self.title = title
+        layout = QVBoxLayout()
+        self.last_l = QLabel()
+        self.last_l.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(self.last_l)
+        # One QHBoxLayout per row of tables (see ROW_BREAK)
+        self.tables_layout = QVBoxLayout()
+        layout.addLayout(self.tables_layout)
+        self.setLayout(layout)
+        self.tables = []
+        self.load_last()
+
+    def load_last(self):
+        """Newest dataset with analysis results on disk"""
+        try:
+            root = session_root(self.ac.microscope)
+            sessions = sorted(os.listdir(root), reverse=True)
+        except Exception:
+            sessions = []
+        for session in sessions:
+            path = os.path.join(root, session, self.name)
+            processed_fn = os.path.join(path, "processed.json")
+            if not os.path.exists(processed_fn):
+                continue
+            try:
+                manifest = readj(os.path.join(path, "manifest.json"))
+                processed = readj(processed_fn)
+            except Exception:
+                continue
+            when = manifest.get("finished_at") or manifest.get("started_at")
+            self.set_results(processed.get("values") or {},
+                             processed.get("stats") or {},
+                             manifest.get("params") or {},
+                             "Last run: %s" % _format_when(when))
+            return
+        self.set_results({}, {}, {}, "Last run: never")
+
+    def set_result(self, result, params):
+        self.set_results(result.values, result.stats, params,
+                         "This run" + ("" if result.ok else " (FAIL)"))
+
+    def set_results(self, values, stats, params, when):
+        while self.tables_layout.count():
+            row = self.tables_layout.takeAt(0).layout()
+            while row is not None and row.count():
+                item = row.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+            if row is not None:
+                row.deleteLater()
+        self.tables = []
+        try:
+            tables = get_cal(self.name).result_tables(values, stats, params)
+        except Exception:
+            traceback.print_exc()
+            tables = []
+        text = "<b>%s</b>" % (self.title or "Results")
+        text += "  " + when
+        self.last_l.setText(text)
+        row = None
+        for table in tables + [ROW_BREAK]:
+            if table is ROW_BREAK:
+                if row is not None:
+                    row.addStretch()
+                    self.tables_layout.addLayout(row)
+                row = None
+                continue
+            if row is None:
+                row = QHBoxLayout()
+            title, columns, rows, *footer = table
+            row.addWidget(
+                self._table(title, columns, rows,
+                            footer[0] if footer else ()), 0, Qt.AlignTop)
+
+    def _table(self, title, columns, rows, footer=()):
+        box = QWidget()
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel(title))
+        table = QTableWidget(len(rows), len(columns) + 1)
+        table.verticalHeader().setVisible(False)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.NoSelection)
+        table.setWordWrap(False)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        table.setHorizontalHeaderLabels(["Parameter"] + list(columns))
+        table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeToContents)
+        for i, (label, cells, tip) in enumerate(rows):
+            item = QTableWidgetItem(label)
+            item.setToolTip(tip or label)
+            table.setItem(i, 0, item)
+            for col, text in enumerate(cells, 1):
+                item = QTableWidgetItem(text)
+                item.setToolTip(tip or text)
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                table.setItem(i, col, item)
+        table.resizeColumnsToContents()
+        table.resizeRowsToContents()
+        frame = 2 * table.frameWidth()
+        table.setFixedHeight(table.horizontalHeader().sizeHint().height() +
+                             sum(table.rowHeight(i)
+                                 for i in range(len(rows))) + frame)
+        table.setFixedWidth(table.horizontalHeader().length() + frame)
+        layout.addWidget(table)
+        for text, tip in footer:
+            label = QLabel(text)
+            label.setToolTip(tip or text)
+            label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            layout.addWidget(label)
+        box.setLayout(layout)
+        self.tables.append(table)
+        return box
+
+
+class CalTargetPanel(QGroupBox):
+    """
+    Calibration slide selection and the stage position of each of its
+    features. Saved to the calibration store as soon as it changes
+    """
+    COL_POINT = 0
+    COL_SET = len(cal_target.AXES) + 1
+    COL_GO = COL_SET + 1
+
+    def __init__(self, ac, parent=None):
+        super().__init__("Calibration target positions", parent)
+        self.ac = ac
+        self.points = ()
+        self.set_pbs = []
+        self.running = False
+        layout = QVBoxLayout()
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Calibration target"))
+        self.target_cb = QComboBox()
+        self.target_cb.setToolTip(
+            "Calibration slide on the stage (not the tracking Target "
+            "above). Saved per unit")
+        for t in cal_target.TARGETS.values():
+            self.target_cb.addItem(t.title, t.name)
+        self.target_cb.addItem("None", None)
+        self.target_cb.activated.connect(self._target_selected)
+        row.addWidget(self.target_cb)
+        self.description_l = QLabel()
+        row.addWidget(self.description_l)
+        row.addStretch()
+        layout.addLayout(row)
+
+        self.table = QTableWidget(0, self.COL_GO + 1)
+        self.table.setHorizontalHeaderLabels(
+            ["Feature"] + ["%s (mm)" % a.upper()
+                           for a in cal_target.AXES] + ["", ""])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.table.setWordWrap(False)
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeToContents)
+        self.table.itemChanged.connect(self._item_changed)
+        layout.addWidget(self.table, 0, Qt.AlignLeft)
+
+        row = QHBoxLayout()
+        self.extrapolate_pb = QPushButton("Extrapolate from fiducials")
+        self.extrapolate_pb.clicked.connect(self._extrapolate)
+        row.addWidget(self.extrapolate_pb)
+        row.addStretch()
+        layout.addLayout(row)
+        self.setLayout(layout)
+        self.refresh()
+
+    def _store(self):
+        return getattr(getattr(self.ac, "microscope", None), "cal_store",
+                       None)
+
+    def refresh(self):
+        store = self._store()
+        self.setEnabled(store is not None)
+        if store is None:
+            return
+        name = cal_target.selected(store)
+        self.target_cb.setCurrentIndex(max(self.target_cb.findData(name), 0))
+        target = cal_target.get_target(name)
+        self.description_l.setText(target.description if target else "")
+        points = target.points if target else ()
+        positions = cal_target.positions(store, name)
+
+        table = self.table
+        table.blockSignals(True)
+        if points != self.points:
+            self._build_rows(points)
+        for i, (point, _label) in enumerate(self.points):
+            pos = positions.get(point) or {}
+            for col, axis in enumerate(cal_target.AXES, 1):
+                v = pos.get(axis)
+                table.item(i, col).setText("" if v is None else "%0.4f" % v)
+        table.blockSignals(False)
+        table.setVisible(bool(self.points))
+        anchors = target.anchors if target else ()
+        self.extrapolate_pb.setVisible(len(anchors) == 2)
+        if anchors:
+            self.extrapolate_pb.setToolTip(
+                "Fill in the other features from %s and %s: XY along the "
+                "line through them at the %s layout distances, Z linear "
+                "along that line" % (target.label(anchors[0]),
+                                     target.label(anchors[1]), target.title))
+        table.resizeColumnsToContents()
+        table.resizeRowsToContents()
+        frame = 2 * table.frameWidth()
+        table.setFixedHeight(table.horizontalHeader().sizeHint().height() +
+                             sum(table.rowHeight(i)
+                                 for i in range(table.rowCount())) + frame)
+        table.setFixedWidth(table.horizontalHeader().length() + frame)
+
+    def _build_rows(self, points):
+        self.points = points
+        table = self.table
+        table.setRowCount(len(points))
+        self.set_pbs = []
+        for i, (point, label) in enumerate(points):
+            item = QTableWidgetItem(label)
+            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+            table.setItem(i, self.COL_POINT, item)
+            for col in range(1, len(cal_target.AXES) + 1):
+                item = QTableWidgetItem()
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                item.setToolTip("Edit to type a position. Blank: not set")
+                table.setItem(i, col, item)
+            pb = QPushButton("Set to current")
+            pb.setToolTip("Record the current stage position for %s" % label)
+            pb.clicked.connect(
+                lambda _checked, point=point: self._set_current(point))
+            pb.setEnabled(not self.running)
+            table.setCellWidget(i, self.COL_SET, pb)
+            self.set_pbs.append(pb)
+            pb = QPushButton("Go to")
+            pb.setToolTip("Move the stage to %s (the axes that are set)" %
+                          label)
+            pb.clicked.connect(
+                lambda _checked, point=point: self._go_to(point))
+            pb.setEnabled(not self.running)
+            table.setCellWidget(i, self.COL_GO, pb)
+            self.set_pbs.append(pb)
+
+    def set_running(self, running):
+        """Don't record positions while a calibration moves the stage"""
+        self.running = running
+        self.target_cb.setEnabled(not running)
+        self.extrapolate_pb.setEnabled(not running)
+        for pb in self.set_pbs:
+            pb.setEnabled(not running)
+
+    def _extrapolate(self):
+        store = self._store()
+        name = self.target_cb.currentData()
+        target = cal_target.get_target(name)
+        positions = cal_target.positions(store, name)
+        try:
+            new = cal_target.extrapolate(name, positions)
+        except ValueError as e:
+            QMessageBox.warning(self, "Extrapolate from fiducials", str(e))
+            return
+        # Replace whole points: an axis not extrapolated (Z) is cleared
+        for point, pos in new.items():
+            for axis in cal_target.AXES:
+                pos.setdefault(axis, None)
+        try:
+            cal_target.set_positions(store, name, new)
+        except Exception as e:
+            traceback.print_exc()
+            QMessageBox.warning(self, "Extrapolate from fiducials",
+                                "Save failed: %s" % e)
+        self.refresh()
+        self.ac.log("Calibration target: extrapolated %s from %s" %
+                    (", ".join(target.label(p) for p in new), ", ".join(
+                        target.label(p) for p in target.anchors)))
+
+    def _target_selected(self, _index=None):
+        try:
+            cal_target.set_selected(self._store(),
+                                    self.target_cb.currentData())
+        except Exception as e:
+            traceback.print_exc()
+            QMessageBox.warning(self, "Calibration target", str(e))
+        self.refresh()
+
+    def _save_position(self, point, pos):
+        try:
+            cal_target.set_position(self._store(),
+                                    self.target_cb.currentData(), point, pos)
+        except Exception as e:
+            traceback.print_exc()
+            QMessageBox.warning(self, "Calibration target",
+                                "Save failed: %s" % e)
+        self.refresh()
+
+    def _set_current(self, point):
+        pos = self.ac.motion_thread.get_pos_cache()
+        if not pos:
+            QMessageBox.warning(self, "Calibration target",
+                                "Stage position not known yet")
+            return
+        self._save_position(
+            point, {a: pos[a]
+                    for a in cal_target.AXES if pos.get(a) is not None})
+
+    def _go_to(self, point):
+        name = self.target_cb.currentData()
+        pos = cal_target.positions(self._store(), name).get(point) or {}
+        pos = {a: v for a, v in pos.items() if v is not None}
+        label = cal_target.get_target(name).label(point)
+        if not pos:
+            QMessageBox.warning(self, "Calibration target",
+                                "%s: no position set" % label)
+            return
+        try:
+            self.ac.motion.check_valid_position(pos)
+        except Exception as e:
+            QMessageBox.warning(self, "Calibration target",
+                                "Can't move to %s: %s" % (label, e))
+            return
+        self.ac.log("Calibration target: moving to %s" % label)
+        self.ac.motion_thread.move_absolute(pos)
+
+    def _item_changed(self, item):
+        col = item.column()
+        if not 1 <= col <= len(cal_target.AXES):
+            return
+        point = self.points[item.row()][0]
+        axis = cal_target.AXES[col - 1]
+        s = item.text().strip()
+        try:
+            v = float(s) if s else None
+        except ValueError:
+            QMessageBox.warning(self, "Calibration target",
+                                "%s: can't parse '%s'" % (axis.upper(), s))
+            self.refresh()
+            return
+        self._save_position(point, {axis: v})
+
+
 # Store key => panel showing it as images instead of a table
 MAP_PANELS = {
     "imager.dark": CalDarkPanel,
@@ -712,6 +1350,8 @@ class CalRunWidget(QWidget):
     Collect / analyze / apply page for one calibration
     The owning CalibrateTab allows one run at a time across all pages
     """
+    TAB_TABLES, TAB_LOG = range(2)
+
     def __init__(self, ac, name, tab, parent=None):
         super().__init__(parent)
         self.ac = ac
@@ -762,11 +1402,9 @@ class CalRunWidget(QWidget):
         row = QHBoxLayout()
         self.quality_cb = QComboBox()
         self.quality_cb.addItems([Quality.QUICK, Quality.FULL])
-        if cal.evaluate_only:
-            # Setup steps are run repeatedly while adjusting: keep them fast
-            self.quality_cb.setCurrentText(Quality.QUICK)
-        else:
-            self.quality_cb.setCurrentText(Quality.FULL)
+        self.quality_cb.setCurrentText(Quality.QUICK)
+        # Setup steps are run repeatedly while adjusting: always quick
+        if not cal.evaluate_only:
             row.addWidget(QLabel("Quality"))
             row.addWidget(self.quality_cb)
         self.option_cbs = {}
@@ -792,6 +1430,25 @@ class CalRunWidget(QWidget):
             self.track_cb.currentIndexChanged.connect(
                 lambda _i: self.tab.set_track_mode(self.track_mode()))
             row.addWidget(self.track_cb)
+        self.sites_cb = None
+        if cal.multi_site:
+            self.sites_cb = QCheckBox()
+            self.sites_cb.setChecked(cal.sites_default)
+            self.sites_cb.setToolTip(
+                "Measure at each calibration target fiducial (positions "
+                "from Fiducial check), moving the stage there first. %s" %
+                ("Imager scale combines the sites" if name == "scale" else
+                 "The worst site per axis is reported / applied"))
+            row.addWidget(self.sites_cb)
+        self.objective_cb = None
+        if cal.select_objective:
+            row.addWidget(QLabel("Objective"))
+            self.objective_cb = QComboBox()
+            self.objective_cb.setToolTip(
+                "Active objective (same as the Main tab)")
+            self.objective_cb.currentIndexChanged.connect(
+                lambda _i: self._objective_cb_changed())
+            row.addWidget(self.objective_cb)
         self.target_cb = None
         if cal.objective_target:
             row.addWidget(QLabel("Applies to"))
@@ -806,6 +1463,34 @@ class CalRunWidget(QWidget):
             row.addWidget(self.target_cb)
         row.addStretch()
         layout.addLayout(row)
+        self.quality_cb.currentIndexChanged.connect(
+            lambda _i: self.refresh_inputs())
+
+        # Tables tab: inputs, values, results
+        tables_w = QWidget()
+        tables_layout = QVBoxLayout()
+        tables_layout.setContentsMargins(0, 0, 0, 0)
+        tables_w.setLayout(tables_layout)
+
+        self.inputs_table = None
+        if type(cal).input_rows is not Calibration.input_rows:
+            gb = QGroupBox("Values used for this measurement")
+            gb_layout = QVBoxLayout()
+            self.inputs_table = QTableWidget(0, 2)
+            self.inputs_table.setHorizontalHeaderLabels(["Parameter", "Value"])
+            self.inputs_table.verticalHeader().setVisible(False)
+            self.inputs_table.setEditTriggers(
+                QAbstractItemView.NoEditTriggers)
+            self.inputs_table.setSelectionMode(QAbstractItemView.NoSelection)
+            self.inputs_table.setWordWrap(False)
+            self.inputs_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.inputs_table.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarAlwaysOff)
+            self.inputs_table.horizontalHeader().setSectionResizeMode(
+                QHeaderView.ResizeToContents)
+            gb_layout.addWidget(self.inputs_table, 0, Qt.AlignLeft)
+            gb.setLayout(gb_layout)
+            tables_layout.addWidget(gb)
 
         # calibration name => CalValuePanel. This one first, then required
         # calibrations run along with it
@@ -817,16 +1502,47 @@ class CalRunWidget(QWidget):
             panel_cls = CalValuePanel
             if len(other.cal_keys) == 1:
                 panel_cls = MAP_PANELS.get(other.cal_keys[0], CalValuePanel)
+            kwargs = {}
+            if other.display_units:
+                kwargs["display_units"] = other.display_units
+            if other.split_values:
+                panel_cls = CalSplitValuePanel
+                kwargs["derived_label"] = other.derived_label
+                kwargs["derived_help"] = other.derived_help
             panel = panel_cls(
                 ac,
                 self._panel_targets(n),
                 stats=other.cal_stats,
-                title=None if n == name else "%s (also run)" % other.title)
+                title=None if n == name else "%s (also run)" % other.title,
+                **kwargs)
+            # Last calibration first, then results, then inputs
+            tables_layout.insertWidget(len(self.value_panels), panel)
             self.value_panels[n] = panel
-            layout.addWidget(panel)
         self.value_panel = self.value_panels.get(name)
+        # calibration name => CalResultPanel, same order
+        self.result_panels = {}
+        for n in cal_run_names(name):
+            other = get_cal(n)
+            if type(other).result_tables is Calibration.result_tables:
+                continue
+            panel = CalResultPanel(
+                ac,
+                n,
+                title="Results" if n == name else "%s results (also run)" %
+                other.title)
+            tables_layout.insertWidget(
+                len(self.value_panels) + len(self.result_panels), panel)
+            self.result_panels[n] = panel
+        self.target_panel = None
+        if cal.select_target:
+            # First: the target is set up before anything is measured
+            self.target_panel = CalTargetPanel(ac)
+            tables_layout.insertWidget(0, self.target_panel)
+        tables_layout.addStretch()
 
         btns = QHBoxLayout()
+        # Last run has results to store that haven't been applied
+        self.unapplied = False
         self.apply_pb = None
         self.reset_pb = None
         self.report_pb = QPushButton("Open report")
@@ -864,13 +1580,26 @@ class CalRunWidget(QWidget):
         self.status = QLabel("Idle")
         layout.addWidget(self.status)
 
+        log_w = QWidget()
+        log_layout = QVBoxLayout()
+        log_layout.setContentsMargins(0, 0, 0, 0)
         self.log_te = QTextEdit()
         self.log_te.setReadOnly(True)
-        layout.addWidget(self.log_te, 1)
+        # Analyses log aligned tables
+        font = QFont("monospace")
+        font.setStyleHint(QFont.TypeWriter)
+        self.log_te.setFont(font)
+        log_layout.addWidget(self.log_te, 1)
         self.image_l = QLabel()
         self.image_l.setAlignment(Qt.AlignCenter)
         self.image_l.setVisible(False)
-        layout.addWidget(self.image_l)
+        log_layout.addWidget(self.image_l)
+        log_w.setLayout(log_layout)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(tables_w, "Calibration")
+        self.tabs.addTab(log_w, "Log")
+        layout.addWidget(self.tabs, 1)
         self.setLayout(layout)
         self.update_buttons()
 
@@ -881,6 +1610,9 @@ class CalRunWidget(QWidget):
         ret = {k: tune and cb.isChecked() for k, cb in self.option_cbs.items()}
         if self.target_cb is not None:
             ret["objective"] = self.target_objective()
+        if self.sites_cb is not None:
+            ret[cal_sites.OPTION] = (self.sites_cb.isVisibleTo(self)
+                                     and self.sites_cb.isChecked())
         ret = {self.name: ret}
         # Required calibrations run along with this one track the same target
         if self.track_cb is not None:
@@ -900,6 +1632,18 @@ class CalRunWidget(QWidget):
         self.track_cb.blockSignals(True)
         self.track_cb.setCurrentIndex(max(self.track_cb.findData(mode), 0))
         self.track_cb.blockSignals(False)
+        self.refresh_sites()
+
+    def refresh_sites(self):
+        """Only with the fiducial dot tracked and a target that has dots"""
+        if self.sites_cb is None:
+            return
+        store = getattr(self.ac.microscope, "cal_store", None)
+        label = cal_sites.label(store) if store is not None else None
+        self.sites_cb.setVisible(label is not None
+                                 and self.track_mode() == track.FIDUCIAL)
+        if label is not None:
+            self.sites_cb.setText(label)
 
     def target_objective(self):
         """Objective selected in Applies to, None => global"""
@@ -957,6 +1701,62 @@ class CalRunWidget(QWidget):
         """Active objective / resolution / store may have changed"""
         for name, panel in self.value_panels.items():
             panel.set_targets(self._panel_targets(name))
+        if self.target_panel is not None:
+            self.target_panel.refresh()
+        self.refresh_sites()
+        self.refresh_objective()
+        self.refresh_inputs()
+
+    def refresh_objective(self):
+        if self.objective_cb is None:
+            return
+        try:
+            state = self.ac.microscope.objective_state
+            names = state.names()
+            current = state.name()
+        except Exception:
+            return
+        self.objective_cb.blockSignals(True)
+        if [self.objective_cb.itemText(i)
+                for i in range(self.objective_cb.count())] != names:
+            self.objective_cb.clear()
+            self.objective_cb.addItems(names)
+        self.objective_cb.setCurrentText(current or "")
+        self.objective_cb.blockSignals(False)
+
+    def _objective_cb_changed(self):
+        name = self.objective_cb.currentText()
+        state = self.ac.microscope.objective_state
+        if name and name != state.name():
+            state.select(name)
+
+    def refresh_inputs(self):
+        if self.inputs_table is None:
+            return
+        options = self.options().get(self.name, {})
+        try:
+            rows = get_cal(self.name).input_rows(
+                self.ac.microscope, options, self.quality_cb.currentText())
+        except Exception as e:
+            traceback.print_exc()
+            rows = [("Error", str(e), None)]
+        table = self.inputs_table
+        table.setRowCount(len(rows))
+        for i, (label, value, tip) in enumerate(rows):
+            item = QTableWidgetItem(label)
+            item.setToolTip(tip or label)
+            table.setItem(i, 0, item)
+            item = QTableWidgetItem(value)
+            item.setToolTip(tip or value)
+            item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            table.setItem(i, 1, item)
+        table.resizeColumnsToContents()
+        table.resizeRowsToContents()
+        frame = 2 * table.frameWidth()
+        table.setFixedHeight(table.horizontalHeader().sizeHint().height() +
+                             sum(table.rowHeight(i)
+                                 for i in range(len(rows))) + frame)
+        table.setFixedWidth(table.horizontalHeader().length() + frame)
 
     def _set_new_entries(self):
         """Each table shows the results of its own calibration"""
@@ -1017,11 +1817,17 @@ class CalRunWidget(QWidget):
         self.back_pb.setEnabled(not mine)
         for cb in self.option_cbs.values():
             cb.setEnabled(not mine)
+        if self.sites_cb is not None:
+            self.sites_cb.setEnabled(not mine)
         if self.target_cb is not None:
             self.target_cb.setEnabled(not mine)
+        if self.objective_cb is not None:
+            self.objective_cb.setEnabled(other is None)
         if self.track_cb is not None:
             # Shared: don't change it under a running calibration
             self.track_cb.setEnabled(other is None)
+        if self.target_panel is not None:
+            self.target_panel.set_running(other is not None)
         for pb in self.run_pbs:
             pb.setEnabled(other is None)
         if other is not None and not mine:
@@ -1032,6 +1838,13 @@ class CalRunWidget(QWidget):
                         and self.plugin.cal_session is not None)
         if self.apply_pb is not None:
             self.apply_pb.setEnabled(have_results)
+            pending = have_results and self.unapplied
+            self.apply_pb.setStyleSheet(
+                "QPushButton { background-color: #c00000; color: white; "
+                "font-weight: bold; }" if pending else "")
+            self.apply_pb.setToolTip(
+                "Results not applied yet: the configuration is unchanged"
+                if pending else "")
         if self.reset_pb is not None:
             self.reset_pb.setEnabled(not mine)
         self.report_pb.setEnabled(have_results)
@@ -1044,11 +1857,15 @@ class CalRunWidget(QWidget):
                                            self.names(),
                                            quality=quality,
                                            host=self.host,
-                                           options=self.options(tune=tune))
+                                           options=self.options(tune=tune),
+                                           xy_sleep=self.tab.prepare.
+                                           xy_sleep())
         self.progress.setValue(0)
+        self.unapplied = False
         for panel in self.value_panels.values():
             panel.set_new_entries([])
         self.status.setText("Running… (use the main Stop button to stop)")
+        self.tabs.setCurrentIndex(self.TAB_LOG)
         self.tab.set_running(self)
         self.plugin.reset()
         self.plugin.start()
@@ -1077,12 +1894,24 @@ class CalRunWidget(QWidget):
     def _done(self, _plugin=None):
         ok = self.plugin and self.plugin.succeeded()
         self.status.setText("Finished" if ok else "Stopped / failed")
+        if ok:
+            self.tabs.setCurrentIndex(self.TAB_TABLES)
         if self.plugin and self.plugin.cal_session:
             for name, result in self.plugin.cal_session.results.items():
                 self._log("%s: %s" %
                           (name, "PASS" if result.ok else "FAIL") +
                           (("  " + result.message) if result.message else ""))
             self._set_new_entries()
+            session = self.plugin.cal_session
+            self.unapplied = any(
+                r.entries for r in session.results.values())
+            for name, panel in self.result_panels.items():
+                result = session.results.get(name)
+                ds = session.datasets.get(name)
+                if result is not None:
+                    panel.set_result(result,
+                                     (ds.manifest.get("params") or {})
+                                     if ds else {})
         self.tab.set_running(None)
 
     def _apply(self):
@@ -1093,6 +1922,16 @@ class CalRunWidget(QWidget):
         for name, result in self.plugin.cal_session.results.items():
             if not result.entries:
                 continue
+            panel = self.value_panels.get(name)
+            if hasattr(panel, "apply_overrides"):
+                result.entries = panel.apply_overrides(result.entries)
+                for e in result.entries:
+                    if "derived" in e.extra:
+                        self._log("%s (%s): applying edited %s" %
+                                  (cal_params.get_param(e.key).title,
+                                   cal_params.scope_label(e.scope),
+                                   cal_params.get_param(
+                                       e.key).format_unit(e.value)))
             try:
                 self.plugin.cal_session.apply_one(name, store=store)
                 applied.append(name)
@@ -1100,7 +1939,10 @@ class CalRunWidget(QWidget):
                 traceback.print_exc()
                 self._log("Apply %s failed: %s" % (get_cal(name).title, e))
         self._log("Applied: %s" % (", ".join(applied) or "(none)"))
+        if applied:
+            self.unapplied = False
         self._store_changed()
+        self.update_buttons()
 
     def _factory_reset(self):
         store = self.ac.microscope.cal_store
@@ -1131,6 +1973,265 @@ class CalRunWidget(QWidget):
             QMessageBox.information(self, "Report", "No PDF yet.")
 
 
+class CalPrepareWidget(QWidget):
+    """
+    Setup before calibrating: factory reset, calibration mode and the
+    imaging settings calibrations depend on
+    """
+    # Setup, not a calibration: kept by Reset to factory calibration
+    KEEP_KEYS = (cal_target.KEY, )
+    XY_SLEEP_DEFAULT = 1.0
+
+    def __init__(self, ac, tab, parent=None):
+        super().__init__(parent)
+        self.ac = ac
+        self.tab = tab
+        self.cal_mode = False
+        # Camera ROI state to restore when leaving calibration mode
+        self.roi_was = None
+        self.resolution_selectable = False
+        layout = QVBoxLayout()
+
+        header = QHBoxLayout()
+        self.back_pb = QPushButton("← Back")
+        self.back_pb.setToolTip("Return to the list of calibrations")
+        self.back_pb.clicked.connect(self.tab.show_menu)
+        header.addWidget(self.back_pb)
+        title_l = QLabel("Prepare")
+        font = title_l.font()
+        font.setBold(True)
+        font.setPointSize(font.pointSize() + 2)
+        title_l.setFont(font)
+        header.addWidget(title_l)
+        header.addStretch()
+        layout.addLayout(header)
+
+        grid = QGridLayout()
+        row = 0
+        self.reset_pb = QPushButton("Reset to factory calibration")
+        self.reset_pb.setToolTip(
+            "Remove every per-unit calibration value: factory values "
+            "(else microscope.j5 nominals) are used instead. Calibration "
+            "target positions are kept")
+        self.reset_pb.clicked.connect(self._factory_reset)
+        grid.addWidget(self.reset_pb, row, 0)
+        row += 1
+
+        self.mode_pb = QPushButton("Enter calibration mode")
+        self.mode_pb.setToolTip(
+            "Enter: disables the camera ROI (full sensor). Exit: restores "
+            "the ROI setting from before")
+        self.mode_pb.clicked.connect(self._mode_clicked)
+        grid.addWidget(self.mode_pb, row, 0)
+        row += 1
+
+        self.roi_cb = QCheckBox("Video ROI")
+        self.roi_cb.setToolTip(
+            "Crop to the usable sensor area (imager.crop_fractions). "
+            "Off: full sensor")
+        self.roi_cb.toggled.connect(self._roi_toggled)
+        grid.addWidget(self.roi_cb, row, 0)
+        self.roi_l = QLabel()
+        grid.addWidget(self.roi_l, row, 1)
+        row += 1
+
+        grid.addWidget(QLabel("Video resolution"), row, 0)
+        self.resolution_cb = QComboBox()
+        self.resolution_cb.activated.connect(self._resolution_activated)
+        grid.addWidget(self.resolution_cb, row, 1)
+        row += 1
+
+        grid.addWidget(QLabel("Objective"), row, 0)
+        self.objective_cb = QComboBox()
+        self.objective_cb.setToolTip("Active objective (same as the Main tab)")
+        self.objective_cb.activated.connect(self._objective_activated)
+        grid.addWidget(self.objective_cb, row, 1)
+        row += 1
+
+        xy_sleep_l = QLabel("XY sleep")
+        self.xy_sleep_sb = QDoubleSpinBox()
+        self.xy_sleep_sb.setRange(0.0, 30.0)
+        self.xy_sleep_sb.setDecimals(2)
+        self.xy_sleep_sb.setSingleStep(0.1)
+        self.xy_sleep_sb.setSuffix(" s")
+        self.xy_sleep_sb.setValue(self.XY_SLEEP_DEFAULT)
+        tip = ("Calibrations sleep this long after the XY move a "
+               "measurement depends on, on top of the machine's settle "
+               "time. Guards against a settle time that is too short. Z "
+               "moves and Motion settle (it measures settling) don't use it")
+        xy_sleep_l.setToolTip(tip)
+        self.xy_sleep_sb.setToolTip(tip)
+        grid.addWidget(xy_sleep_l, row, 0)
+        grid.addWidget(self.xy_sleep_sb, row, 1)
+        row += 1
+        grid.setColumnStretch(2, 1)
+        layout.addLayout(grid)
+
+        info_l = QLabel(
+            "<p>Calibration relies on an MR400 compatible calibration "
+            "slide.</p>"
+            "<p><b>Sources of truth:</b></p>"
+            "<ul>"
+            "<li>Linear stages are assumed to have perfect pitch (with "
+            "backlash + repeatability issues)</li>"
+            "<li>TODO: fiducial size and pitch cross checks</li>"
+            "</ul>")
+        info_l.setWordWrap(True)
+        info_l.setTextFormat(Qt.RichText)
+        layout.addWidget(info_l)
+        layout.addStretch()
+        self.setLayout(layout)
+
+    def calibration_mode(self):
+        return self.cal_mode
+
+    def xy_sleep(self):
+        """Seconds calibrations sleep after a critical XY move"""
+        return self.xy_sleep_sb.value()
+
+    def refresh(self):
+        self.refresh_roi()
+        self.refresh_resolution()
+        self.refresh_objective()
+        self.update_buttons()
+
+    def refresh_roi(self):
+        usc_imager = self.ac.usc.imager
+        configured = usc_imager.crop_fractions() is not None
+        self.roi_cb.blockSignals(True)
+        self.roi_cb.setChecked(usc_imager.crop_enabled)
+        self.roi_cb.blockSignals(False)
+        if not configured:
+            self.roi_l.setText("No crop configured")
+        elif usc_imager.crop_enabled:
+            self.roi_l.setText("%u x %u of %u x %u" %
+                               (usc_imager.cropped_wh() + usc_imager.raw_wh()))
+        else:
+            self.roi_l.setText("Full sensor %u x %u" % usc_imager.raw_wh())
+
+    def refresh_resolution(self):
+        selector = self.ac.resolution_selector()
+        cb = self.resolution_cb
+        cb.blockSignals(True)
+        cb.clear()
+        self.resolution_selectable = (selector is not None
+                                      and selector.can_select())
+        if self.resolution_selectable:
+            active = tuple(selector.selected_wh())
+            for r in selector.resolutions:
+                wh = (r["width"], r["height"])
+                cb.addItem(selector.label(r), wh)
+                if wh == active:
+                    cb.setCurrentIndex(cb.count() - 1)
+            cb.setToolTip("Applied immediately. Saved per microscope and "
+                          "camera")
+        else:
+            cb.addItem("%u x %u" % self.ac.usc.imager.raw_wh())
+            if selector is None:
+                cb.setToolTip("Camera source %s can't select resolution" %
+                              self.ac.usc.imager.source())
+            else:
+                cb.setToolTip(selector.unavailable_reason())
+        cb.blockSignals(False)
+
+    def refresh_objective(self):
+        try:
+            state = self.ac.microscope.objective_state
+            names = state.names()
+            current = state.name()
+        except Exception:
+            return
+        cb = self.objective_cb
+        cb.blockSignals(True)
+        if [cb.itemText(i) for i in range(cb.count())] != names:
+            cb.clear()
+            cb.addItems(names)
+        cb.setCurrentText(current or "")
+        cb.blockSignals(False)
+
+    def update_buttons(self):
+        idle = self.tab.running_page is None
+        configured = self.ac.usc.imager.crop_fractions() is not None
+        for w in (self.back_pb, self.reset_pb, self.mode_pb,
+                  self.objective_cb, self.xy_sleep_sb):
+            w.setEnabled(idle)
+        # Leave enabled if on so it can always be turned off
+        self.roi_cb.setEnabled(idle and
+                               (configured or self.ac.usc.imager.crop_enabled))
+        self.resolution_cb.setEnabled(idle and self.resolution_selectable)
+        self.mode_pb.setText("Exit calibration mode" if self.
+                             cal_mode else "Enter calibration mode")
+
+    def _set_roi(self, enabled):
+        try:
+            self.ac.set_crop_enabled(enabled)
+        except Exception as e:
+            self.ac.log("Failed to %s camera ROI: %s" %
+                        ("enable" if enabled else "disable", e))
+            return False
+        return True
+
+    def _mode_clicked(self):
+        if not self.cal_mode:
+            self.roi_was = self.ac.usc.imager.crop_enabled
+            if not self.roi_was or self._set_roi(False):
+                self.cal_mode = True
+                self.ac.log("Entered calibration mode: camera ROI disabled")
+        else:
+            if self.roi_was:
+                self._set_roi(True)
+            self.roi_was = None
+            self.cal_mode = False
+            self.ac.log("Exited calibration mode")
+        self.refresh()
+
+    def _roi_toggled(self, checked):
+        self._set_roi(checked)
+        # Also snaps back on failure
+        self.refresh()
+
+    def _resolution_activated(self, index):
+        wh = self.resolution_cb.itemData(index)
+        if wh is None:
+            return
+        try:
+            self.ac.set_camera_resolution(tuple(wh))
+        except Exception as e:
+            self.ac.log("Failed to set camera resolution: %s" % e)
+        self.refresh()
+
+    def _objective_activated(self, _index):
+        name = self.objective_cb.currentText()
+        state = self.ac.microscope.objective_state
+        if name and name != state.name():
+            state.select(name)
+
+    def _factory_reset(self):
+        store = self.ac.microscope.cal_store
+        entries = [
+            e for e in store.entries(include_factory=False)
+            if e.key not in self.KEEP_KEYS
+        ]
+        if not entries:
+            QMessageBox.information(self, "Reset to factory calibration",
+                                    "Already at factory calibration.")
+            return
+        ans = QMessageBox.question(
+            self, "Reset to factory calibration",
+            "Remove all %u per-unit calibration values?\n\nFactory values "
+            "(else microscope.j5 nominals) will be used instead. "
+            "Calibration target positions are kept." % len(entries),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ans != QMessageBox.Yes:
+            return
+        for e in entries:
+            store.delete(e.key, e.scope, save=False, notify=False)
+        store.save()
+        store._notify(sorted({e.key for e in entries}))
+        self.ac.log("Factory reset: removed %u per-unit calibration values" %
+                    len(entries))
+
+
 class CalibrateTab(ArgusTab):
     """
     Expert view: menu of calibrations, each opening a CalRunWidget page
@@ -1148,10 +2249,17 @@ class CalibrateTab(ArgusTab):
         self.ac.microscope.cal_store.subscribe(
             lambda _store, _keys: self.storeChanged.emit())
         self.ac.objectiveChanged.connect(lambda _config: self.refresh())
+        self.ac.imageGeometryChanged.connect(self._geometry_changed)
         self.refresh()
+
+    def _geometry_changed(self):
+        if self.stack.currentWidget() is self.prepare_scroll:
+            self.prepare.refresh()
 
     def refresh(self):
         """Menu badges and the visible page's values"""
+        if self.stack.currentWidget() is self.prepare_scroll:
+            self.prepare.refresh()
         for name, label in self.state_labels.items():
             try:
                 text, ok = self.pages[name].calibration_status()
@@ -1173,6 +2281,11 @@ class CalibrateTab(ArgusTab):
     def _initUI(self):
         self.stack = QStackedWidget()
         self.stack.addWidget(self._menu_widget())
+        self.prepare = CalPrepareWidget(self.ac, tab=self)
+        self.prepare_scroll = QScrollArea()
+        self.prepare_scroll.setWidgetResizable(True)
+        self.prepare_scroll.setWidget(self.prepare)
+        self.stack.addWidget(self.prepare_scroll)
         # name => QScrollArea holding the page
         self.page_scrolls = {}
         for name in all_cals():
@@ -1197,7 +2310,17 @@ class CalibrateTab(ArgusTab):
             "store (Settings => Calibration).")
         intro.setWordWrap(True)
         layout.addWidget(intro, 0, 0, 1, 3)
-        for row, (name, cal) in enumerate(all_cals().items(), start=1):
+        pb = QPushButton("Prepare")
+        pb.setToolTip("Set up the microscope before calibrating")
+        pb.clicked.connect(self.show_prepare)
+        layout.addWidget(pb, 1, 0)
+        description_l = QLabel(
+            "Start here: factory reset, calibration mode, video ROI / "
+            "resolution, objective and XY sleep. Calibration uses an MR400 compatible "
+            "slide.")
+        description_l.setWordWrap(True)
+        layout.addWidget(description_l, 1, 2)
+        for row, (name, cal) in enumerate(all_cals().items(), start=2):
             pb = QPushButton(cal.title)
             pb.setToolTip(cal.description)
             pb.clicked.connect(
@@ -1220,7 +2343,7 @@ class CalibrateTab(ArgusTab):
             description_l.setWordWrap(True)
             layout.addWidget(description_l, row, 2)
         layout.setColumnStretch(2, 1)
-        layout.setRowStretch(len(all_cals()) + 1, 1)
+        layout.setRowStretch(len(all_cals()) + 2, 1)
         menu = QWidget()
         menu.setLayout(layout)
         scroll = QScrollArea()
@@ -1231,6 +2354,10 @@ class CalibrateTab(ArgusTab):
     def show_menu(self):
         self.stack.setCurrentIndex(0)
         self.refresh()
+
+    def show_prepare(self):
+        self.stack.setCurrentWidget(self.prepare_scroll)
+        self.prepare.refresh()
 
     def show_page(self, name):
         page = self.pages[name]
@@ -1244,6 +2371,7 @@ class CalibrateTab(ArgusTab):
         self.running_page = page
         for other in self.pages.values():
             other.update_buttons()
+        self.prepare.update_buttons()
 
     def set_track_mode(self, mode):
         """Fiducial calibrations all track the same target"""

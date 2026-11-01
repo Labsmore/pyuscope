@@ -18,7 +18,7 @@ class ParfocalCal(Calibration):
             "objective": name
         }) for name in current.get("objectives") or []]
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         n = 1
         try:
             n = max(1, len(ctx.objectives() or {}))
@@ -34,7 +34,7 @@ class ParfocalCal(Calibration):
                   blocking=False),
         ]
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         objs = ctx.objectives() or {}
         names = list(objs.keys()) if isinstance(objs, dict) else [
             o.get("name") for o in objs

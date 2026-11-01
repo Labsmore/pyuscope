@@ -416,7 +416,7 @@ def exc_str(e):
 
 class GrblStats:
     """
-    Communication counters / last events for diagnostics (Argus Machine tab)
+    Communication counters / last events for diagnostics (Argus GRBL tab)
     Updated from the motion thread, read from the GUI => everything under lock
     Observation only: must not change protocol behavior
     """

@@ -22,7 +22,7 @@ class DarkFrameCal(Calibration):
     cal_keys = ("imager.dark", )
     cal_scope_fields = ("objective", "wh", "pixel_format")
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 20 if quality == Quality.QUICK else 60
 
     def preflight(self, ctx):
@@ -32,7 +32,7 @@ class DarkFrameCal(Calibration):
                   blocking=False),
         ]
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         n = 8 if quality == Quality.QUICK else 24
         ds.manifest["params"] = {"n": n}
         ds.save_manifest()

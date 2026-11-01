@@ -8,13 +8,18 @@ class CalContext:
                  plugin=None,
                  microscope=None,
                  log=None,
-                 quality="full",
+                 quality="quick",
                  prompt_fn=None,
                  progress_fn=None,
-                 options=None):
+                 options=None,
+                 xy_sleep=0.0):
         self.plugin = plugin
         # {calibration name: {option key: value}}
         self.options = options or {}
+        # Seconds wait_xy_sleep() sleeps after a critical XY move. CalSession
+        # turns it off for calibrations without Calibration.xy_sleep
+        self.xy_sleep = float(xy_sleep or 0.0)
+        self.xy_sleep_enabled = True
         if microscope is None and plugin is not None:
             microscope = plugin.session.microscope
         self.microscope = microscope
@@ -77,6 +82,21 @@ class CalContext:
     def image_captured(self, **kwargs):
         return self.plugin.image_captured(**kwargs)
 
+    def xy_sleep_active(self):
+        """XY sleep seconds applied to the running calibration"""
+        return self.xy_sleep if self.xy_sleep_enabled else 0.0
+
+    def wait_xy_sleep(self):
+        """
+        Calibration suite delay: sleep xy_sleep seconds
+        Independent of the motion / imaging delays (kinematics), which still
+        apply. Call after the XY move a measurement depends on, before
+        wait_imaging_ok() / image() so their frame flush comes after
+        """
+        t = self.xy_sleep_active()
+        if t > 0:
+            self.sleep(t)
+
     def autofocus(self, block=True):
         self.plugin.autofocus(block=block)
 
@@ -85,6 +105,15 @@ class CalContext:
 
     def backlash_enable(self):
         self.plugin.backlash_enable()
+
+    def backlash_compensation(self):
+        """Per axis compensation direction (-1, 0, +1), {} if not configured"""
+        try:
+            if self.plugin is not None:
+                return self.plugin.motion().backlash_compensation()
+            return self.microscope.motion.backlash_compensation()
+        except Exception:
+            return {}
 
     def objective_config(self):
         if self.plugin is not None:

@@ -96,9 +96,8 @@ To restore homing:
     },
 
     "optics": {
-        //FIXME: estimate, not calibrated
-        //lip-m2 relay ratio (2.3364486 um / 2.4 um pitch) applied to 2.0 um pitch at 1280 wide (3x binned)
-        "um_per_pixel_raw_1x": 5.841,
+        //Imager scale calibration (sn 2307001, 2026-11-01): 1.5626 um/pix native 1x at 3840 wide
+        "um_per_pixel_raw_1x": 4.6879,
         "infinity_tube_length": 200,
         "telecentric": true,
     },

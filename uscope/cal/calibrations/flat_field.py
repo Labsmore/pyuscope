@@ -63,7 +63,7 @@ class FlatFieldCal(Calibration):
         "auto exposure so every image uses the same exposure" %
         (LEVEL_TARGET * 100)), )
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 80 if quality == Quality.QUICK else 250
 
     def preflight(self, ctx):
@@ -76,7 +76,7 @@ class FlatFieldCal(Calibration):
                   blocking=False),
         ]
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         obj = ctx.objective_config()
         sites = 5 if quality == Quality.QUICK else 10
         x_pitch = obj["x_view"] * 0.7

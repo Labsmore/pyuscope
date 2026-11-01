@@ -457,8 +457,12 @@ class ObjectiveWidget(AWidget):
 class CameraResolutionWidget(AWidget):
     """
     Camera resolution, applied immediately (see SessionGeometry)
-    Shows the resulting image size after crop / scalar
+    Shows the resulting image size after crop / scalar and the resolution the
+    scale was calibrated at
     """
+    # Calibration store listeners may be called from any thread
+    storeChanged = pyqtSignal()
+
     def __init__(self, ac, aname=None, parent=None):
         super().__init__(ac=ac, aname=aname, parent=parent)
         # Reasons the selection is temporarily disabled (ex: "scan")
@@ -472,12 +476,63 @@ class CameraResolutionWidget(AWidget):
         layout.addWidget(self.resolution_cb, 0, 1)
         self.size_l = QLabel("")
         layout.addWidget(self.size_l, 0, 2)
+        layout.addWidget(QLabel("Calibrated"), 1, 0)
+        self.calibrated_l = QLabel("")
+        layout.addWidget(self.calibrated_l, 1, 1, 1, 2, Qt.AlignLeft)
         self.setLayout(layout)
 
     def _post_ui_init(self):
         self.resolution_cb.activated.connect(self.resolution_activated)
         self.ac.imageGeometryChanged.connect(self.refresh)
+        self.ac.objectiveChanged.connect(
+            lambda _config: self.refresh_calibrated())
+        self.storeChanged.connect(self.refresh_calibrated)
+        store = getattr(self.ac.microscope, "cal_store", None)
+        if store is not None:
+            store.subscribe(lambda _store, _keys: self.storeChanged.emit())
         self.refresh()
+
+    def refresh_calibrated(self):
+        """Resolution the scale in use was measured at versus the current one"""
+        from uscope.cal.calibrations.scale import calibrated_resolution
+        from uscope.gui.calibration import _format_when
+        try:
+            info = calibrated_resolution(self.ac.microscope)
+        except Exception as e:
+            info = None
+            self.ac.log(f"WARNING: calibrated resolution unknown: {e}")
+        raw_wh = tuple(self.ac.usc.imager.raw_wh())
+        style = ("QLabel { background-color: %s; color: white; "
+                 "font-weight: bold; padding: 2px 6px; }")
+        if info is None:
+            self.calibrated_l.setText("Not calibrated (microscope.j5 scale)")
+            self.calibrated_l.setStyleSheet("QLabel { color: gray; }")
+            self.calibrated_l.setToolTip(
+                "Run Imager scale (Calibrate tab) to measure um / pixel")
+            return
+        when = _format_when(info["measured_at"])
+        what = "objective scale" if info["objective"] else "scale"
+        if info["wh"] is None:
+            self.calibrated_l.setText("Resolution unknown, %s" % when)
+            self.calibrated_l.setStyleSheet("QLabel { color: gray; }")
+            self.calibrated_l.setToolTip(
+                "The %s calibration didn't record its camera resolution" %
+                what)
+            return
+        ok = tuple(info["wh"]) == raw_wh
+        self.calibrated_l.setText("%u x %u, %s" % (info["wh"][0],
+                                                    info["wh"][1], when))
+        self.calibrated_l.setStyleSheet("" if ok else style % "#c00000")
+        if ok:
+            self.calibrated_l.setToolTip(
+                "The %s was measured at this resolution" % what)
+        else:
+            self.calibrated_l.setToolTip(
+                "The %s was measured at %u x %u, not %u x %u. um / pixel "
+                "is scaled by the width ratio, which is wrong if the modes "
+                "see different parts of the sensor. Rerun Imager scale at "
+                "this resolution" %
+                (what, info["wh"][0], info["wh"][1], raw_wh[0], raw_wh[1]))
 
     def refresh(self):
         selector = self.ac.resolution_selector()
@@ -519,6 +574,7 @@ class CameraResolutionWidget(AWidget):
         self.size_l.setToolTip("After crop (%s) and image scalar (%g)" %
                                (usc_imager.crop_tblr() or "none",
                                 usc_imager.scalar()))
+        self.refresh_calibrated()
 
     def show_advanced(self, visible):
         self.size_l.setVisible(visible)

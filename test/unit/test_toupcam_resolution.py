@@ -326,5 +326,41 @@ class TestSelector(unittest.TestCase):
             self.selector({}, probe_info=None)
 
 
+class TestV4L2Selector(unittest.TestCase):
+    """v4l2 cameras keep microscope.j5 native size as the scale reference"""
+    def test_native_kept(self):
+        from uscope.imager.plugins.gst_v4l2src.aplugin import (
+            V4L2ResolutionSelector)
+        tmp = tempfile.mkdtemp()
+        j = {
+            "width": 1280,
+            "height": 960,
+            "native_width": 3840,
+            "native_height": 2160,
+        }
+        sel = V4L2ResolutionSelector(FakeUSCImager(j),
+                                     cache_fn=os.path.join(tmp, "argus.j5"),
+                                     model_serial_string="scope_sn-1",
+                                     log=lambda s: None)
+        modes = [(4000, 3000), (1920, 1080), (1280, 960)]
+        sel.configure(probe_func=lambda: {
+            "serial": None,
+            "resolutions": [{
+                "esize": None,
+                "width": w,
+                "height": h
+            } for w, h in modes],
+        },
+                      max_esize_func=lambda: None)
+        self.assertEqual(sel.how, "config")
+        self.assertTrue(sel.can_select())
+        self.assertEqual((j["native_width"], j["native_height"]), (3840, 2160))
+        sel.set_override((1920, 1080), apply=lambda r: sel.apply(j, r))
+        self.assertEqual((j["width"], j["height"]), (1920, 1080))
+        self.assertEqual((j["native_width"], j["native_height"]), (3840, 2160))
+        self.assertNotIn("source_properties", j)
+        shutil.rmtree(tmp)
+
+
 if __name__ == "__main__":
     unittest.main()

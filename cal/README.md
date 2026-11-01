@@ -21,7 +21,8 @@ It captures a few frames the same way they do and reports:
   * Contrast, stray bright objects / specks, background glare
   * Dot size (as a fraction of the image width)
   * Centering: the dot must stay fully in frame during the scale
-    calibration's +/- 15% field of view moves
+    calibration's +/- 15% field of view moves. Warns if the dot is more
+    than 3% of the image width from the center
   * Edge sharpness (focus) and centroid jitter between frames
 Each problem comes with a suggested fix. The preview shows the detected dot
 (green = ready, red = not ready) and the region it must stay inside (blue)
@@ -31,10 +32,35 @@ Evaluate + tune first runs the selected tuning steps:
   * Exposure: turns off camera auto exposure (it targets average
     brightness, which blows out a small bright dot) and adjusts exposure
     until the dot just saturates while the background stays dark
+  * Center: moves the stage so the dot is in the center of the image.
+    Backlash compensation is turned on and every move is absolute, so each
+    axis finishes approaching from the same side the calibrations use (a
+    warning is logged if no XY compensation is configured). Two small probe
+    moves measure how the stage moves the image (any camera rotation /
+    flip, no scale calibration needed), then up to 4 corrections. A fresh
+    image verifies the dot is within 3% of the width from the center,
+    otherwise the check fails. The centered position is kept; on failure the
+    stage returns to where it started
   * Focus: autofocuses on the dot (needs Z). The new focus is kept
+The dot must be fully in view to start centering
 
 Re-run it after changing objective, illumination or target
-Scripting: fiducial_check(auto_exposure=True, autofocus=True)
+Scripting: fiducial_check(auto_exposure=True, center=True, autofocus=True)
+
+Calibration target positions
+----------------------------
+
+The Fiducial check page selects the calibration slide on the stage
+(MR400 by default, or None) and records the stage X / Y / Z of its
+features. MR400:
+  * DIV (0.1 mm)
+  * DIV (0.01 mm)
+  * Fiducial (0.15 mm)
+  * Fiducial (0.07 mm)
+Set to current records the current stage position; cells can also be typed
+(blank clears). Saved immediately to the per-unit calibration.j5 (key
+cal.target, shown under Settings => Calibration => Other). Positions of every
+target are kept when switching targets
 
 Stage features
 --------------
@@ -71,6 +97,10 @@ Applies to selects what gets calibrated:
     the derived value, the global magnification scalar and any um_per_pixel
     in microscope.j5. Factory reset removes it and goes back to the global
     scale
+
+"MR400 all" (on by default) measures at each target fiducial with a saved
+position (Fiducial check) and combines the sites. Without saved positions or
+when tracking stage features it measures where the stage is
 
 A dot sized for one magnification may be too small or large at another:
 run the Fiducial check with each objective

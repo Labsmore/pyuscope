@@ -28,7 +28,7 @@ class UsableAreaCal(Calibration):
         """
         self.per_objective = per_objective
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 15
 
     def preflight(self, ctx):
@@ -38,7 +38,7 @@ class UsableAreaCal(Calibration):
                   blocking=False),
         ]
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         # Prefer reusing a sibling flat_field dataset of the full sensor
         sibling = os.path.join(os.path.dirname(ds.path), "flat_field")
         if os.path.exists(os.path.join(sibling, "ff.npz")) and _uncropped(

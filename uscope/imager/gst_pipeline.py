@@ -358,6 +358,11 @@ class GstImagerPipeline:
         doesn't look like the one in the microscope config
         Requires the source to be started (READY => PAUSED)
         """
+        if state_ret == Gst.StateChangeReturn.ASYNC:
+            # v4l2src crashes if its caps are queried (below) while the
+            # streaming thread is still negotiating
+            # Start errors are handled by wait_playing() / the bus
+            self.player.get_state(10 * Gst.SECOND)
         microscope = self.microscope
         config_reason = getattr(microscope, "config_reason", "unknown")
         present = self.imager_aplugin.camera_present(self.source)

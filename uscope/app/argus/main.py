@@ -317,7 +317,7 @@ class MainWindow(AMainWindow):
         self.ac.panoramaTab = self.panoramaTab
         self.imagerTab = self.add_tab(ImagerTab, "Imager")
         self.ac.imagerTab = self.imagerTab
-        self.machineTab = self.add_tab(MachineTab, "Machine")
+        self.machineTab = self.add_tab(MachineTab, "GRBL")
         self.calibrateTab = self.add_tab(CalibrateTab, "Calibrate")
         self.measureTab = self.add_tab(MeasureTab, "Measure")
         self.minimapTab = self.add_tab(MinimapTab, "Minimap")
@@ -439,7 +439,7 @@ class MainWindow(AMainWindow):
         self.clearLog.triggered.connect(self.clearLogTriggered)
         self.expertView = QAction("Expert view", fileMenu, checkable=True)
         self.expertView.setToolTip(
-            "Show Machine, Calibrate, Batch, Scripting and CloudStitch tabs, "
+            "Show GRBL, Calibrate, Batch, Scripting and CloudStitch tabs, "
             "RTSP server and advanced movement")
         fileMenu.addAction(self.expertView)
         self.expertView.setChecked(config.bc.dev_mode())

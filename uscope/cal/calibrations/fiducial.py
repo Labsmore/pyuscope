@@ -7,8 +7,9 @@ Target (option "track"):
   features: stage / sample texture, when no fiducial is available or to
     check against the raw stage
 
-Optionally sets exposure for the target and autofocuses on it. Nothing is
-applied to the calibration store
+Optionally sets exposure for the target, centers the dot (backlash
+compensated stage moves, verified) and autofocuses on it. Nothing is applied
+to the calibration store
 """
 
 import os
@@ -27,6 +28,10 @@ FEATURES_HINT = ("Textured area (stage surface, sample) with fine detail "
                  "across the whole view and no regular pattern")
 # Frame to frame shift of a static target
 JITTER_WARN_PX = 0.5
+# Centering: probe moves (fraction of the field of view) measure how the
+# stage moves the image, then up to this many corrections
+CENTER_PROBE_FRAC = 0.05
+CENTER_MAX_ITER = 4
 
 
 def _analyze_image(im, mode):
@@ -75,11 +80,13 @@ class FiducialCal(Calibration):
     title = "Fiducial check"
     description = ("Set up and verify the target used by imager scale and "
                    "XY backlash / repeatability: a fiducial dot (contrast, "
-                   "size, centering, focus) or stage features (texture, "
+                   "size, focus; optionally moves the stage to center it) "
+                   "or stage features (texture, "
                    "exposure, no repeating pattern). A 20x objective is "
                    "generally recommended.")
     scope_kind = ScopeKind.UNIT
     needs_fiducial = True
+    select_target = True
     evaluate_only = True
     options = (
         CalOption(
@@ -87,11 +94,15 @@ class FiducialCal(Calibration):
             "Fiducial: set exposure so the dot is (just) saturated and the "
             "background stays dark. Stage features: expose bright but not "
             "clipped. Turns off the camera's auto exposure"),
+        CalOption(
+            "center", "Center", True,
+            "Fiducial: move the stage so the dot is in the center of the "
+            "image (backlash compensated), then verify it"),
         CalOption("autofocus", "Focus", True,
                   "Autofocus on the target before checking (needs Z)"),
     )
 
-    def estimate_seconds(self, ctx, quality=Quality.FULL):
+    def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 10 if quality == Quality.QUICK else 30
 
     def preflight(self, ctx):
@@ -209,7 +220,136 @@ class FiducialCal(Calibration):
             ctx.log("  exposure did not converge")
         return exp
 
-    def collect(self, ctx, ds, quality=Quality.FULL):
+    def _dot(self, ctx):
+        """Dot metrics of a settled image, None if no usable dot"""
+        m = fid.analyze_image(self._settled_image(ctx))
+        if "centroid" not in m or any(i.name == "in_frame"
+                                      for i in m["issues"]):
+            return None
+        return m
+
+    def _log_offset(self, ctx, what, m):
+        dx, dy = m["center_offset_px"]
+        ctx.log("  %s: dot offset %+0.1f, %+0.1f px (%0.1f%% of width)" %
+                (what, dx, dy, m["center_offset_frac"] * 100))
+
+    def _probe(self, ctx, base, axis, step):
+        """
+        Move axis from base by +step (else -step if the dot leaves the view)
+        Returns (stage delta mm, dot metrics) or (None, None)
+        """
+        for sign in (+1, -1):
+            ctx.check_running()
+            ctx.move_absolute({axis: base[axis] + sign * step})
+            ctx.wait_xy_sleep()
+            m = self._dot(ctx)
+            if m is not None:
+                self._log_offset(ctx, "probe %s %+0.4f mm" % (axis, sign * step),
+                                 m)
+                return sign * step, m
+        return None, None
+
+    def center(self, ctx):
+        """
+        Move the stage so the dot is in the center of the image
+        Moves are absolute with backlash compensation on, so every axis
+        finishes approaching from the same side as the calibrations will
+        Returns a summary dict (also saved in the manifest)
+        """
+        ret = {"ok": False}
+        start = ctx.pos()
+
+        def fail(message):
+            ctx.log("Centering failed: " + message)
+            ret["message"] = message
+            # Don't leave the stage at a probe position
+            ctx.move_absolute({axis: start[axis] for axis in "xy"})
+            return ret
+
+        ctx.backlash_enable()
+        comp = ctx.backlash_compensation()
+        ret["backlash_compensation"] = comp
+        if not any(comp.get(axis) for axis in "xy"):
+            ctx.log("WARNING: no XY backlash compensation configured: the "
+                    "final position may be off by the backlash")
+
+        obj = ctx.objective_config() or {}
+        fov_mm = obj.get("x_view")
+        if not fov_mm:
+            return fail("field of view unknown (select an objective)")
+        step = fov_mm * CENTER_PROBE_FRAC
+
+        # The start may not have been reached from the compensated side:
+        # move off and back so the probes measure true stage motion
+        ctx.move_absolute({axis: start[axis] - step for axis in "xy"})
+        ctx.move_absolute({axis: start[axis] for axis in "xy"})
+        ctx.wait_xy_sleep()
+        m = self._dot(ctx)
+        if m is None:
+            return fail("no dot fully in view")
+        self._log_offset(ctx, "start", m)
+        w = m["width"]
+        ret["start_offset_frac"] = m["center_offset_frac"]
+        # Probes measure image pixels per stage mm (handles any camera
+        # rotation / flip), so the scale doesn't need to be calibrated
+        prev = np.array(m["center_offset_px"])
+        jac = np.zeros((2, 2))
+        base = dict(start)
+        for col, axis in enumerate("xy"):
+            delta, m = self._probe(ctx, base, axis, step)
+            if delta is None:
+                return fail("dot lost during %s probe move" % axis)
+            cur = np.array(m["center_offset_px"])
+            jac[:, col] = (cur - prev) / delta
+            prev = cur
+            base[axis] += delta
+        px_per_mm = np.sqrt(abs(np.linalg.det(jac)))
+        if px_per_mm < 0.2 * w / fov_mm:
+            return fail("the dot barely moves with the stage (%0.0f px/mm, "
+                        "expected ~%0.0f)" % (px_per_mm, w / fov_mm))
+        ctx.log("  image moves %0.0f px/mm (~%0.3f um/pixel)" %
+                (px_per_mm, 1000.0 / px_per_mm))
+        jac_inv = np.linalg.inv(jac)
+
+        pos = base
+        for i in range(CENTER_MAX_ITER):
+            if m["center_offset_frac"] <= fid.CENTER_TOL / 2:
+                break
+            move = -jac_inv @ np.array(m["center_offset_px"])
+            if max(abs(move)) > fov_mm:
+                return fail("correction %0.3f, %0.3f mm is larger than the "
+                            "field of view" % tuple(move))
+            pos = {"x": pos["x"] + move[0], "y": pos["y"] + move[1]}
+            ctx.check_running()
+            ctx.move_absolute(pos)
+            ctx.wait_xy_sleep()
+            m = self._dot(ctx)
+            if m is None:
+                return fail("dot lost after centering move")
+            self._log_offset(ctx, "move %u" % (i + 1), m)
+
+        # Verify from a fresh image at the final position
+        m = self._dot(ctx)
+        if m is None:
+            return fail("dot lost after centering")
+        self._log_offset(ctx, "verify", m)
+        ret["offset_px"] = list(m["center_offset_px"])
+        ret["offset_frac"] = m["center_offset_frac"]
+        ret["px_per_mm"] = float(px_per_mm)
+        ret["moved_mm"] = {
+            axis: ctx.pos()[axis] - start[axis]
+            for axis in "xy"
+        }
+        if m["center_offset_frac"] > fid.CENTER_TOL:
+            return fail("dot still %0.1f%% of the width from center" %
+                        (m["center_offset_frac"] * 100))
+        ret["ok"] = True
+        ret["message"] = "centered to %0.1f%% of the width" % (
+            m["center_offset_frac"] * 100)
+        ctx.log("Centering: " + ret["message"])
+        return ret
+
+    def collect(self, ctx, ds, quality=Quality.QUICK):
         opts = self.option_values(ctx)
         mode = track.ctx_mode(ctx, self.name)
         expose = (self.auto_expose_features
@@ -227,6 +367,17 @@ class FiducialCal(Calibration):
         if opts["auto_exposure"]:
             ctx.progress(0.1, "Auto exposure")
             expose(ctx)
+        if opts["center"]:
+            if mode == track.FIDUCIAL:
+                ctx.progress(0.25, "Centering")
+                ds.manifest["centering"] = self.center(ctx)
+                ds.save_manifest()
+                if ds.manifest["centering"]["ok"]:
+                    # Keep the centered position when the session restores
+                    # the origin
+                    ctx.origin = ctx.pos()
+            else:
+                ctx.log("Stage features: nothing to center")
         if opts["autofocus"]:
             if ctx.has_z():
                 ctx.progress(0.4, "Autofocus")
@@ -240,6 +391,8 @@ class FiducialCal(Calibration):
             else:
                 ctx.log("No Z axis: skipping autofocus")
 
+        if opts["center"]:
+            ctx.wait_xy_sleep()
         ctx.wait_imaging_ok()
         for i in range(n):
             ctx.check_running()
@@ -308,6 +461,7 @@ class FiducialCal(Calibration):
                     np.max(np.std(cents, axis=0)))
             if "centroid" in m0:
                 values["centroid_x"], values["centroid_y"] = m0["centroid"]
+            self._check_centered(ds, frames, values, issues)
         jitter = values.get("centroid_jitter_px")
         if jitter is not None and jitter > JITTER_WARN_PX:
             issues.setdefault(
@@ -353,6 +507,43 @@ class FiducialCal(Calibration):
                       ok=ok,
                       message=msg,
                       extra={"issues": [i.line() for i in issues.values()]})
+
+    @staticmethod
+    def _check_centered(ds, frames, values, issues):
+        """Verify the dot ended up in the center of the captured frames"""
+        centering = ds.manifest.get("centering")
+        offsets = [
+            m["center_offset_frac"] for m in frames
+            if m.get("center_offset_frac") is not None
+        ]
+        if centering is not None:
+            values["centered"] = bool(centering.get("ok"))
+            if not centering.get("ok"):
+                issues.setdefault(
+                    "centering",
+                    fid.Issue("centering", True,
+                              "Centering failed: %s" %
+                              centering.get("message", "unknown error"),
+                              "Move the dot closer to the center by hand "
+                              "and run Evaluate + tune again"))
+                return
+        if not offsets:
+            return
+        offset = float(np.median(offsets))
+        values["center_offset_frac"] = offset
+        if offset <= fid.CENTER_TOL:
+            return
+        text = "Dot %0.1f%% of the width from center" % (offset * 100)
+        if centering is not None:
+            issues.setdefault(
+                "centering",
+                fid.Issue("centering", True, text + " after centering",
+                          "Check for stage drift or vibration"))
+        else:
+            issues.setdefault(
+                "centering",
+                fid.Issue("centering", False, text,
+                          "Run Evaluate + tune with Center selected"))
 
     @staticmethod
     def _feature_jitter(images, values, issues):

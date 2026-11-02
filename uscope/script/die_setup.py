@@ -12,6 +12,8 @@ The script then:
 
 The die may be slightly rotated / skewed: XY3P scans a parallelogram
 
+Every view and its die mask are saved to <data dir>/die_setup/<date> by default
+
 All moves are absolute: the motion layer applies the same backlash
 compensation the planner does, so the corners are measured the way they will
 be approached during the scan
@@ -19,7 +21,6 @@ be approached during the scan
 
 from uscope.scripting import ScriptingPlugin
 from uscope.imagep.die_finder import (
-    DieClassifier,
     DieFindError,
     Observation,
     die_summary,
@@ -31,7 +32,11 @@ from uscope.imagep.die_finder import (
 from uscope.imager.autofocus import AutoStacker
 from uscope.planner.planner_util import microscope_to_planner_config
 
+from PIL import Image
+import datetime
+import json
 import numpy as np
+import os
 import statistics
 import time
 
@@ -123,20 +128,42 @@ class Plugin(ScriptingPlugin):
                 "type": str,
                 "default": "die",
             },
-            "Show debug images": {
+            "Save debug images": {
                 "widget": "QComboBox",
-                "key": "debug",
-                "values": ["No", "Yes"],
-                "default": "No",
+                "key": "save_debug",
+                "values": ["Yes", "No"],
+                "default": "Yes",
             },
         }
+
+    def reset(self):
+        super().reset()
+        # Results for the front end
+        self.error = None
+        self.summary = None
+        self.debug_dir = None
+        self.views = 0
+
+    def fail(self, message):
+        self.error = message
+        super().fail(message)
+
+    def log(self, s):
+        super().log(s)
+        if self.debug_dir:
+            with open(os.path.join(self.debug_dir, "log.txt"), "a") as f:
+                f.write(str(s) + "\n")
 
     def run_test(self):
         vals = self.get_input()
         self.has_z = self.session.microscope.has_z()
-        self.debug = vals["debug"] == "Yes"
         self.refocus_views = vals["refocus_views"] if self.has_z else 0
-        self.views = 0
+        if vals.get("save_debug", "Yes") == "Yes":
+            self.debug_dir = os.path.join(
+                self.session.microscope.usc.bc.get_data_dir(), "die_setup",
+                datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
+            os.makedirs(self.debug_dir, exist_ok=True)
+            self.log("Die setup: saving debug images to %s" % self.debug_dir)
         objective = self.get_objective_config()
         x_view = objective["x_view"]
         self.log("Die setup: objective %s, view %0.3f mm" %
@@ -162,15 +189,18 @@ class Plugin(ScriptingPlugin):
         self.mm_per_px = x_view / im.width
         view_wh = (x_view, x_view * im.height / im.width)
         obs = Observation(im, (start["x"], start["y"]), self.mm_per_px)
-        self.show_debug(obs, "start")
+        self.save_view(im, obs, "start")
         self.classifier = obs.classifier
-        self.log("Die / background separation: %0.1f" %
-                 self.classifier.separation)
-        if self.classifier.separation < DieClassifier.MIN_SEPARATION:
-            self.log(
-                "ERROR: can't tell die from background. Is the die lower left corner in view with the die in the upper right?"
+        rows, cols = obs.mask.shape
+        upper_right = obs.mask[:int(0.2 * rows), int(0.8 * cols):].mean()
+        self.log(
+            "Start view: die fraction %0.2f, upper right %0.2f, separation %0.1f"
+            % (obs.die_fraction(), upper_right, self.classifier.separation))
+        if not 0.05 <= obs.die_fraction() <= 0.95 or upper_right < 0.5:
+            self.fail(
+                "Start view doesn't look like a die lower left corner."
+                " Center the corner with bare substrate in the lower left of the view"
             )
-            self.fail("No die / background contrast")
 
         try:
             corners = find_die(self.observe,
@@ -186,6 +216,7 @@ class Plugin(ScriptingPlugin):
             self.fail(str(e))
 
         summary = die_summary(corners)
+        self.summary = summary
         self.log(
             "Die: %0.3f x %0.3f mm, rotation %0.2f deg, skew %0.2f deg" %
             (summary["width"], summary["height"], summary["rotation"],
@@ -226,9 +257,21 @@ class Plugin(ScriptingPlugin):
             self.log("XY3P %s: %s" %
                      (name, self.position_format(positions[name])))
         self.planner_set_xy3p_corners(positions)
+        if self.debug_dir:
+            with open(os.path.join(self.debug_dir, "corners.json"), "w") as f:
+                json.dump(
+                    {
+                        "die": {k: list(map(float, v))
+                                for k, v in corners.items()},
+                        "summary": summary,
+                        "xy3p": positions,
+                    },
+                    f,
+                    indent=4)
         self.move_absolute(positions["ll"])
 
-        if vals["after"] == AFTER_ASK:
+        # Panorama tab Die mode leaves "after" out: it scans with its own Scan button
+        if vals.get("after") == AFTER_ASK:
             self.ask_scan(vals, objective, positions, scan)
         self.log("Done")
 
@@ -241,18 +284,30 @@ class Plugin(ScriptingPlugin):
         self.views += 1
         if self.refocus_views > 0 and self.views % self.refocus_views == 0:
             self.autofocus()
-        obs = Observation(self.image(),
+        im = self.image()
+        obs = Observation(im,
                           center,
                           self.mm_per_px,
                           classifier=self.classifier)
-        self.show_debug(obs, "view")
+        self.log("  view %u at %0.4f, %0.4f: die fraction %0.2f" %
+                 (self.views, center[0], center[1], obs.die_fraction()))
+        self.save_view(im, obs, "view_%02u" % self.views)
         return obs
 
-    def show_debug(self, obs, title):
-        if self.debug:
-            self.show_image(
-                obs.mask_image(), "%s %0.4f, %0.4f" %
-                (title, obs.view.center[0], obs.view.center[1]))
+    def save_view(self, im, obs, name):
+        """
+        Image | die mask side by side, half size
+        """
+        if not self.debug_dir:
+            return
+        im = im.convert("RGB")
+        mask = Image.fromarray(obs.mask_image()).resize(im.size,
+                                                        Image.NEAREST)
+        pair = Image.new("RGB", (2 * im.width, im.height))
+        pair.paste(im, (0, 0))
+        pair.paste(mask.convert("RGB"), (im.width, 0))
+        pair = pair.resize((pair.width // 2, pair.height // 2))
+        pair.save(os.path.join(self.debug_dir, name + ".jpg"), quality=85)
 
     def check_ur(self, corners, view_wh):
         """

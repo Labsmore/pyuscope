@@ -26,6 +26,7 @@ from uscope.scripting import (HeadlessScriptHost, ScriptRunner,
 from uscope.session import HeadlessSession
 
 from test_die_finder import SyntheticDie
+from test_die_finder_real import RealDie
 
 REPO_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -154,15 +155,16 @@ class TestDieSetup(unittest.TestCase):
             "ul": c["ul"] - bx * u + by * v + (vw / 2, -vh / 2),
         }
 
-    def check_corners(self, die):
+    def check_corners(self, die, tol=None):
+        if tol is None:
+            tol = 0.03 * self.x_view
         got = self.session.planner_xy3p_corners
         self.assertIsNotNone(got, "\n".join(self.logs))
         expected = self.expected_xy3p(die)
         for name in ("ll", "lr", "ul"):
             p = np.array((got[name]["x"], got[name]["y"]))
             err = np.linalg.norm(p - expected[name])
-            self.assertLess(err, 0.03 * self.x_view,
-                            f"{name}: {p} vs {expected[name]}")
+            self.assertLess(err, tol, f"{name}: {p} vs {expected[name]}")
             self.assertIn("z", got[name])
 
     def test_rotated_die(self):
@@ -182,6 +184,50 @@ class TestDieSetup(unittest.TestCase):
         self.assertNotEqual(self.imager.exposure, 1000)
         self.assertTrue(any("Locking exposure at" in l for l in self.logs))
         self.assertTrue(any("off by" in l for l in self.logs), self.logs)
+
+    def test_real_die(self):
+        """
+        WLCSP fixture: bumps and circuit grid must not stop the edge walk early
+        """
+        self.session.planner_xy3p_corners = None
+        die = RealDie(ll=(20.0, 30.0), wh=(800, 750), mm_per_px=self.mm_per_px)
+        self.imager.die = die
+        self.imager.auto_exposure = False
+        self.imager.exposure = 1000
+        start = die.start(0.26, 0.86)
+        self.session.motion_thread.move_absolute(
+            {
+                "x": float(start[0]),
+                "y": float(start[1])
+            }, block=True)
+        plugin = self.run_script({
+            "after": "Set corners only",
+            "exposure": "Keep current",
+        })
+        self.assertTrue(plugin.succeeded(),
+                        "%s\n%s" % (plugin.error, "\n".join(self.logs)))
+        self.check_corners(die, tol=0.1)
+        self.assertAlmostEqual(plugin.summary["width"], die.die_wh[0], delta=0.1)
+        files = os.listdir(plugin.debug_dir)
+        for fn in ("start.jpg", "view_01.jpg", "corners.json", "log.txt"):
+            self.assertIn(fn, files)
+
+    def test_bad_start_view(self):
+        """
+        No substrate in view: refuse before walking
+        """
+        self.session.planner_xy3p_corners = None
+        die = self.setup_die(ll=(20.0, 30.0), width=2.0, height=1.5)
+        center = die.ll + (1.0, 0.75)
+        self.session.motion_thread.move_absolute(
+            {
+                "x": float(center[0]),
+                "y": float(center[1])
+            }, block=True)
+        plugin = self.run_script()
+        self.assertFalse(plugin.succeeded())
+        self.assertIn("lower left corner", plugin.error)
+        self.assertEqual(plugin.views, 0)
 
     def test_no_die(self):
         self.session.planner_xy3p_corners = None

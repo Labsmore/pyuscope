@@ -9,11 +9,13 @@ Coordinate conventions
     (same assumption as the planner: ll origin, row 0 at the top)
 
 Pipeline
--DieClassifier: per block die vs background classifier (Fisher LDA on simple
-    color / texture features), trained from the first view where the die is
-    known to be in the upper right and the background in the lower left
+-SubstrateClassifier: per block substrate vs not substrate classifier
+    (Mahalanobis distance on simple color / texture features), trained from
+    the first view where the substrate is known to be in the lower left
+    Anything unlike the substrate is die: bond metal, bumps, circuit, seal ring
 -clean_mask(): morphological cleanup, single die blob, holes filled
 -edge_samples() / fit_line() / find_corner(): die edges and corners in pixels
+    Corners are verified: die inside, substrate on the three outer sides
 -Observation: the above in stage coordinates
 -find_die(): walk the die edges given an observe(center) callback
 -xy3p_corners(): die corners + border => XY3P "Set" button positions
@@ -116,83 +118,130 @@ class BlockImage:
         return f.reshape(-1, f.shape[2])
 
 
-class DieClassifier:
+class SubstrateClassifier:
     """
-    Two class Fisher linear discriminant on BlockImage features
+    One class model of the substrate: squared Mahalanobis distance on
+    standardized BlockImage features. Blocks far from the substrate are die
+    A die vs background model learns whatever die texture is in the training
+    view (ex: bond metal) and calls the rest (bumps, circuit) background
     """
-    # Fisher separation (d') below which die and background are too similar
-    MIN_SEPARATION = 2.0
+    # chi2 99.9% for 6 features is about 22.5; real substrate is messier
+    MIN_THRESHOLD = 25.0
 
     def __init__(self):
-        self.w = None
         self.threshold = None
+        # sqrt(median die distance / threshold): > 1 => die mostly classified die
         self.separation = None
 
-    def fit(self, die, background):
-        die = np.asarray(die, dtype=np.float64)
-        background = np.asarray(background, dtype=np.float64)
-        if len(die) < 2 or len(background) < 2:
-            raise DieFindError("Not enough training samples")
-        allf = np.concatenate((die, background))
-        # Standardize so regularization is scale independent
-        self.offset = allf.mean(axis=0)
-        self.scale = allf.std(axis=0) + 1e-6
-        d = (die - self.offset) / self.scale
-        b = (background - self.offset) / self.scale
-        cov = np.cov(d, rowvar=False) + np.cov(b, rowvar=False)
-        cov = np.atleast_2d(cov) + 1e-3 * np.eye(d.shape[1])
-        self.w = np.linalg.solve(cov, d.mean(axis=0) - b.mean(axis=0))
-        pd = d @ self.w
-        pb = b @ self.w
-        sd = pd.std()
-        sb = pb.std()
-        # Split the means proportional to spread (equal z-score from each side)
-        self.threshold = (pd.mean() * sb + pb.mean() * sd) / (sd + sb + 1e-12)
-        self.separation = (pd.mean() - pb.mean()) / math.sqrt(
-            (sd * sd + sb * sb) / 2 + 1e-12)
+    def fit(self, substrate, die=None):
+        """
+        die: optional die samples to place the threshold between the classes
+        """
+        s = np.asarray(substrate, dtype=np.float64)
+        if len(s) < 8:
+            raise DieFindError("Not enough substrate samples")
+        self.offset = s.mean(axis=0)
+        self.scale = s.std(axis=0) + 1e-6
+        z = (s - self.offset) / self.scale
+        cov = np.atleast_2d(np.cov(z, rowvar=False)) + 1e-2 * np.eye(
+            z.shape[1])
+        self.icov = np.linalg.inv(cov)
+        # Generous: substrate away from the training patch varies more
+        base = max(self.MIN_THRESHOLD, 2.5 * np.percentile(self.d2(s), 99))
+        self.threshold = base
+        if die is not None:
+            dd = float(np.median(self.d2(np.asarray(die, dtype=np.float64))))
+            # Geometric midpoint between substrate and die distances
+            self.threshold = max(base, math.sqrt(base * max(base, dd)))
+            self.separation = math.sqrt(dd / self.threshold)
         return self.separation
+
+    def d2(self, f):
+        z = (f - self.offset) / self.scale
+        return np.einsum("ij,jk,ik->i", z, self.icov, z)
 
     def score(self, bim):
         """
         Per block score: > 0 => die
         """
-        f = (bim.features - self.offset) / self.scale
-        return f @ self.w - self.threshold
+        f = bim.features
+        return self.d2(f.reshape(-1, f.shape[2])).reshape(
+            f.shape[:2]) - self.threshold
 
     def classify(self, bim):
         return self.score(bim) > 0
 
 
+def trimmed_fit(samples, die, keep=0.6, iterations=3):
+    """
+    Fit the substrate model on samples that may be partly die:
+    iteratively refit on the keep fraction closest to the model
+    Starts from the median / MAD: a mean / std start sits between the classes
+    """
+    n = max(8, int(keep * len(samples)))
+    median = np.median(samples, axis=0)
+    mad = 1.4826 * np.median(np.abs(samples - median), axis=0) + 1e-6
+    dist = (((samples - median) / mad)**2).sum(axis=1)
+    clf = SubstrateClassifier()
+    clf.fit(substrate=samples[np.argsort(dist)[:n]], die=die)
+    for _ in range(iterations):
+        kept = samples[np.argsort(clf.d2(samples))[:n]]
+        clf = SubstrateClassifier()
+        clf.fit(substrate=kept, die=die)
+    return clf
+
+
+def substrate_training_region(bim, size=0.2):
+    """
+    Features (N, F) of the most uniform size x size patch at the lower left
+    frame corner or along the left / bottom frame edges
+    The substrate is flatter than anything on the die
+    Smaller patches latch onto a trivially flat spot and reject ordinary substrate
+    """
+    f = bim.features
+    scale = f.reshape(-1, f.shape[2]).std(axis=0) + 1e-6
+    cands = [(0.0, 1.0 - size)]
+    for t in np.linspace(0.0, 1.0 - size, 5):
+        cands.append((0.0, t))
+        cands.append((t, 1.0 - size))
+    best = None
+    for x0, y0 in cands:
+        r = bim.region(x0, y0, x0 + size, y0 + size)
+        spread = ((r / scale).std(axis=0)**2).sum()
+        if best is None or spread < best[0]:
+            best = (spread, r)
+    return best[1]
+
+
 def train_classifier(bim, region_frac=0.2, refine=True):
     """
     Train from a view at the die lower left corner:
-    die in the upper right, background in the lower left
+    die in the upper right, substrate in the lower left
 
-    refine: retrain once using the full (cleaned) classification
+    refine: retrain the substrate model once on the (cleaned) substrate
         away from the die boundary
     """
     f = region_frac
-    clf = DieClassifier()
-    clf.fit(die=bim.region(1.0 - f, 0.0, 1.0, f),
-            background=bim.region(0.0, 1.0 - f, f, 1.0))
+    die = bim.region(1.0 - f, 0.0, 1.0, f)
+    clf = trimmed_fit(substrate_training_region(bim, f), die)
     if refine:
         mask = clean_mask(clf.classify(bim))
         kernel = np.ones((3, 3), np.uint8)
-        die = cv2.erode(mask.astype(np.uint8), kernel, iterations=2) > 0
         bg = cv2.erode((~mask).astype(np.uint8), kernel, iterations=2) > 0
-        if die.sum() >= 4 and bg.sum() >= 4:
-            feats = bim.features
-            clf2 = DieClassifier()
-            clf2.fit(die=feats[die], background=feats[bg])
-            # The refined model should reproduce the seed regions
+        if bg.sum() >= 16:
+            clf2 = SubstrateClassifier()
+            clf2.fit(substrate=bim.features[bg], die=die)
             if clf2.separation > clf.separation / 2:
                 clf = clf2
     return clf
 
 
-def clean_mask(mask):
+def clean_mask(mask, max_hole=0.35):
     """
     Boolean die mask => single die blob with holes filled
+    max_hole: also fill background touching the frame border if its extent is
+        below this fraction of the frame in both directions (ex: a bump cut by
+        the frame). Substrate spans most of the frame along a die edge
     """
     m = np.asarray(mask, dtype=np.uint8)
     kernel = np.ones((3, 3), np.uint8)
@@ -204,13 +253,15 @@ def clean_mask(mask):
         return np.zeros(m.shape, dtype=bool)
     biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     die = labels == biggest
-    # Fill background not connected to the image border (ex: dark pads)
-    n, labels = cv2.connectedComponents((~die).astype(np.uint8),
-                                        connectivity=4)
+    rows, cols = die.shape
+    n, labels, stats, _centroids = cv2.connectedComponentsWithStats(
+        (~die).astype(np.uint8), connectivity=4)
     border = set(labels[0, :]) | set(labels[-1, :]) | set(
         labels[:, 0]) | set(labels[:, -1])
     for label in range(1, n):
-        if label not in border:
+        small = (stats[label, cv2.CC_STAT_WIDTH] < max_hole * cols
+                 and stats[label, cv2.CC_STAT_HEIGHT] < max_hole * rows)
+        if label not in border or small:
             die[labels == label] = True
     return die
 
@@ -377,14 +428,72 @@ def find_edge(mask, side, px_per_block=1.0, min_samples=4, min_span=0.15):
     return c * px_per_block, d
 
 
+# Image (x right, y down) direction into the die from each side
+SIDE_INWARD = {
+    "bottom": (0.0, -1.0),
+    "top": (0.0, 1.0),
+    "left": (1.0, 0.0),
+    "right": (-1.0, 0.0),
+}
+
+
+def verify_corner(mask,
+                  corner,
+                  p,
+                  lines,
+                  radius_frac=0.25,
+                  max_outside=0.15,
+                  min_inside=0.7,
+                  min_blocks=6):
+    """
+    Check a corner candidate against the mask around it
+    p: corner, lines: ((point, direction), ...) for CORNER_SIDES[corner], block units
+    Within a square of radius_frac of the frame around the corner, the die
+    side of both edges must be mostly die and the three outer regions mostly
+    substrate. Ex: a bump hole at the frame border fits as a straight edge
+    but has die beyond it
+    Returns True / False, or None if an outer region isn't in the frame
+    """
+    rows, cols = mask.shape
+    radius = radius_frac * min(rows, cols)
+    ys, xs = np.mgrid[0:rows, 0:cols]
+    centers = np.stack((xs + 0.5, ys + 0.5), axis=2).reshape(-1, 2)
+    signed = []
+    for side, (lp, ld) in zip(CORNER_SIDES[corner], lines):
+        nrm = _orient(np.array((-ld[1], ld[0])), SIDE_INWARD[side])
+        signed.append((centers - lp) @ nrm)
+    s1, s2 = signed
+    near = np.abs(centers - p).max(axis=1) <= radius
+    # Skip blocks on the edge lines themselves
+    m = 1.0
+    flat = mask.reshape(-1)
+    regions = {
+        "inside": near & (s1 > m) & (s2 > m),
+        "out1": near & (s1 < -m) & (s2 > m),
+        "out2": near & (s1 > m) & (s2 < -m),
+        "out12": near & (s1 < -m) & (s2 < -m),
+    }
+    frac = {}
+    for k, sel in regions.items():
+        if sel.sum() < min_blocks:
+            if k in ("out1", "out2"):
+                return None
+            continue
+        frac[k] = flat[sel].mean()
+    if frac.get("inside", 1.0) < min_inside:
+        return False
+    return all(frac.get(k, 0.0) <= max_outside
+               for k in ("out1", "out2", "out12"))
+
+
 def find_corner(mask, corner, px_per_block=1.0, margin=0.05):
     """
-    Return the die corner position in pixels or None if not visible
+    Return the die corner position in pixels or None if not visible / verified
     margin: allow the corner this fraction of the image outside the frame
     """
     lines = []
     for side in CORNER_SIDES[corner]:
-        line = find_edge(mask, side, px_per_block=px_per_block)
+        line = find_edge(mask, side)
         if line is None:
             return None
         lines.append(line)
@@ -392,12 +501,13 @@ def find_corner(mask, corner, px_per_block=1.0, margin=0.05):
     p = intersect_lines(p1, d1, p2, d2)
     if p is None:
         return None
-    h = mask.shape[0] * px_per_block
-    w = mask.shape[1] * px_per_block
+    h, w = mask.shape
     if not (-margin * w <= p[0] <= (1 + margin) * w and -margin * h <= p[1] <=
             (1 + margin) * h):
         return None
-    return p
+    if not verify_corner(mask, corner, p, lines):
+        return None
+    return p * px_per_block
 
 
 """
@@ -499,12 +609,14 @@ def walk_to_corner(observe,
                    step,
                    max_distance,
                    max_turn=20.0,
+                   max_off=0.1,
                    log=None):
     """
     Follow the die edge_side edge from start (a stage point on the edge)
     in direction walk_dir until corner comes into view
     observe(center) => Observation
     step: mm per view
+    max_off: ignore corners further than this fraction of the view from the walked edge
     Returns the corner stage position, measured from a view centered on it
     """
     walk_dir0 = np.asarray(walk_dir, dtype=np.float64)
@@ -516,6 +628,13 @@ def walk_to_corner(observe,
         center = pos + step * d
         obs = observe(center)
         c = obs.corner(corner)
+        if c is not None:
+            off = abs(np.dot(c - pos, np.array((-d[1], d[0]))))
+            if off > max_off * min(obs.view.view_wh()):
+                log and log(
+                    "  ignoring %s corner near %0.4f, %0.4f: %0.3f mm off the %s edge"
+                    % (corner, c[0], c[1], off, edge_side))
+                c = None
         if c is not None:
             log and log("  %s corner in view near %0.4f, %0.4f" %
                         (corner, c[0], c[1]))
@@ -560,8 +679,9 @@ def find_die(observe, start, view_wh, step_frac=0.6, max_size=50.0, log=None):
             c = observe(guess).corner("ll")
     if c is None:
         raise DieFindError(
-            "Die lower left corner not found in the start view (die fraction %0.2f)"
-            % obs.die_fraction())
+            "Die lower left corner not found in the start view (die fraction %0.2f)."
+            " The lower left of the view must show bare substrate" %
+            obs.die_fraction())
     obs = observe(c)
     ll = obs.corner("ll")
     if ll is None:

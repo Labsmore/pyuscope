@@ -3,6 +3,7 @@ from uscope import config
 from collections import OrderedDict
 from uscope.gui.widgets import AWidget, ArgusTab, StackingWidget, StabilizationWidget
 from uscope.gui.video_record import VideoRecordWidget
+from uscope.gui.die_setup import DieSetupWidget
 from uscope.motion import motion_util
 from uscope.scan_runner import ScanRunnerListener
 from uscope.microscope import StopEvent, MicroscopeStop
@@ -1574,7 +1575,17 @@ class ImagingTaskWidget(AWidget):
                 scan_runner.pause()
         # Go go go!
         else:
-            autofocus = self.options.autofocus_cb.isChecked()
+            die_mode = self.ac.panoramaTab.die_mode()
+            if die_mode and not self.ac.panoramaTab.die_setup_widget.corners_ready(
+            ):
+                QMessageBox.warning(
+                    self, "Find die first",
+                    "Die mode scans the corners found by Find die."
+                    " Run Find die first (again after changing objective)"
+                    " or use the XY3P tab")
+                return
+            # Find die already focused the corners
+            autofocus = self.options.autofocus_cb.isChecked() and not die_mode
             auto_exposure = self.ac.auto_exposure_enabled()
             auto_color = self.ac.auto_color_enabled()
             auto_color = False
@@ -1586,7 +1597,10 @@ class ImagingTaskWidget(AWidget):
                 mb_type = QMessageBox.warning
 
             scan_settings = "Scan settings:"
-            scan_settings += "\nAutofocus corners: %s" % (autofocus, )
+            if die_mode:
+                scan_settings += "\nAutofocus corners: done by Find die"
+            else:
+                scan_settings += "\nAutofocus corners: %s" % (autofocus, )
             if self.ac.imagerTab.image_stacking_enabled():
                 pm_n = self.ac.imagerTab.image_stacking_pm_n()
                 scan_settings += "\nFocus stacking enabled (+/- %u images => %u per stack)" % (
@@ -1898,6 +1912,9 @@ class PanoramaTab(ArgusTab):
             objective_widget=objective_widget,
             aname="XY3P",
             parent=self)
+        self.die_setup_widget = DieSetupWidget(ac=self.ac,
+                                               aname="die_setup",
+                                               parent=self)
 
         self.go_current_pconfig_signal.connect(self.go_current_pconfig_slot)
 
@@ -1906,6 +1923,7 @@ class PanoramaTab(ArgusTab):
         # Make this default since its more widely used
         self.planner_widget_tabs.addTab(self.planner_widget_xy3p, "XY3P")
         self.planner_widget_tabs.addTab(self.planner_widget_xy2p, "XY2P")
+        self.planner_widget_tabs.addTab(self.die_setup_widget, "Die")
         layout.addWidget(self.planner_widget_tabs)
         name_layout = QHBoxLayout()
         name_layout.addWidget(QLabel("File name"))
@@ -1937,12 +1955,21 @@ class PanoramaTab(ArgusTab):
         callback_done, = args
         self.go_current_pconfig(callback_done=callback_done)
 
+    def die_mode(self):
+        return self.planner_widget_tabs.currentWidget(
+        ) is self.die_setup_widget
+
     def active_planner_widget(self):
+        # Die mode scans the XY3P corners it found
+        if self.die_mode():
+            return self.planner_widget_xy3p
         return self.planner_widget_tabs.currentWidget()
 
     def set_xy3p_corners(self, corners):
         self.planner_widget_xy3p.set_corners(corners)
-        self.planner_widget_tabs.setCurrentWidget(self.planner_widget_xy3p)
+        # Keep the Die tab result visible
+        if not self.die_setup_widget.running:
+            self.planner_widget_tabs.setCurrentWidget(self.planner_widget_xy3p)
 
     def set_xy2p_corners(self, corners):
         self.planner_widget_xy2p.set_corners(corners)

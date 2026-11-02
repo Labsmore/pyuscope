@@ -292,6 +292,7 @@ class ArgusCommon(QObject, SessionGeometry):
 
         self.motion_thread = None
         self.joystick_thread = None
+        self.joystick_was_enabled = False
         self.image_processing_thread = None
         self.task_thread = None
         self.imager_control_thread = None
@@ -715,14 +716,23 @@ class ArgusCommon(QObject, SessionGeometry):
             self.recover_video_crash()
 
     def joystick_disable(self):
-        jl = self.mainTab.motion_widget.joystick_listener
-        if jl:
-            jl.disable()
+        jl = self.top_widget.motion_widget.joystick_listener
+        if not jl:
+            return
+        self.joystick_was_enabled = jl.isChecked()
+        jl.setChecked(False)
+        jl.setEnabled(False)
+        self.joystick_thread.disable()
 
     def joystick_enable(self):
-        jl = self.mainTab.motion_widget.joystick_listener
-        if jl:
-            jl.enable()
+        jl = self.top_widget.motion_widget.joystick_listener
+        if not jl:
+            return
+        jl.setEnabled(True)
+        if self.joystick_was_enabled:
+            jl.setChecked(True)
+            self.joystick_thread.enable()
+        self.joystick_was_enabled = False
 
     def objective_config(self):
         """

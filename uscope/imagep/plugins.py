@@ -343,6 +343,8 @@ class CorrectFF1Plugin(IPPlugin):
         self._matched = None
         # Last exposure warned about
         self._exposure_warned = None
+        # Last (tables, active) response warned about
+        self._response_warned = None
         try:
             self.tables = self.usc.imager.illumination_tables()
         except Exception:
@@ -403,6 +405,28 @@ class CorrectFF1Plugin(IPPlugin):
             self.log(f"WARNING: dark frame was measured at exposure {want} "
                      f"but image is at {have}: consider re-running Dark frame")
 
+    def _check_response(self, tables):
+        """
+        A linear gain map only means something with the response it was
+        measured with, which the tables carry: keep using it. Warn once if
+        the active calibration has moved on
+        """
+        if not tables.meta.get("linear"):
+            return
+        try:
+            entry = self.usc.imager.response_entry()
+        except Exception:
+            return
+        want = tables.meta.get("response_measured_at")
+        have = entry.measured_at if entry is not None else None
+        if have == want or self._response_warned == (want, have):
+            return
+        self._response_warned = (want, have)
+        self.log("WARNING: flat field was measured with a different exposure "
+                 "response than the active one (%s): using its own. Consider "
+                 "re-running Flat field" %
+                 ("none" if have is None else have, ))
+
     def _correct(self, im, capim):
         """
         Returns the corrected image, None if the calibration can't be applied
@@ -445,6 +469,7 @@ class CorrectFF1Plugin(IPPlugin):
             im.save(data_out["image"].get_filename(), quality=90)
             return
         capim = options.get("captured_image")
+        self._check_response(self.tables)
         final_im = self._correct(im, capim)
         if final_im is None:
             self.log(

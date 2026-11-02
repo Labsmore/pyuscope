@@ -9,6 +9,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from uscope.cal.analysis.linearity import CameraResponse
+
 # Larger stacks go through a scratch file instead of RAM
 STACK_RAM_BYTES = 1 << 30
 STACK_BAND_ROWS = 256
@@ -215,12 +217,24 @@ def _largest_rect(good):
 
 
 class IlluminationTables:
-    """Dark + gain + mask used at correction time. Shared / read-only."""
+    """
+    Dark + gain + mask used at correction time. Shared / read-only.
+
+    response: CameraResponse the gain was measured with, if any. The gain is
+    then in linear exposure and only means something together with this
+    response, so tables carry their own copy. dark stays in sample values
+    """
 
     _cache = {}
     _cache_lock = None
 
-    def __init__(self, gain, dark=None, mask=None, source=None, meta=None):
+    def __init__(self,
+                 gain,
+                 dark=None,
+                 mask=None,
+                 source=None,
+                 meta=None,
+                 response=None):
         self.gain = np.asarray(gain, dtype=np.float32)
         self.dark = None if dark is None else np.asarray(dark, dtype=np.float32)
         self.mask = None if mask is None else np.asarray(mask, dtype=bool)
@@ -228,6 +242,8 @@ class IlluminationTables:
         # Measurement conditions, see dataset.table_meta()
         self.meta = dict(meta or {})
         self.size = (self.gain.shape[1], self.gain.shape[0])
+        self.response = response
+        self._dark_linear = None
 
     @classmethod
     def _lock(cls):
@@ -261,7 +277,9 @@ class IlluminationTables:
                            dark=data["dark"] if "dark" in data else None,
                            mask=data["mask"] if "mask" in data else None,
                            source=path,
-                           meta=meta)
+                           meta=meta,
+                           response=CameraResponse.from_arrays(
+                               data, prefix="response_"))
         # Legacy RGB TIFF treated as a flat (no dark)
         im = Image.open(path)
         im.load()
@@ -281,6 +299,8 @@ class IlluminationTables:
             kw["mask"] = self.mask
         if self.meta:
             kw["meta"] = np.array(json.dumps(self.meta))
+        if self.response is not None:
+            kw.update(self.response.arrays(prefix="response_"))
         # Image processing workers may be loading the previous version
         tmp = path + ".tmp.npz"
         np.savez_compressed(tmp, **kw)
@@ -299,18 +319,42 @@ class IlluminationTables:
         """Return corrected array, same shape/dtype family as input (uint8/16)."""
         arr = np.asarray(image)
         orig_dtype = arr.dtype
-        work = arr.astype(np.float32)
-        if self.dark is not None:
-            dark = self._match_shape(self.dark, work)
-            work = work - dark
-        gain = self._match_shape(self.gain, work)
-        work = work * gain
-        if self.mask is not None:
-            work = self._inpaint(work, self.mask)
+        if self.response is not None:
+            work = self._apply_linear(arr)
+        else:
+            work = arr.astype(np.float32)
+            if self.dark is not None:
+                dark = self._match_shape(self.dark, work)
+                work = work - dark
+            gain = self._match_shape(self.gain, work)
+            work = work * gain
+            if self.mask is not None:
+                work = self._inpaint(work, self.mask)
         if np.issubdtype(orig_dtype, np.integer):
             work = np.clip(np.rint(work), 0, np.iinfo(orig_dtype).max)
             return work.astype(orig_dtype)
         return work
+
+    def _apply_linear(self, arr):
+        """
+        Correct in linear exposure, then back to the camera's tone
+        A saturated pixel's real exposure is unknown: it stays at the ceiling
+        """
+        response = self.response
+        work = response.linearize(arr)
+        if self.dark is not None:
+            if self._dark_linear is None or self._dark_linear.shape != work.shape:
+                dark = self._match_shape(self.dark, work)
+                self._dark_linear = response.linearize(
+                    np.broadcast_to(dark, work.shape))
+            work = np.maximum(work - self._dark_linear, 0.0)
+        gain = self._match_shape(self.gain, work)
+        work = work * gain
+        # encode() stops at the ceiling
+        work[response.saturated(arr) & (gain > 0)] = np.inf
+        if self.mask is not None:
+            work = self._inpaint(work, self.mask)
+        return response.encode(work)
 
     def cropped(self, crop):
         """
@@ -328,7 +372,8 @@ class IlluminationTables:
                                   dark=sub(self.dark),
                                   mask=sub(self.mask),
                                   source=self.source,
-                                  meta=self.meta)
+                                  meta=self.meta,
+                                  response=self.response)
 
     def resized(self, size):
         """
@@ -348,7 +393,8 @@ class IlluminationTables:
                                   dark=resize(self.dark, interp),
                                   mask=mask,
                                   source=self.source,
-                                  meta=self.meta)
+                                  meta=self.meta,
+                                  response=self.response)
 
     def for_image(self, shape, full_scale):
         """
@@ -356,9 +402,14 @@ class IlluminationTables:
         Dark is in the units of the frames it was measured from
         Returns None if they can't be (RGB tables on a bayer mosaic)
         """
-        gain, dark = self.gain, self.dark
+        gain, dark, response = self.gain, self.dark, self.response
         if gain.ndim == 3 and len(shape) == 2:
             return None
+        if response is not None:
+            if response.channels > 1 and len(shape) == 2:
+                return None
+            if response.full_scale != full_scale:
+                response = response.scaled(full_scale)
         # Mosaic tables on a demosaiced image: gain is smooth and each color
         # site is normalized to itself
         if gain.ndim == 2 and len(shape) == 3:
@@ -368,13 +419,15 @@ class IlluminationTables:
         own = self.full_scale()
         if dark is not None and own != full_scale:
             dark = dark * (full_scale / own)
-        if gain is self.gain and dark is self.dark:
+        if (gain is self.gain and dark is self.dark
+                and response is self.response):
             return self
         return IlluminationTables(gain=gain,
                                   dark=dark,
                                   mask=self.mask,
                                   source=self.source,
-                                  meta=dict(self.meta, full_scale=full_scale))
+                                  meta=dict(self.meta, full_scale=full_scale),
+                                  response=response)
 
     @staticmethod
     def _match_shape(table, work):

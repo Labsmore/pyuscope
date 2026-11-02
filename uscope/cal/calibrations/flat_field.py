@@ -13,9 +13,12 @@ from uscope.cal.analysis.illumination import (
     load_frame,
     stack_median,
 )
+from uscope.cal.analysis.linearity import (CameraResponse,
+                                           response_controls_differ)
 from uscope.cal.base import (CalOption, Calibration, Check, Quality, Result,
                              ScopeKind, all_resolutions_option)
-from uscope.cal.dataset import imager_scope, record_capture_format, table_meta
+from uscope.cal.dataset import (Dataset, imager_scope, record_capture_format,
+                                table_meta)
 from uscope.cal.store import CalEntry, illumination_filename
 
 # Auto exposure: bright end of the target this fraction of full scale
@@ -30,6 +33,23 @@ def _clamp(v, rng):
     if rng is None:
         return max(1, v)
     return max(rng[0], min(rng[1], v))
+
+
+def settled_capture(ctx):
+    ctx.wait_imaging_ok()
+    ctx.sleep(0.3)
+    # The frame in flight may predate the last setting change
+    ctx.image()
+    return ctx.image_captured(mode="raw")
+
+
+def restore_exposure(ctx, exposure, auto_exposure):
+    # Under auto exposure the camera picks its own
+    if exposure is not None and not auto_exposure and ctx.exposure(
+    ) != exposure:
+        ctx.set_exposure(exposure)
+    if auto_exposure is not None and ctx.get_auto_exposure() != auto_exposure:
+        ctx.set_auto_exposure(auto_exposure)
 
 
 def raw_levels(cap):
@@ -50,9 +70,10 @@ class FlatFieldCal(Calibration):
         "Before starting, position the stage over the lower left of the "
         "uniform calibration target: the grid moves up and right from there, "
         "covering about 3 (quick) or 6.5 (full) fields of view each way. "
-        "Grid-averages the target into a per-pixel gain map.")
+        "Grid-averages the target into a per-pixel gain map, in linear "
+        "exposure if an Exposure linearity result is available.")
     scope_kind = ScopeKind.OBJECTIVE_IMAGER
-    soft_requires = ("dark_frame", )
+    soft_requires = ("dark_frame", "exposure_linearity")
     cal_keys = ("imager.illumination", )
     cal_scope_fields = ("objective", "wh", "pixel_format")
     needs_flat = True
@@ -94,49 +115,42 @@ class FlatFieldCal(Calibration):
         ae_was = ctx.get_auto_exposure()
         ds.manifest["exposure_start"] = exposure_was
         ds.manifest["dark_file"] = self._store_dark(ctx, ds)
+        ds.manifest["response_file"] = self._store_response(ctx, ds)
         ds.save_manifest()
         origin = ctx.save_origin()
-        try:
-            if self.option(ctx, "auto_exposure"):
-                ctx.progress(0.0, "Auto exposure")
-                self.auto_expose(ctx)
-            ds.manifest["exposure"] = ctx.exposure()
-            ds.manifest["disp_properties"] = ctx.get_disp_properties()
-            ds.save_manifest()
-            total = sites * sites
-            i = 0
-            for row in range(sites):
-                for col in range(sites):
-                    ctx.check_running()
-                    pos = {
-                        "x": origin["x"] + col * x_pitch,
-                        "y": origin["y"] + (sites - row - 1) * y_pitch,
-                    }
-                    ctx.move_absolute(pos)
-                    basename = "c%03u_r%03u.tif" % (col, row)
-                    cap = ctx.image_captured(mode="raw")
-                    record_capture_format(ds, cap)
-                    cap.save(ds.capture_path(basename))
-                    ds.manifest["captures"].append({
-                        "fn": "images/%s" % basename,
-                        "col": col,
-                        "row": row,
-                        "pos": pos,
-                    })
-                    i += 1
-                    ctx.progress(i / total, "FF %u/%u" % (i, total))
-            ds.save_manifest()
-        finally:
-            self._restore_exposure(ctx, exposure_was, ae_was)
-
-    def _restore_exposure(self, ctx, exposure, auto_exposure):
-        # Under auto exposure the camera picks its own
-        if exposure is not None and not auto_exposure and ctx.exposure(
-        ) != exposure:
-            ctx.set_exposure(exposure)
-        if auto_exposure is not None and ctx.get_auto_exposure(
-        ) != auto_exposure:
-            ctx.set_auto_exposure(auto_exposure)
+        with ctx.camera_auto_exposure_off():
+            try:
+                if self.option(ctx, "auto_exposure"):
+                    ctx.progress(0.0, "Auto exposure")
+                    self.auto_expose(ctx)
+                ds.manifest["exposure"] = ctx.exposure()
+                ds.manifest["disp_properties"] = ctx.get_disp_properties()
+                ds.save_manifest()
+                total = sites * sites
+                i = 0
+                for row in range(sites):
+                    for col in range(sites):
+                        ctx.check_running()
+                        pos = {
+                            "x": origin["x"] + col * x_pitch,
+                            "y": origin["y"] + (sites - row - 1) * y_pitch,
+                        }
+                        ctx.move_absolute(pos)
+                        basename = "c%03u_r%03u.tif" % (col, row)
+                        cap = ctx.image_captured(mode="raw")
+                        record_capture_format(ds, cap)
+                        cap.save(ds.capture_path(basename))
+                        ds.manifest["captures"].append({
+                            "fn": "images/%s" % basename,
+                            "col": col,
+                            "row": row,
+                            "pos": pos,
+                        })
+                        i += 1
+                        ctx.progress(i / total, "FF %u/%u" % (i, total))
+                ds.save_manifest()
+            finally:
+                restore_exposure(ctx, exposure_was, ae_was)
 
     def _store_dark(self, ctx, ds):
         """Stored dark frame of this mode, if any: the gain map excludes it"""
@@ -148,12 +162,14 @@ class FlatFieldCal(Calibration):
                      objective=ds.manifest["objective"].get("name"))
         return store.illumination_abspath(store.get("imager.dark", scope))
 
-    def _settled_capture(self, ctx):
-        ctx.wait_imaging_ok()
-        ctx.sleep(0.3)
-        # The frame in flight may predate the last setting change
-        ctx.image()
-        return ctx.image_captured(mode="raw")
+    def _store_response(self, ctx, ds):
+        """Stored measured response of this pixel format, if any"""
+        store = getattr(ctx.microscope, "cal_store", None)
+        if store is None:
+            return None
+        pixel_format = (ds.manifest.get("imager") or {}).get("pixel_format")
+        return store.illumination_abspath(
+            store.get("imager.response", {"pixel_format": pixel_format}))
 
     def auto_expose(self, ctx, max_iter=8):
         """
@@ -176,7 +192,7 @@ class FlatFieldCal(Calibration):
         rng = ctx.exposure_range()
         for _i in range(max_iter):
             ctx.check_running()
-            level, clipped = raw_levels(self._settled_capture(ctx))
+            level, clipped = raw_levels(settled_capture(ctx))
             ctx.log("  exposure %s: level %0.3f, clipped %0.4f" %
                     (exp, level, clipped))
             if clipped > CLIP_MAX_FRAC:
@@ -211,11 +227,25 @@ class FlatFieldCal(Calibration):
         flat = stack_median(fns)
         dark_tables = self._load_dark(ds, flat.shape, full_scale)
         dark = dark_tables.dark if dark_tables is not None else None
-        gain = gain_map(flat, dark=dark, reference="percentile", percentile=90)
+        response = self._load_response(ds, flat.shape, full_scale, log)
+        linear = flat
+        linear_dark = dark
+        if response is not None:
+            saturated = float(response.saturated(flat).mean())
+            if saturated > 0.001:
+                log("WARNING: %0.1f%% of the flat is saturated: its gain is "
+                    "unknown there" % (saturated * 100, ))
+            linear = response.linearize(flat)
+            if dark is not None:
+                linear_dark = response.linearize(dark)
+        gain = gain_map(linear,
+                        dark=linear_dark,
+                        reference="percentile",
+                        percentile=90)
         if dark is not None:
-            residual = np.maximum(flat - dark, 0)
+            residual = np.maximum(linear - linear_dark, 0)
         else:
-            residual = flat
+            residual = linear
         mask = None
         if dark_tables is not None and dark_tables.mask is not None:
             mask = dark_tables.mask
@@ -237,7 +267,15 @@ class FlatFieldCal(Calibration):
         meta = table_meta(ds.manifest, full_scale=full_scale)
         if dark_tables is not None and dark_tables.meta.get("exposure"):
             meta["dark_exposure"] = dark_tables.meta["exposure"]
-        tables = IlluminationTables(gain=gain, dark=dark, mask=mask, meta=meta)
+        if response is not None:
+            meta["linear"] = True
+            meta["response_measured_at"] = response.identity()
+            meta["response_file"] = response.meta.get("file")
+        tables = IlluminationTables(gain=gain,
+                                    dark=dark,
+                                    mask=mask,
+                                    meta=meta,
+                                    response=response)
         npz = os.path.join(ds.path, "ff.npz")
         tables.save(npz)
         ratio = float(np.percentile(prev, 90) / max(np.percentile(prev, 10), 1e-6))
@@ -275,6 +313,37 @@ class FlatFieldCal(Calibration):
                 return t
         return None
 
+    def _load_response(self, ds, shape, full_scale, log):
+        """
+        Response to measure this flat with, None if there is none usable
+        From this session if it passed, else the store at collect time
+        """
+        candidates = [ds.manifest.get("response_file")]
+        sibling = os.path.join(os.path.dirname(ds.path), "exposure_linearity")
+        if os.path.exists(os.path.join(sibling, "processed.json")):
+            if (Dataset.load(sibling).read_processed() or {}).get("ok"):
+                candidates.insert(0, os.path.join(sibling, "response.npz"))
+        channels = shape[2] if len(shape) == 3 else 1
+        for fn in candidates:
+            if not fn or not os.path.exists(fn):
+                continue
+            response = CameraResponse.load(fn)
+            if response is None or response.channels not in (1, channels):
+                continue
+            differ = response_controls_differ(
+                response.meta.get("disp_properties"),
+                ds.manifest.get("disp_properties"))
+            if differ:
+                log("WARNING: not linearizing: exposure response was measured "
+                    "with different camera settings (%s): re-run Exposure "
+                    "linearity" % ", ".join(differ))
+                continue
+            if response.full_scale != full_scale:
+                response = response.scaled(full_scale)
+            response.meta["file"] = fn
+            return response
+        return None
+
     def apply(self, result, store, source=None):
         if not result.entries:
             return []
@@ -297,7 +366,8 @@ class FlatFieldCal(Calibration):
                             dark=dt.dark,
                             mask=mask if mask is not None else tables.mask,
                             meta=dict(tables.meta,
-                                      dark_exposure=dt.meta.get("exposure")))
+                                      dark_exposure=dt.meta.get("exposure")),
+                            response=tables.response)
         rel = self._store_name(result)
         dest = os.path.join(store.dir, rel)
         tables.save(dest)

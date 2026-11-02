@@ -1,6 +1,11 @@
 """Hardware/GUI facade used by Calibration.collect()."""
 
+import contextlib
 import time
+
+# Display names of the camera's own auto exposure on cameras where
+# get_auto_exposure() is the software one
+CAMERA_AUTO_EXPOSURE = ("Auto Exposure", "Auto Exposure (HW)")
 
 
 class CalContext:
@@ -256,6 +261,20 @@ class CalContext:
 
     def set_auto_exposure(self, enabled):
         self.plugin.imager_set_auto_exposure(enabled)
+
+    @contextlib.contextmanager
+    def camera_auto_exposure_off(self):
+        """The camera's own auto exposure off within the block, then back"""
+        props = self.get_disp_properties() or {}
+        names = [n for n in CAMERA_AUTO_EXPOSURE if props.get(n)]
+        for name in names:
+            self.log("Holding %s off" % (name, ))
+            self.set_disp_property(name, False)
+        try:
+            yield
+        finally:
+            for name in names:
+                self.set_disp_property(name, True)
 
     def set_disp_property(self, name, value):
         self.plugin.imager_set_disp_property(name, value)

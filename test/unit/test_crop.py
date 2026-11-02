@@ -4,6 +4,7 @@ Crop as fractions: pixel conversion, precedence, migrations
 Pixel scale (um / pixel) following the camera resolution
 """
 
+import contextlib
 import glob
 import json
 import os
@@ -451,6 +452,9 @@ class _ImageCropCtx(_CropCtx):
 
     def get_auto_exposure(self):
         return None
+
+    def camera_auto_exposure_off(self):
+        return contextlib.nullcontext()
 
     def get_disp_properties(self):
         return {}

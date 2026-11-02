@@ -1005,9 +1005,21 @@ class CalResultPanel(QGroupBox):
         # One QHBoxLayout per row of tables (see ROW_BREAK)
         self.tables_layout = QVBoxLayout()
         layout.addLayout(self.tables_layout)
+        self.plot_l = QLabel()
+        self.plot_l.setVisible(False)
+        layout.addWidget(self.plot_l)
         self.setLayout(layout)
         self.tables = []
         self.load_last()
+
+    def _set_plot(self, dataset_path):
+        fn = get_cal(self.name).result_plot
+        path = os.path.join(dataset_path, fn) if fn and dataset_path else None
+        pix = QPixmap(path) if path and os.path.exists(path) else QPixmap()
+        if not pix.isNull():
+            self.plot_l.setPixmap(
+                pix.scaledToWidth(900, Qt.SmoothTransformation))
+        self.plot_l.setVisible(not pix.isNull())
 
     def load_last(self):
         """Newest dataset with analysis results on disk"""
@@ -1031,12 +1043,14 @@ class CalResultPanel(QGroupBox):
                              processed.get("stats") or {},
                              manifest.get("params") or {},
                              "Last run: %s" % _format_when(when))
+            self._set_plot(path)
             return
         self.set_results({}, {}, {}, "Last run: never")
 
-    def set_result(self, result, params):
+    def set_result(self, result, params, dataset_path=None):
         self.set_results(result.values, result.stats, params,
                          "This run" + ("" if result.ok else " (FAIL)"))
+        self._set_plot(dataset_path)
 
     def set_results(self, values, stats, params, when):
         while self.tables_layout.count():
@@ -1762,7 +1776,9 @@ class CalRunWidget(QWidget):
         session = self.plugin.cal_session if self.plugin else None
         for name, panel in self.value_panels.items():
             result = session.results.get(name) if session else None
-            panel.set_new_entries(result.entries if result else [])
+            # Nothing to apply from a failed run
+            panel.set_new_entries(
+                result.entries if result and result.applicable() else [])
 
     def last_run(self):
         """mtime of the newest dataset for this calibration, None if never"""
@@ -1840,14 +1856,21 @@ class CalRunWidget(QWidget):
         have_results = (not mine and self.plugin is not None
                         and self.plugin.cal_session is not None)
         if self.apply_pb is not None:
-            self.apply_pb.setEnabled(have_results)
-            pending = have_results and self.unapplied
+            can_apply = have_results and any(
+                r.applicable()
+                for r in self.plugin.cal_session.results.values())
+            self.apply_pb.setEnabled(can_apply)
+            pending = can_apply and self.unapplied
             self.apply_pb.setStyleSheet(
                 "QPushButton { background-color: #c00000; color: white; "
                 "font-weight: bold; }" if pending else "")
-            self.apply_pb.setToolTip(
-                "Results not applied yet: the configuration is unchanged"
-                if pending else "")
+            if pending:
+                tip = "Results not applied yet: the configuration is unchanged"
+            elif have_results and not can_apply:
+                tip = "Nothing to apply: the run failed or found nothing"
+            else:
+                tip = ""
+            self.apply_pb.setToolTip(tip)
         if self.reset_pb is not None:
             self.reset_pb.setEnabled(not mine)
         self.report_pb.setEnabled(have_results)
@@ -1906,15 +1929,16 @@ class CalRunWidget(QWidget):
                           (("  " + result.message) if result.message else ""))
             self._set_new_entries()
             session = self.plugin.cal_session
-            self.unapplied = any(
-                r.entries for r in session.results.values())
+            self.unapplied = any(r.applicable()
+                                 for r in session.results.values())
             for name, panel in self.result_panels.items():
                 result = session.results.get(name)
                 ds = session.datasets.get(name)
                 if result is not None:
                     panel.set_result(result,
                                      (ds.manifest.get("params") or {})
-                                     if ds else {})
+                                     if ds else {},
+                                     dataset_path=ds.path if ds else None)
         self.tab.set_running(None)
 
     def _apply(self):
@@ -1923,7 +1947,10 @@ class CalRunWidget(QWidget):
         store = self.ac.microscope.cal_store
         applied = []
         for name, result in self.plugin.cal_session.results.items():
-            if not result.entries:
+            if not result.applicable():
+                if result.entries:
+                    self._log("Not applying %s: it failed" %
+                              (get_cal(name).title, ))
                 continue
             panel = self.value_panels.get(name)
             if hasattr(panel, "apply_overrides"):

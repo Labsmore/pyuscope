@@ -410,6 +410,15 @@ class USCImager:
             return IlluminationTables.get(fn)
         return None
 
+    def response_entry(self):
+        """Active imager.response calibration entry or None"""
+        from uscope.cal.store import _cal_store
+        store = _cal_store(self.microscope)
+        if not store:
+            return None
+        return store.get("imager.response",
+                         {"pixel_format": self.active_format()})
+
     def software_white_balance(self):
         """
         Apply calibrated software white balance (imager.white_balance in the

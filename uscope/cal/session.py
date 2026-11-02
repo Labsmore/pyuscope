@@ -286,6 +286,8 @@ class CalSession:
                 r_source = os.path.join(source, "%sx%s" % tuple(wh), name)
                 applied += get_cal(name).apply(r, store, source=r_source)
             return applied
+        if not result.ok:
+            return []
         return get_cal(name).apply(result, store, source=os.path.join(source, name))
 
     def run_collect_analyze(self, ctx, on_result=None):

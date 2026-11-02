@@ -53,29 +53,30 @@ class DarkFrameCal(Calibration):
         if ae_was:
             ctx.log("Holding camera auto exposure off")
             ctx.set_auto_exposure(False)
-        try:
-            ds.manifest["exposure"] = ctx.exposure()
-            ds.manifest["disp_properties"] = ctx.get_disp_properties()
-            ds.save_manifest()
-            for i in range(n):
-                ctx.check_running()
-                ctx.progress((i + 1) / n, "Dark %u/%u" % (i + 1, n))
-                cap = ctx.image_captured(mode="raw")
-                record_capture_format(ds, cap)
-                basename = "dark_%03u.tif" % i
-                cap.save(ds.capture_path(basename))
-                ds.manifest["captures"].append({
-                    "fn":
-                    "images/%s" % basename,
-                    "index":
-                    i,
-                    "exposure":
-                    cap.exposure() if hasattr(cap, "exposure") else None,
-                })
-            ds.save_manifest()
-        finally:
-            if ae_was:
-                ctx.set_auto_exposure(True)
+        with ctx.camera_auto_exposure_off():
+            try:
+                ds.manifest["exposure"] = ctx.exposure()
+                ds.manifest["disp_properties"] = ctx.get_disp_properties()
+                ds.save_manifest()
+                for i in range(n):
+                    ctx.check_running()
+                    ctx.progress((i + 1) / n, "Dark %u/%u" % (i + 1, n))
+                    cap = ctx.image_captured(mode="raw")
+                    record_capture_format(ds, cap)
+                    basename = "dark_%03u.tif" % i
+                    cap.save(ds.capture_path(basename))
+                    ds.manifest["captures"].append({
+                        "fn":
+                        "images/%s" % basename,
+                        "index":
+                        i,
+                        "exposure":
+                        cap.exposure() if hasattr(cap, "exposure") else None,
+                    })
+                ds.save_manifest()
+            finally:
+                if ae_was:
+                    ctx.set_auto_exposure(True)
 
     def analyze(self, ds, log=None):
         log = log or (lambda s: None)

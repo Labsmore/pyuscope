@@ -65,6 +65,13 @@ class Result:
         self.entries = entries or []  # CalEntry list ready to apply
         self.extra = extra or {}
 
+    def applicable(self):
+        """Has entries that passed. All resolutions: per resolution"""
+        modes = self.extra.get("mode_results")
+        if modes is not None:
+            return any(r.applicable() for r in modes)
+        return self.ok and bool(self.entries)
+
     def summary_lines(self):
         lines = ["%s: %s" % (self.name, "PASS" if self.ok else "FAIL")]
         if self.message:
@@ -99,6 +106,8 @@ class Calibration:
     cal_keys = ()
     # Scope fields ("objective", "wh", "pixel_format") of cal_keys entries
     cal_scope_fields = ()
+    # Image in the dataset the GUI shows with the results
+    result_plot = None
     # Entries carry the measurement median (extra) / std: GUI shows them
     cal_stats = False
     # GUI splits configuration (factory / current / proposed / editable new

@@ -437,7 +437,13 @@ class ResponseParam(InfoParam):
     key = "imager.response"
     group = "Imager"
     title = "Exposure response"
-    help = "Fitted v = a t^gamma + b model. Measured by Exposure linearity."
+    help = ("Camera value <=> linear exposure, per channel. Measured by "
+            "Exposure linearity.")
+
+    def format(self, value):
+        if isinstance(value, dict) and value.get("model") == "lut":
+            return "LUT, ceiling %s" % (value.get("ceiling"), )
+        return super().format(value)
 
 
 class DarkParam(InfoParam):

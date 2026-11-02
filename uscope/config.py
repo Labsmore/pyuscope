@@ -371,13 +371,31 @@ class USCImager:
                             "imager_calibration_ff.tif")
 
     def has_ff_cal(self):
+        """Flat field and / or dark frame correction will be applied"""
         from uscope.cal.store import _cal_store
         store = _cal_store(self.microscope)
         if store:
-            if store.get("imager.illumination",
-                         self._illumination_scope()) is not None:
+            ff, ff_off, dark, _dark_off = self._illumination_entries(store)
+            if ff is not None or dark is not None:
                 return True
+            if ff_off:
+                return False
         return os.path.exists(self.ff_cal_fn())
+
+    def _illumination_entries(self, store):
+        """
+        (flat field entry, flat field turned off,
+         dark frame entry, dark frame turned off)
+        Entries are None if missing or turned off (disabled)
+        """
+        scope = self._illumination_scope()
+        ret = []
+        for key in ("imager.illumination", "imager.dark"):
+            entry = store.get(key, scope)
+            off = entry is None and store.get(
+                key, scope, include_disabled=True) is not None
+            ret += [entry, off]
+        return tuple(ret)
 
     def _illumination_scope(self):
         scope = {"pixel_format": self.active_format()}
@@ -394,17 +412,25 @@ class USCImager:
         return scope
 
     def illumination_tables(self):
-        """Dark + gain + mask, or None. Store first, then legacy TIFF."""
+        """
+        Dark + gain + mask, or None. Store first, then legacy TIFF.
+        Flat field and dark frame calibrations can each be turned off. The
+        flat field tables include the dark frame they were applied with
+        """
         from uscope.cal.analysis.illumination import IlluminationTables
         from uscope.cal.store import _cal_store
         store = _cal_store(self.microscope)
         if store:
-            entry = store.get("imager.illumination",
-                              self._illumination_scope())
-            if entry is not None:
+            ff, ff_off, dark, dark_off = self._illumination_entries(store)
+            for entry in (ff, dark):
                 path = store.illumination_abspath(entry)
                 if path and os.path.exists(path):
-                    return IlluminationTables.get(path)
+                    tables = IlluminationTables.get(path)
+                    if dark_off:
+                        tables = tables.without_dark()
+                    return tables
+            if ff_off:
+                return None
         fn = self.ff_cal_fn()
         if os.path.exists(fn):
             return IlluminationTables.get(fn)

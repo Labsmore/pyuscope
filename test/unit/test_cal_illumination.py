@@ -557,6 +557,85 @@ class TestStoreLayout(_Store):
             self.assertEqual(t.dark is not None, want_dark, wh)
 
 
+class TestTurnedOff(unittest.TestCase):
+    """Flat field and dark frame calibrations can each be turned off"""
+    def setUp(self):
+        uconfig.usc = None
+        self.microscope = Microscope(name="mock-grbl",
+                                     log=lambda *a, **k: None,
+                                     make_imager=False,
+                                     hardware=False)
+        self.imager = self.microscope.usc.imager
+        store = self.store = self.microscope.cal_store
+        store._user = []
+        store._factory = []
+        scope = self.imager._illumination_scope()
+        w, h = scope["wh"]
+        shape = (h, w, 3)
+        hot = np.zeros((h, w), dtype=bool)
+        hot[1, 1] = True
+        self.dark_scope = {k: scope[k] for k in ("wh", "pixel_format")}
+        DarkFrameCal().apply(
+            SimpleNamespace(entries=[
+                CalEntry(key="imager.dark", value={}, scope=self.dark_scope)
+            ],
+                            extra={
+                                "tables":
+                                IlluminationTables(gain=np.ones(shape),
+                                                   dark=np.full(shape, 3.0),
+                                                   mask=hot)
+                            }), store)
+        gain = np.full(shape, 2.0)
+        gain[0, 0, :] = 0
+        self.ff_scope = scope
+        FlatFieldCal().apply(
+            SimpleNamespace(entries=[
+                CalEntry(key="imager.illumination", value={}, scope=scope)
+            ],
+                            extra={"tables": IlluminationTables(gain=gain)}),
+            store)
+
+    def tearDown(self):
+        if os.path.exists(self.imager.ff_cal_fn()):
+            os.unlink(self.imager.ff_cal_fn())
+
+    def test_both(self):
+        t = self.imager.illumination_tables()
+        self.assertTrue(self.imager.has_ff_cal())
+        self.assertEqual(t.gain.max(), 2.0)
+        self.assertEqual(t.dark.max(), 3.0)
+        self.assertTrue(t.mask[1, 1])
+
+    def test_dark_off(self):
+        self.store.set_enabled("imager.dark", self.dark_scope, False)
+        self.assertTrue(self.imager.has_ff_cal())
+        t = self.imager.illumination_tables()
+        self.assertIsNone(t.dark)
+        self.assertEqual(t.gain.max(), 2.0)
+        # Dead pixel (no gain) still masked, hot pixel from the dark isn't
+        self.assertTrue(t.mask[0, 0])
+        self.assertFalse(t.mask[1, 1])
+        # Same tables each time: correction caches by identity
+        self.assertIs(t, self.imager.illumination_tables())
+
+    def test_flat_off(self):
+        self.store.set_enabled("imager.illumination", self.ff_scope, False)
+        self.assertTrue(self.imager.has_ff_cal())
+        t = self.imager.illumination_tables()
+        self.assertEqual(t.gain.max(), 1.0)
+        self.assertEqual(t.dark.max(), 3.0)
+
+    def test_both_off_ignores_legacy_tif(self):
+        w, h = self.ff_scope["wh"]
+        fn = self.imager.ff_cal_fn()
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        Image.fromarray(np.full((h, w, 3), 200, dtype=np.uint8)).save(fn)
+        self.store.set_enabled("imager.illumination", self.ff_scope, False)
+        self.store.set_enabled("imager.dark", self.dark_scope, False)
+        self.assertFalse(self.imager.has_ff_cal())
+        self.assertIsNone(self.imager.illumination_tables())
+
+
 class TestScope(unittest.TestCase):
     def setUp(self):
         uconfig.usc = None

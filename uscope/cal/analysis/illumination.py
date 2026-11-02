@@ -244,6 +244,7 @@ class IlluminationTables:
         self.size = (self.gain.shape[1], self.gain.shape[0])
         self.response = response
         self._dark_linear = None
+        self._without_dark = None
 
     @classmethod
     def _lock(cls):
@@ -355,6 +356,30 @@ class IlluminationTables:
         if self.mask is not None:
             work = self._inpaint(work, self.mask)
         return response.encode(work)
+
+    def without_dark(self):
+        """
+        Same flat field without the dark frame (dark frame calibration off)
+        Hot / stuck pixels come from the dark frame: only dead pixels (no
+        gain) stay masked. Cached: correction matches tables by identity
+        """
+        if self.dark is None:
+            return self
+        if self._without_dark is None:
+            dead = self.gain <= 0
+            if dead.ndim == 3:
+                dead = dead.any(axis=2)
+            meta = {
+                k: v
+                for k, v in self.meta.items() if k != "dark_exposure"
+            }
+            self._without_dark = IlluminationTables(
+                gain=self.gain,
+                mask=dead if dead.any() else None,
+                source=self.source,
+                meta=meta,
+                response=self.response)
+        return self._without_dark
 
     def cropped(self, crop):
         """

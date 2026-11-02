@@ -31,6 +31,7 @@ class DarkFrameCal(Calibration):
     needs_dark = True
     needs_full_sensor = True
     cal_keys = ("imager.dark", )
+    can_disable = True
     cal_scope_fields = ("wh", "pixel_format")
     options = (all_resolutions_option(), )
 

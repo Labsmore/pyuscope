@@ -112,6 +112,10 @@ def cal_run_first_titles(name):
     return [get_cal(n).title for n in get_cal(name).soft_requires]
 
 
+# CalRunWidget.calibration_status(): calibration present but turned off
+DISABLED = "disabled"
+
+
 def _format_when(iso):
     if not iso:
         return "unknown date"
@@ -432,10 +436,24 @@ class CalValuePanel(QGroupBox):
             current_cell = (s, "%s: per-unit calibration, measured %s%s" %
                             (tip, _format_when(user.measured_at),
                              ", %s" % user.source if user.source else ""))
+        elif user is not None:
+            # Shadows the factory value at the same scope
+            effective = store.get(key, scope)
+            if effective is not None:
+                current = param.entry_value(microscope, effective)
+                where_now = ("calibration.j5" if effective.identity() in {
+                    e.identity()
+                    for e in store.entries(include_factory=False)
+                } else "factory calibration.j5")
+            else:
+                current = row.nominal()
+                where_now = param.nominal_label(microscope, scope)
+            s, tip = fmt(current)
+            current_cell = (s, "%s: per-unit calibration disabled [%s]" %
+                            (tip, where_now))
         else:
-            current_cell = (factory_s, "%s: %s [%s]" % (
-                factory_tip, "per-unit calibration disabled"
-                if user is not None else "never calibrated", where))
+            current_cell = (factory_s, "%s: %s [%s]" %
+                            (factory_tip, "never calibrated", where))
 
         new = self._match_new(key, scope)
         stats_cells = []
@@ -861,11 +879,13 @@ class CalMapPanel(QGroupBox):
                          include_factory=False)
         self.user[(key, _scope_tuple(scope))] = user
         factory = store.get(key, scope, include_user=False)
-        if user is not None and user.enabled:
+        if user is not None:
             current, current_path = user, self._entry_path(store, user)
-            current_what = "Current"
-            self.last_l.setText("<b>Last calibration:</b> %s" %
-                                _format_when(user.measured_at))
+            current_what = "Current" if user.enabled else "Current (disabled)"
+            self.last_l.setText(
+                "<b>Last calibration:</b> %s%s" %
+                (_format_when(user.measured_at),
+                 "" if user.enabled else " (disabled: not used)"))
         else:
             current = factory
             current_path = self._entry_path(store, factory, factory=True)
@@ -1560,6 +1580,7 @@ class CalRunWidget(QWidget):
         self.unapplied = False
         self.apply_pb = None
         self.reset_pb = None
+        self.enabled_cb = None
         self.report_pb = QPushButton("Open report")
         self.report_pb.clicked.connect(self._open_report)
         if cal.evaluate_only:
@@ -1585,6 +1606,10 @@ class CalRunWidget(QWidget):
                     "factory value")
                 self.reset_pb.clicked.connect(self._factory_reset)
                 widgets.append(self.reset_pb)
+            if cal.can_disable:
+                self.enabled_cb = QCheckBox("Enabled")
+                self.enabled_cb.clicked.connect(self._enabled_clicked)
+                widgets.append(self.enabled_cb)
         for w in widgets:
             btns.addWidget(w)
         btns.addStretch()
@@ -1719,6 +1744,7 @@ class CalRunWidget(QWidget):
         self.refresh_sites()
         self.refresh_objective()
         self.refresh_inputs()
+        self.refresh_enabled()
 
     def refresh_objective(self):
         if self.objective_cb is None:
@@ -1803,7 +1829,12 @@ class CalRunWidget(QWidget):
         (text, ok) for the Calibrate menu
         Calibrations writing values: when the per-unit values in use were
         measured. Others (checks / measurements): when last run
+        ok: True / False (green / orange), None (neutral), DISABLED (gray)
         """
+        if get_cal(self.name).can_disable:
+            have, enabled = self._enabled_state()
+            if have and not enabled:
+                return "Disabled", DISABLED
         if not get_cal(self.name).cal_keys:
             when = self.last_run()
             if when is None:
@@ -1873,6 +1904,7 @@ class CalRunWidget(QWidget):
             self.apply_pb.setToolTip(tip)
         if self.reset_pb is not None:
             self.reset_pb.setEnabled(not mine)
+        self.refresh_enabled()
         self.report_pb.setEnabled(have_results)
 
     def _run(self, tune=True):
@@ -1974,11 +2006,83 @@ class CalRunWidget(QWidget):
         self._store_changed()
         self.update_buttons()
 
+    def _enabled_state(self):
+        """
+        (have a calibration, all of them enabled) for the entries that apply
+        now, user or factory
+        """
+        store = getattr(self.ac.microscope, "cal_store", None)
+        if store is None:
+            return False, False
+        stored = [(key, scope) for key, scope in self._panel_targets()
+                  if store.get(key, scope, include_disabled=True) is not None]
+        return bool(stored), all(
+            store.get(key, scope) is not None for key, scope in stored)
+
+    def refresh_enabled(self):
+        if self.enabled_cb is None:
+            return
+        have, enabled = self._enabled_state()
+        self.enabled_cb.setChecked(have and enabled)
+        self.enabled_cb.setEnabled(have and not self.running())
+        if have:
+            tip = ("Unchecked: keep the calibration but don't correct "
+                   "images with it")
+        else:
+            tip = ("No calibration for the active objective and camera "
+                   "settings")
+        self.enabled_cb.setToolTip(tip)
+
+    def _enabled_clicked(self, checked):
+        store = self.ac.microscope.cal_store
+        changed = []
+        for key, scope in self._panel_targets():
+            if checked:
+                entry = store.get(key, scope, include_disabled=True)
+                if entry is not None and not entry.enabled:
+                    store.set_enabled(entry.key,
+                                      entry.scope,
+                                      True,
+                                      save=False,
+                                      notify=False)
+                    changed.append(entry)
+                continue
+            # Less specific entries (ex: factory) would take over
+            entry = store.get(key, scope)
+            while entry is not None and store.set_enabled(
+                    entry.key, entry.scope, False, save=False, notify=False):
+                changed.append(entry)
+                entry = store.get(key, scope)
+        if changed:
+            store.save()
+            store._notify(sorted({e.key for e in changed}))
+        self._log("%s: %s" % ("Enabled" if checked else "Disabled", ", ".join(
+            "%s (%s)" % (cal_params.get_param(e.key).title,
+                         cal_params.scope_label(e.scope))
+            for e in changed) or "no change"))
+        self._store_changed()
+
     def _factory_reset(self):
         store = self.ac.microscope.cal_store
         self.refresh_panel()
+        entries = self.value_panel.user_entries()
+        if not entries:
+            QMessageBox.information(self, "Factory reset",
+                                    "Already at factory calibration.")
+            return
+        ans = QMessageBox.question(
+            self, "Factory reset",
+            "Remove this unit's %s calibration?\n\n%s\n\nFactory values "
+            "(else microscope.j5 nominals) will be used instead." %
+            (get_cal(self.name).title, "\n".join(
+                "%s (%s)" % (cal_params.get_param(e.key).title,
+                             cal_params.scope_label(e.scope))
+                for e in entries)), QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No)
+        if ans != QMessageBox.Yes:
+            return
         removed = []
-        for entry in self.value_panel.user_entries():
+        for entry in entries:
             if store.delete(entry.key, entry.scope):
                 removed.append(
                     "%s (%s)" % (cal_params.get_param(entry.key).title,
@@ -2299,6 +2403,10 @@ class CalibrateTab(ArgusTab):
             label.setText(text)
             if ok is None:
                 label.setStyleSheet("QLabel { padding: 2px 6px; }")
+            elif ok is DISABLED:
+                label.setStyleSheet(
+                    "QLabel { padding: 2px 6px; font-weight: bold; "
+                    "color: white; background-color: #9e9e9e; }")
             else:
                 label.setStyleSheet(
                     "QLabel { padding: 2px 6px; font-weight: bold; "

@@ -104,6 +104,8 @@ class Calibration:
     evaluate_only = False
     # Calibration store keys this writes: GUI shows factory / per-unit / new
     cal_keys = ()
+    # GUI can turn the cal_keys entries in use off / on without removing them
+    can_disable = False
     # Scope fields ("objective", "wh", "pixel_format") of cal_keys entries
     cal_scope_fields = ()
     # Image in the dataset the GUI shows with the results

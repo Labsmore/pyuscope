@@ -4,6 +4,7 @@ Per-microscope calibration store.
 Precedence when resolving a value:
   1. User store (data/microscopes/<sn>/calibration.j5), enabled entries
   2. Factory store (configs/microscope/<model>/calibration.j5), enabled entries
+     not shadowed by a user entry at the same scope (enabled or not)
   3. Nominal values from microscope.j5 / code defaults (caller supplies)
 
 An empty or missing store is valid: the system runs on nominals.
@@ -293,6 +294,8 @@ class CalStore:
 
         Among matching enabled entries, the most specific scope wins.
         User entries beat factory entries at the same specificity.
+        A user entry shadows the factory entry at the same scope even when
+        disabled: that's how a factory value is turned off.
         """
         scope = scope or {}
         best = None
@@ -303,7 +306,10 @@ class CalStore:
             if include_user:
                 layered += [(e, True) for e in self._user]
             if include_factory:
-                layered += [(e, False) for e in self._factory]
+                user_ids = ({e.identity()
+                             for e in self._user} if include_user else set())
+                layered += [(e, False) for e in self._factory
+                            if e.identity() not in user_ids]
         for e, is_user in layered:
             if e.key != key:
                 continue
@@ -377,6 +383,10 @@ class CalStore:
             if e is None:
                 return False
             e = CalEntry.from_j(e.to_j())
+            # Relative to the factory store, not the user store
+            if e.file and not os.path.isabs(e.file) and self.factory_path:
+                e.file = os.path.normpath(
+                    os.path.join(os.path.dirname(self.factory_path), e.file))
             self.set(e, save=False, notify=False)
         e.enabled = bool(enabled)
         if save:

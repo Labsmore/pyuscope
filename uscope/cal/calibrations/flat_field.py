@@ -75,6 +75,7 @@ class FlatFieldCal(Calibration):
     scope_kind = ScopeKind.OBJECTIVE_IMAGER
     soft_requires = ("dark_frame", "exposure_linearity")
     cal_keys = ("imager.illumination", )
+    can_disable = True
     cal_scope_fields = ("objective", "wh", "pixel_format")
     needs_flat = True
     needs_full_sensor = True

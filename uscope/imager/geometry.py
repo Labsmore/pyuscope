@@ -124,7 +124,9 @@ class SessionGeometry:
                    for e in store.entries(include_disabled=False)):
             return
         scope = self.usc.imager._illumination_scope()
-        if store.get("imager.illumination", scope) is None:
+        # Turned off on purpose: not a problem
+        if store.get("imager.illumination", scope,
+                     include_disabled=True) is None:
             raw_w, raw_h = self.usc.imager.raw_wh()
             self.log(
                 "WARNING: no flat field calibration for %ux%u %s %s: correction disabled"

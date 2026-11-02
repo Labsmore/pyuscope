@@ -77,6 +77,33 @@ class TestCalStore(unittest.TestCase):
         self.assertAlmostEqual(store.get_value("optics.um_per_pixel_raw_1x"),
                                2.0)
 
+    def test_disable_factory(self):
+        factory = os.path.join(self.tmpdir, "factory", "calibration.j5")
+        os.makedirs(os.path.dirname(factory))
+        fac = CalStore(factory)
+        fac.set(
+            CalEntry(key="imager.illumination",
+                     value={},
+                     file="illumination/ff.npz"))
+        store = CalStore(self.path, factory_path=factory)
+        store.load()
+        self.assertTrue(store.set_enabled("imager.illumination", {}, False))
+        self.assertIsNone(store.get("imager.illumination"))
+        e = store.get("imager.illumination", include_disabled=True)
+        self.assertFalse(e.enabled)
+        # Still the factory file
+        self.assertEqual(
+            store.illumination_abspath(e),
+            os.path.join(self.tmpdir, "factory", "illumination", "ff.npz"))
+        self.assertTrue(store.set_enabled("imager.illumination", {}, True))
+        self.assertEqual(
+            store.illumination_abspath(store.get("imager.illumination")),
+            os.path.join(self.tmpdir, "factory", "illumination", "ff.npz"))
+        # Factory reset
+        store.set_enabled("imager.illumination", {}, False)
+        self.assertTrue(store.delete("imager.illumination"))
+        self.assertTrue(store.get("imager.illumination").enabled)
+
     def test_entry_does_not_match_if_query_omits_required_key(self):
         self.store.set(
             CalEntry(key="imager.crop_pixels",

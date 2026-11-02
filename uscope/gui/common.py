@@ -469,7 +469,7 @@ class ArgusCommon(QObject, SessionGeometry):
 
         self.kinematics = Kinematics(
             microscope=self.microscope,
-            log=self.log,
+            log=self.emit_log,
         )
         self.kinematics.configure()
         self.microscope.kinematics = self.kinematics

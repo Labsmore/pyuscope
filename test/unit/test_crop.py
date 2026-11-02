@@ -364,10 +364,29 @@ class TestPrecedence(unittest.TestCase):
 
 class _CropCtx:
     """CalContext stand-in recording camera ROI changes"""
+    plugin = None
+    microscope = None
+    xy_sleep_enabled = True
+
     def __init__(self, crop_enabled=True):
         self.crop = crop_enabled
         self.crop_changes = []
         self.crop_during_capture = []
+
+    def option(self, _name, _key, default=None):
+        return default
+
+    def progress(self, _frac, _text):
+        pass
+
+    def xy_sleep_active(self):
+        return 0.0
+
+    def save_origin(self):
+        pass
+
+    def restore_origin(self):
+        pass
 
     def crop_enabled(self):
         return self.crop
@@ -402,6 +421,174 @@ class _CropCtx:
         open(fn, "w").close()
 
 
+class _ImageCropCtx(_CropCtx):
+    """Also everything dark and flat field collect use"""
+    def __init__(self, crop_enabled=True):
+        super().__init__(crop_enabled=crop_enabled)
+        self.options = {"flat_field": {"auto_exposure": False}}
+        self.exposure_now = 100
+
+    def option(self, name, key, default=None):
+        return self.options.get(name, {}).get(key, default)
+
+    def objective_config(self):
+        return {"name": "10X", "x_view": 1.0, "y_view": 1.0}
+
+    def pos(self):
+        return {"x": 0.0, "y": 0.0}
+
+    def save_origin(self):
+        return self.pos()
+
+    def move_absolute(self, _pos):
+        pass
+
+    def exposure(self):
+        return self.exposure_now
+
+    def set_exposure(self, value):
+        self.exposure_now = value
+
+    def get_auto_exposure(self):
+        return None
+
+    def get_disp_properties(self):
+        return {}
+
+
+class _FullSensorImager:
+    """USCImager stand-in: crop_tblr() follows the crop enable like the real one"""
+    def __init__(self, ctx, crop={"top": 0, "bottom": 0, "left": 10, "right": 0}):
+        self.ctx = ctx
+        self.crop = crop
+
+    def source(self):
+        return "fake"
+
+    def raw_wh(self):
+        return 1000, 800
+
+    def native_wh(self):
+        return 1000, 800
+
+    def crop_tblr(self):
+        return self.crop if self.ctx.crop else None
+
+    def active_format(self):
+        return "RGB"
+
+    def videoflip_method(self):
+        return "rotate-180"
+
+    def frames_flip_method(self):
+        return "rotate-180"
+
+
+class _FullSensorSession:
+    """CalSession with a stand-in microscope whose imager follows the context"""
+    def __init__(self, path):
+        self.path = path
+
+    def collect_one(self, ctx, name):
+        from types import SimpleNamespace
+        from uscope.cal.session import CalSession
+        imager = _FullSensorImager(ctx)
+        microscope = SimpleNamespace(
+            model=lambda: "fake",
+            serial=lambda: "1",
+            usc=SimpleNamespace(imager=imager,
+                                motion=SimpleNamespace()),
+            get_active_objective=lambda: None)
+        session = CalSession(microscope, [], path=self.path)
+        return session.collect_one(ctx, name)
+
+
+class TestFullSensorCapture(unittest.TestCase):
+    """Dark and flat field always capture at full frame"""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_collect_disables_crop(self):
+        for name in ("dark_frame", "flat_field"):
+            ctx = _ImageCropCtx()
+            ds = _FullSensorSession(os.path.join(self.tmp, name)).collect_one(
+                ctx, name)
+            self.assertTrue(ctx.crop_during_capture, name)
+            self.assertFalse(any(ctx.crop_during_capture), name)
+            self.assertEqual(ctx.crop_changes, [False, True], name)
+            self.assertIsNone(ds.manifest["imager"]["crop"], name)
+
+    def test_crop_restored_on_failure(self):
+        class Stop(Exception):
+            pass
+
+        ctx = _ImageCropCtx()
+
+        def fail(mode=None):
+            raise Stop()
+
+        ctx.image_captured = fail
+        with self.assertRaises(Stop):
+            _FullSensorSession(self.tmp).collect_one(ctx, "dark_frame")
+        self.assertEqual(ctx.crop_changes, [False, True])
+        self.assertTrue(ctx.crop)
+
+    def test_cropped_dataset_refused(self):
+        from uscope.cal.calibrations.dark_frame import DarkFrameCal
+        from uscope.cal.calibrations.flat_field import FlatFieldCal
+        from uscope.cal.calibrations.usable_area import UsableAreaCal
+        from uscope.cal.dataset import Dataset
+        for cal in (DarkFrameCal(), FlatFieldCal(), UsableAreaCal()):
+            ds = Dataset.create(
+                self.tmp,
+                cal.name,
+                meta={"imager": {
+                    "crop": {
+                        "left": 10
+                    }
+                }})
+            ds.manifest["captures"] = [{"fn": "a"}, {"fn": "b"}]
+            result = cal.analyze(ds)
+            self.assertFalse(result.ok, cal.name)
+            self.assertEqual(result.entries, [], cal.name)
+
+    def test_usable_area_sensor_coordinates(self):
+        """Measured in flipped frames, stored for the videocrop before the flip"""
+        import numpy as np
+        from uscope.cal.analysis.illumination import IlluminationTables
+        from uscope.cal.calibrations.usable_area import UsableAreaCal
+        from uscope.cal.dataset import Dataset
+        w, h = 400, 300
+        rel = np.ones((h, w), dtype=np.float32)
+        # Dark band on the left of the flipped frame
+        rel[:, :100] = 0.1
+        ff = os.path.join(self.tmp, "flat_field.npz")
+        IlluminationTables(gain=1 / rel).save(ff)
+        ds = Dataset.create(self.tmp,
+                            "usable_area",
+                            meta={
+                                "imager": {
+                                    "width": w,
+                                    "height": h,
+                                    "crop": None,
+                                    "frames_flip_method": "rotate-180",
+                                },
+                                "params": {}
+                            })
+        cal = UsableAreaCal()
+        cal._tables = lambda _ds: IlluminationTables.load(ff)
+        result = cal.analyze(ds)
+        crop = result.values["crop"]
+        self.assertGreater(crop["right"], 90)
+        self.assertLess(crop["left"], 20)
+        self.assertAlmostEqual(result.entries[0].value["right"],
+                               crop["right"] / w,
+                               places=4)
+
+
 class TestUsableAreaCrop(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -410,17 +597,7 @@ class TestUsableAreaCrop(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def collect(self, ctx):
-        from uscope.cal.calibrations.usable_area import UsableAreaCal
-        from uscope.cal.dataset import Dataset
-        ds = Dataset.create(self.tmp,
-                            "usable_area",
-                            meta={"imager": {
-                                "crop": {
-                                    "left": 10
-                                }
-                            }})
-        UsableAreaCal().collect(ctx, ds)
-        return ds
+        return _FullSensorSession(self.tmp).collect_one(ctx, "usable_area")
 
     def test_crop_disabled_while_capturing(self):
         ctx = _CropCtx()

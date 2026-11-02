@@ -8,9 +8,23 @@ Converted to pixels (gstreamer videocrop) at the current resolution
 
 import math
 
+from uscope.imager import pixel_format
+
 SIDES = ("top", "bottom", "left", "right")
 # Enough that converting back at the authored resolution gives the same pixels
 FRACTION_DIGITS = 6
+# gstreamer videoflip method: output side an input side lands on
+# (order of SIDES: top, bottom, left, right)
+FLIP_SIDES = {
+    "none": ("top", "bottom", "left", "right"),
+    "clockwise": ("right", "left", "top", "bottom"),
+    "rotate-180": ("bottom", "top", "right", "left"),
+    "counterclockwise": ("left", "right", "bottom", "top"),
+    "horizontal-flip": ("top", "bottom", "right", "left"),
+    "vertical-flip": ("bottom", "top", "left", "right"),
+    "upper-left-diagonal": ("left", "right", "top", "bottom"),
+    "upper-right-diagonal": ("right", "left", "bottom", "top"),
+}
 
 
 def validate_fractions(fractions):
@@ -82,3 +96,39 @@ def pixels_to_fractions(pixels, wh, digits=FRACTION_DIGITS):
 
 def is_zero(crop):
     return crop is None or not any(crop.get(k) for k in SIDES)
+
+
+def _flip_sides(method):
+    if method is None:
+        method = "none"
+    if isinstance(method, int):
+        method = pixel_format.VIDEOFLIP_METHODS.get(method)
+    method = {
+        "hflip": "horizontal-flip",
+        "vflip": "vertical-flip"
+    }.get(method, method)
+    if method not in FLIP_SIDES:
+        raise ValueError("Unsupported videoflip method %s" % (method, ))
+    return dict(zip(SIDES, FLIP_SIDES[method]))
+
+
+def transform_tblr(crop, method, inverse=False):
+    """
+    Crop as seen after videoflip method
+    The pipeline runs videocrop before videoflip: crop_tblr() is in sensor
+    coordinates while captured frames (and tables made from them) are flipped
+    crop: {"top", "bottom", "left", "right"} of the image before the flip
+    method: gstreamer videoflip method (int or nick) or None
+    inverse: crop is of the flipped image, return it before the flip
+    """
+    sides = _flip_sides(method)
+    if inverse:
+        return {side: crop[out] for side, out in sides.items()}
+    return {out: crop[side] for side, out in sides.items()}
+
+
+def transform_wh(wh, method):
+    """(width, height) after videoflip method"""
+    if _flip_sides(method)["top"] in ("left", "right"):
+        return wh[1], wh[0]
+    return wh[0], wh[1]

@@ -1,6 +1,7 @@
 """Calibration / optics settings pages and the Calibrate tab."""
 
 import datetime
+import glob
 import json
 import os
 import subprocess
@@ -1683,12 +1684,10 @@ class CalRunWidget(QWidget):
             ret["wh"] = list(microscope.usc.imager.raw_wh())
         except Exception:
             pass
-        imager = getattr(self.ac, "imager", None)
-        if imager is not None:
-            try:
-                ret["pixel_format"] = imager.get_capture_format()
-            except Exception:
-                pass
+        try:
+            ret["pixel_format"] = microscope.usc.imager.active_format()
+        except Exception:
+            pass
         return ret
 
     def _panel_targets(self, name=None):
@@ -1774,9 +1773,13 @@ class CalRunWidget(QWidget):
             return None
         ret = None
         for session in sessions:
-            fn = os.path.join(root, session, self.name, "manifest.json")
-            if os.path.exists(fn):
-                ret = max(ret or 0, os.path.getmtime(fn))
+            # All resolutions: in a directory per resolution
+            for fn in [os.path.join(root, session, self.name, "manifest.json")
+                       ] + glob.glob(
+                           os.path.join(root, glob.escape(session), "*",
+                                        self.name, "manifest.json")):
+                if os.path.exists(fn):
+                    ret = max(ret or 0, os.path.getmtime(fn))
         return ret
 
     def calibration_status(self):

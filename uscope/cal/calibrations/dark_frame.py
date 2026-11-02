@@ -5,9 +5,18 @@ import os
 import numpy as np
 from PIL import Image
 
-from uscope.cal.analysis.illumination import IlluminationTables, dark_stats, stack_median
-from uscope.cal.base import Calibration, Check, Quality, Result, ScopeKind
-from uscope.cal.store import CalEntry
+from uscope.cal.analysis.illumination import (
+    MASK_MAX_FRAC,
+    IlluminationTables,
+    dark_stats,
+    frame_full_scale,
+    load_frame,
+    stack_median,
+)
+from uscope.cal.base import (Calibration, Check, Quality, Result, ScopeKind,
+                             all_resolutions_option)
+from uscope.cal.dataset import imager_scope, record_capture_format, table_meta
+from uscope.cal.store import CalEntry, illumination_filename
 
 
 class DarkFrameCal(Calibration):
@@ -16,11 +25,14 @@ class DarkFrameCal(Calibration):
     description = (
         "Before starting, block all light: cap the objective or turn the "
         "illumination fully off and shade the sample from room light. "
-        "Captures a median stack and flags hot and stuck pixels.")
-    scope_kind = ScopeKind.OBJECTIVE_IMAGER
+        "Captures a median stack and flags hot and stuck pixels. Uses the "
+        "current exposure: set it close to what you image with.")
+    scope_kind = ScopeKind.IMAGER
     needs_dark = True
+    needs_full_sensor = True
     cal_keys = ("imager.dark", )
-    cal_scope_fields = ("objective", "wh", "pixel_format")
+    cal_scope_fields = ("wh", "pixel_format")
+    options = (all_resolutions_option(), )
 
     def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 20 if quality == Quality.QUICK else 60
@@ -36,18 +48,34 @@ class DarkFrameCal(Calibration):
         n = 8 if quality == Quality.QUICK else 24
         ds.manifest["params"] = {"n": n}
         ds.save_manifest()
-        for i in range(n):
-            ctx.check_running()
-            ctx.progress((i + 1) / n, "Dark %u/%u" % (i + 1, n))
-            cap = ctx.image_captured(mode="raw")
-            basename = "dark_%03u.tif" % i
-            cap.save(ds.capture_path(basename))
-            ds.manifest["captures"].append({
-                "fn": "images/%s" % basename,
-                "index": i,
-                "exposure": cap.exposure() if hasattr(cap, "exposure") else None,
-            })
-        ds.save_manifest()
+        # With the light blocked auto exposure would run away to its maximum
+        ae_was = ctx.get_auto_exposure()
+        if ae_was:
+            ctx.log("Holding camera auto exposure off")
+            ctx.set_auto_exposure(False)
+        try:
+            ds.manifest["exposure"] = ctx.exposure()
+            ds.manifest["disp_properties"] = ctx.get_disp_properties()
+            ds.save_manifest()
+            for i in range(n):
+                ctx.check_running()
+                ctx.progress((i + 1) / n, "Dark %u/%u" % (i + 1, n))
+                cap = ctx.image_captured(mode="raw")
+                record_capture_format(ds, cap)
+                basename = "dark_%03u.tif" % i
+                cap.save(ds.capture_path(basename))
+                ds.manifest["captures"].append({
+                    "fn":
+                    "images/%s" % basename,
+                    "index":
+                    i,
+                    "exposure":
+                    cap.exposure() if hasattr(cap, "exposure") else None,
+                })
+            ds.save_manifest()
+        finally:
+            if ae_was:
+                ctx.set_auto_exposure(True)
 
     def analyze(self, ds, log=None):
         log = log or (lambda s: None)
@@ -59,18 +87,21 @@ class DarkFrameCal(Calibration):
         recs = ds.captures()
         if len(recs) < 2:
             return Result(self.name, ok=False, message="Need at least 2 frames")
-        images = [Image.open(ds.capture_abspath(r)) for r in recs]
-        try:
-            dark = stack_median(images)
-        finally:
-            for im in images:
-                im.close()
-        mean, std, mask = dark_stats(dark)
+        if (ds.manifest.get("imager") or {}).get("crop"):
+            return Result(self.name,
+                          ok=False,
+                          message="Captured with a crop: re-run at full frame")
+        fns = [ds.capture_abspath(r) for r in recs]
+        full_scale = frame_full_scale(load_frame(fns[0]))
+        dark = stack_median(fns)
+        mean, std, mask = dark_stats(dark, full_scale=full_scale)
         n_hot = int(mask.sum())
         log("Dark mean %0.1f std %0.2f hot/stuck %u" % (mean, std, n_hot))
+        meta = table_meta(ds.manifest, full_scale=full_scale)
         tables = IlluminationTables(gain=np.ones(dark.shape, dtype=np.float32),
                                     dark=dark,
-                                    mask=mask)
+                                    mask=mask,
+                                    meta=meta)
         out_fn = os.path.join(ds.path, "dark.npz")
         tables.save(out_fn)
         # Also a preview
@@ -84,16 +115,9 @@ class DarkFrameCal(Calibration):
                     os.path.join(ds.path, "dark_preview.png"))
         except Exception:
             pass
-        scope = {}
-        obj = (ds.manifest.get("objective") or {}).get("name")
-        if obj:
-            scope["objective"] = obj
-        imager = ds.manifest.get("imager") or {}
-        if imager.get("width") and imager.get("height"):
-            scope["wh"] = [imager["width"], imager["height"]]
-        fmt = imager.get("pixel_format")
-        if fmt:
-            scope["pixel_format"] = fmt
+        # Store as illumination fragment; apply merges with FF later.
+        # Keep a dedicated key so FF can find it.
+        # apply() copies the dataset file into the store dir
         entry = CalEntry(
             key="imager.dark",
             value={
@@ -101,18 +125,11 @@ class DarkFrameCal(Calibration):
                 "std": std,
                 "n_hot": n_hot,
             },
-            scope=scope,
-            file="dark.npz" if False else None,
+            scope=imager_scope(ds.manifest),
             n=len(recs),
+            extra=dict(meta, dataset_file=out_fn),
         )
-        # Store as illumination fragment; apply merges with FF later.
-        # Keep a dedicated key so FF can find it.
-        entry.file = os.path.relpath(out_fn, os.path.dirname(ds.path) and ds.path
-                                     or ".")
-        # file relative to dataset; apply() will copy into store dir
-        entry.extra["dataset_file"] = out_fn
-        entry.file = None
-        ok = n_hot < 0.01 * mask.size
+        ok = n_hot < MASK_MAX_FRAC * mask.size
         return Result(self.name,
                       values={
                           "mean": mean,
@@ -144,7 +161,4 @@ class DarkFrameCal(Calibration):
         return [entry]
 
     def _store_illum_name(self, result):
-        entry = result.entries[0]
-        obj = (entry.scope or {}).get("objective") or "any"
-        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in obj)
-        return os.path.join("illumination", "dark_%s.npz" % safe)
+        return illumination_filename("dark", result.entries[0].scope)

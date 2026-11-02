@@ -899,6 +899,7 @@ class TestFeatures(unittest.TestCase):
 
         class Cal:
             title = "Fake"
+            needs_full_sensor = False
 
             def __init__(self, xy_sleep):
                 self.xy_sleep = xy_sleep

@@ -5,11 +5,14 @@ import os
 import numpy as np
 from PIL import Image
 
-from uscope.cal.analysis.illumination import IlluminationTables, usable_rect
-from uscope.cal.base import Calibration, Check, Quality, Result, ScopeKind
+from uscope.cal.analysis.illumination import (IlluminationTables, gain_map,
+                                               stack_median, usable_rect)
+from uscope.cal.base import (ALL_RESOLUTIONS, Calibration, Check, Quality,
+                             Result, ScopeKind, all_resolutions_option)
 from uscope.cal.dataset import Dataset
 from uscope.cal.store import CalEntry
-from uscope.imager.crop import pixels_to_fractions
+from uscope.imager.crop import (pixels_to_fractions, transform_tblr,
+                                transform_wh)
 
 
 class UsableAreaCal(Calibration):
@@ -18,8 +21,12 @@ class UsableAreaCal(Calibration):
     description = "Suggest a crop from the flat-field image circle."
     scope_kind = ScopeKind.UNIT
     soft_requires = ("flat_field", )
+    needs_full_sensor = True
     cal_keys = ("imager.crop_fractions", )
     cal_scope_fields = ("objective", )
+    # Saved per resolution: modes of different aspect can see different parts
+    # of the sensor. Otherwise one crop applies to all of them
+    options = (all_resolutions_option(), )
 
     def __init__(self, per_objective=False):
         """
@@ -41,47 +48,43 @@ class UsableAreaCal(Calibration):
     def collect(self, ctx, ds, quality=Quality.QUICK):
         # Prefer reusing a sibling flat_field dataset of the full sensor
         sibling = os.path.join(os.path.dirname(ds.path), "flat_field")
+        per_resolution = bool(self.option(ctx, ALL_RESOLUTIONS))
         if os.path.exists(os.path.join(sibling, "ff.npz")) and _uncropped(
                 sibling):
             ds.manifest["params"] = {
                 "from": sibling,
-                "per_objective": self.per_objective
+                "per_objective": self.per_objective,
+                "per_resolution": per_resolution,
             }
             ds.save_manifest()
             return
         obj = ctx.objective_config()
         ds.manifest["objective"] = obj
-        ds.manifest["params"] = {"n": 3, "per_objective": self.per_objective}
+        ds.manifest["params"] = {
+            "n": 3,
+            "per_objective": self.per_objective,
+            "per_resolution": per_resolution,
+        }
         ds.save_manifest()
-        # Measured from scratch: the existing crop would hide the image circle
-        crop_was = ctx.crop_enabled()
-        if crop_was:
-            ctx.log("Disabling camera ROI to measure the full sensor")
-            ctx.set_crop_enabled(False)
-        try:
-            ds.manifest.setdefault("imager", {})["crop"] = None
-            ds.save_manifest()
-            ctx.wait_imaging_ok()
-            # The frame in flight may predate the camera restart
-            ctx.image()
-            for i in range(3):
-                ctx.check_running()
-                cap = ctx.image_captured(mode="raw")
-                basename = "frame_%03u.tif" % i
-                cap.save(ds.capture_path(basename))
-                ds.manifest["captures"].append({
-                    "fn": "images/%s" % basename,
-                    "index": i
-                })
-                ctx.sleep(0.2)
-            ds.save_manifest()
-        finally:
-            if crop_was:
-                ctx.log("Restoring camera ROI")
-                ctx.set_crop_enabled(True)
+        for i in range(3):
+            ctx.check_running()
+            cap = ctx.image_captured(mode="raw")
+            basename = "frame_%03u.tif" % i
+            cap.save(ds.capture_path(basename))
+            ds.manifest["captures"].append({
+                "fn": "images/%s" % basename,
+                "index": i
+            })
+            ctx.sleep(0.2)
+        ds.save_manifest()
 
     def analyze(self, ds, log=None):
         log = log or (lambda s: None)
+        imagerj = ds.manifest.get("imager") or {}
+        if imagerj.get("crop"):
+            return Result(self.name,
+                          ok=False,
+                          message="Captured with a crop: re-run at full frame")
         tables = self._tables(ds)
         if tables is None:
             return Result(self.name,
@@ -118,21 +121,18 @@ class UsableAreaCal(Calibration):
             im.save(os.path.join(ds.path, "usable_area.png"))
         except Exception:
             pass
-        # Frames were captured after any crop already in use
-        imagerj = ds.manifest.get("imager") or {}
-        prev = imagerj.get("crop") or {}
-        raw_wh = (imagerj.get("width"), imagerj.get("height"))
-        if prev and raw_wh[0] and raw_wh[1] and (w, h) == (
-                raw_wh[0] - prev["left"] - prev["right"],
-                raw_wh[1] - prev["top"] - prev["bottom"]):
-            crop = {k: crop[k] + prev[k] for k in crop}
-            w, h = raw_wh
+        # Frames are flipped, videocrop runs before the flip
+        flip = imagerj.get("frames_flip_method")
+        crop = transform_tblr(crop, flip, inverse=True)
+        w, h = transform_wh((w, h), flip)
         fractions = pixels_to_fractions(crop, (w, h))
         scope = {}
         params = ds.manifest.get("params") or {}
         obj = (ds.manifest.get("objective") or {}).get("name")
         if params.get("per_objective", self.per_objective) and obj:
             scope["objective"] = obj
+        if params.get("per_resolution"):
+            scope["wh"] = [w, h]
         entry = CalEntry(key="imager.crop_fractions",
                          value=fractions,
                          scope=scope,
@@ -156,16 +156,11 @@ class UsableAreaCal(Calibration):
                 return IlluminationTables.load(npz)
         recs = ds.captures()
         if recs:
-            from uscope.cal.analysis.illumination import stack_median, gain_map
-            images = [Image.open(ds.capture_abspath(r)) for r in recs]
-            try:
-                flat = stack_median(images)
-            finally:
-                for im in images:
-                    im.close()
+            flat = stack_median([ds.capture_abspath(r) for r in recs])
             return IlluminationTables(gain=gain_map(flat))
-        npz = os.path.join(os.path.dirname(ds.path), "flat_field", "ff.npz")
-        if os.path.exists(npz):
+        sibling = os.path.join(os.path.dirname(ds.path), "flat_field")
+        npz = os.path.join(sibling, "ff.npz")
+        if os.path.exists(npz) and _uncropped(sibling):
             return IlluminationTables.load(npz)
         return None
 

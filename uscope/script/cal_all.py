@@ -36,6 +36,10 @@ class Plugin(ScriptingPlugin):
                 "widget": "QPushButton",
                 "value": "collect_full",
             },
+            "Dark + flat field, all resolutions": {
+                "widget": "QPushButton",
+                "value": "all_resolutions",
+            },
             "Analyze last session": {
                 "widget": "QPushButton",
                 "value": "analyze",
@@ -81,6 +85,8 @@ class Plugin(ScriptingPlugin):
             self._run_set(Quality.QUICK)
         elif task == "collect_full":
             self._run_set(Quality.FULL)
+        elif task == "all_resolutions":
+            self.calibrate_all_resolutions()
         elif task == "analyze":
             from uscope.cal.base import session_root
             import os

@@ -230,14 +230,14 @@ class USCImager:
         so that the bayer pattern doesn't change with the crop
         """
         from uscope.imager import pixel_format
-        fmt = self.active_capture_format or self.capture_format()
-        return pixel_format.is_raw(fmt)
+        return pixel_format.is_raw(self.active_format())
 
     def crop_fractions(self, nominal=False):
         """
         Crop as fractions of the raw image: {"top", "bottom", "left", "right"} or None
         Precedence:
         -Calibration store imager.crop_fractions scoped to the active objective
+         and / or the current resolution, most specific first
         -Calibration store imager.crop_fractions without scope (default)
         -microscope.j5 crop_fractions (or legacy crop_pixels)
         nominal: ignore the calibration store (microscope.j5 value only)
@@ -253,6 +253,10 @@ class USCImager:
                     scope["objective"] = obj
             except Exception:
                 pass
+            # Modes of a different aspect may see a different part of the
+            # sensor: Usable sensor area can measure each one
+            if "width" in self.j and "height" in self.j:
+                scope["wh"] = list(self.raw_wh())
             entry = store.get("imager.crop_fractions", scope)
             if entry is not None:
                 return crop.validate_fractions(entry.value)
@@ -313,6 +317,13 @@ class USCImager:
         return pixel_format.validate(
             self.j.get("format", pixel_format.DEFAULT_FORMAT))
 
+    def active_format(self):
+        """
+        Pixel format frames are being captured in
+        Sources that can't select it (ex: v4l2) are 8 bit RGB once decoded
+        """
+        return self.active_capture_format or self.capture_format()
+
     def source_properties_mod(self):
         """
         A way to change ranges based on application specific environments
@@ -369,7 +380,7 @@ class USCImager:
         return os.path.exists(self.ff_cal_fn())
 
     def _illumination_scope(self):
-        scope = {}
+        scope = {"pixel_format": self.active_format()}
         try:
             obj = self.microscope.get_active_objective()
             if obj:
@@ -448,6 +459,16 @@ class USCImager:
 
     def videoflip_method(self):
         return self.j.get("videoflip_method", None)
+
+    def frames_flip_method(self):
+        """
+        Flip already in frames from the imager (and calibrations made from them)
+        Some imagers leave it to image processing, see SessionImager.FRAMES_FLIPPED
+        """
+        imager = getattr(self.microscope, "imager", None)
+        if imager is not None and not getattr(imager, "FRAMES_FLIPPED", True):
+            return None
+        return self.videoflip_method()
 
     def bayer_pattern(self):
         """

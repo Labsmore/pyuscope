@@ -268,6 +268,8 @@ class ArgusCommon(QObject, SessionGeometry):
     imageGeometryChanged = pyqtSignal()
     # (enabled, (result list, threading.Event)), see set_crop_enabled()
     setCropEnabled = pyqtSignal(bool, object)
+    # (wh, persist, (result list, threading.Event)), see set_camera_resolution()
+    setCameraResolution = pyqtSignal(object, bool, object)
     # list of scan hconfigs, see ScriptingPlugin.run_planner_hconfig()
     runPlannerHConfigs = pyqtSignal(object)
     # dict, see ScriptingPlugin.planner_set_xy3p_corners()
@@ -300,6 +302,7 @@ class ArgusCommon(QObject, SessionGeometry):
             print("ArgusCommon: checking threads")
         self.main_thread = threading.get_ident()
         self.setCropEnabled.connect(self._set_crop_enabled_slot)
+        self.setCameraResolution.connect(self._set_camera_resolution_slot)
 
         try:
             self.microscope = Microscope(auto=False,
@@ -523,6 +526,28 @@ class ArgusCommon(QObject, SessionGeometry):
         box, ev = box_ev
         try:
             box.append(SessionGeometry.set_crop_enabled(self, enabled))
+        except Exception as e:
+            box.append(e)
+        finally:
+            ev.set()
+
+    def set_camera_resolution(self, wh, persist=True):
+        """
+        Thread safe: the pipeline is reconfigured in the GUI thread
+        """
+        if threading.get_ident() == self.main_thread:
+            return super().set_camera_resolution(wh, persist=persist)
+        box = []
+        ev = threading.Event()
+        self.setCameraResolution.emit(wh, bool(persist), (box, ev))
+        ev.wait()
+        if box and isinstance(box[0], Exception):
+            raise box[0]
+
+    def _set_camera_resolution_slot(self, wh, persist, box_ev):
+        box, ev = box_ev
+        try:
+            SessionGeometry.set_camera_resolution(self, wh, persist=persist)
         except Exception as e:
             box.append(e)
         finally:

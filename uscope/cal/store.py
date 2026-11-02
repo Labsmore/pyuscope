@@ -163,6 +163,23 @@ class CalEntry:
         return ", ".join(parts) if parts else "(unit)"
 
 
+def illumination_filename(prefix, scope):
+    """Store relative file name unique per illumination entry scope"""
+    wh = scope.get("wh")
+    parts = [
+        prefix,
+        "%sx%s" % (wh[0], wh[1]) if wh else "default",
+        scope.get("pixel_format") or "any",
+    ]
+    if scope.get("objective"):
+        parts.append(scope["objective"])
+    safe = [
+        "".join(c if c.isalnum() or c in "-_" else "_" for c in str(part))
+        for part in parts
+    ]
+    return os.path.join("illumination", "_".join(safe) + ".npz")
+
+
 def _pyuscope_version():
     try:
         meta = version.get_meta()

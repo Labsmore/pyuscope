@@ -6,6 +6,7 @@ from uscope.imagep.util import TaskBarrier, EtherealImageR, remove_intermediate_
 from uscope.imagep.summary import write_html_viewer, write_snapshot_grid, write_quick_pano
 from uscope.util import writej, readj
 from uscope.cal.analysis.color import apply_gains, effective_gains
+from uscope.imager.imager_util import get_scaled
 import glob
 import shutil
 import os
@@ -567,6 +568,23 @@ class SnapshotCSIP:
             self.log(f"WARNING: ignoring bad white balance / gain: {e}")
             return None
 
+    def to_final_geometry(self, image, options):
+        """Configured output scale and any flip the imager didn't do"""
+        if "scale_factor" in options:
+            image = get_scaled(image,
+                               options["scale_factor"],
+                               filt=Image.NEAREST)
+        expected_wh = options.get("scale_expected_wh")
+        if expected_wh:
+            assert tuple(expected_wh) == tuple(
+                image.size), "Unexpected image size: expected %s, got %s" % (
+                    expected_wh, image.size)
+        videoflip_method = options.get("videoflip_method")
+        if videoflip_method:
+            assert videoflip_method == "rotate-180"
+            image = image.rotate(180)
+        return image
+
     def run(self, options):
         # TODO: Write this part
         self.verbose and self.log("SnapshotCSIP verbose")
@@ -626,24 +644,31 @@ class SnapshotCSIP:
         config_plugins = [p["plugin"] for p in ipp]
         # Lets later processing (ex: DirCSIP on a scan) not apply them again
         corrections = []
+
+        # First: calibrations are made from frames straight from the imager
+        if not config.get_usc().imager.has_ff_cal():
+            self.verbose and self.log("FF correction: skip")
+        else:
+            self.verbose and self.log("FF correction: start")
+            tb = TaskBarrier()
+            data_out = self.csip.queue_correct_ff1(
+                im_in=current_image,
+                want_im_out=True,
+                tb=tb,
+                options={"captured_image": capim})
+            tb.wait()
+            current_image = data_out["image"].get_im()
+            if data_out.get("applied"):
+                corrections.append("correct-ff1")
+
+        current_image = self.to_final_geometry(current_image, options)
+
         if len(ipp) == 0:
             self.verbose and self.log("Post corrections: skip")
         else:
             for pipeline_this in ipp:
                 current_image = run_1_to_1(pipeline_this["plugin"])
                 corrections.append(pipeline_this["plugin"])
-
-        if not config.get_usc().imager.has_ff_cal():
-            self.verbose and self.log("FF correction: skip")
-        else:
-            self.verbose and self.log("FF correction: start")
-            tb = TaskBarrier()
-            data_out = self.csip.queue_correct_ff1(im_in=current_image,
-                                                   want_im_out=True,
-                                                   tb=tb)
-            tb.wait()
-            current_image = data_out["image"].get_im()
-            corrections.append("correct-ff1")
 
         # After FF: FF normalizes each channel to itself so color is unchanged
         color_gains = self.color_gains()

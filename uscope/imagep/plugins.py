@@ -1,9 +1,11 @@
 from uscope.imager.imager_util import format_mm_3dec
+from uscope.imager import crop as cropmod
+from uscope.imager import pixel_format
 from uscope.cal.analysis.color import apply_gains_pil, effective_gains
+from uscope.cal.analysis.illumination import frame_full_scale
 
 import subprocess
 import shutil
-import threading
 import traceback
 from uscope import temp_file
 from PIL import Image, ImageDraw, ImageFont
@@ -327,69 +329,6 @@ Correct uneven illumination using a flat field mask
 """
 
 
-class FFCal:
-    """
-    Flat field calibration tables
-    Read only after construction, so a single instance is shared by all
-    plugin instances (one per worker thread) that use the same cal file.
-    The float64 scalar tables are large (3 x 8 bytes x pixels) and were
-    previously duplicated per worker.
-    """
-    _cache = {}
-    _cache_lock = threading.Lock()
-
-    @classmethod
-    def get(cls, fn):
-        key = (os.path.realpath(fn), os.path.getmtime(fn))
-        with cls._cache_lock:
-            ret = cls._cache.get(key)
-            if ret is None:
-                ret = cls(fn)
-                cls._cache[key] = ret
-            return ret
-
-    def __init__(self, fn):
-        self.fn = fn
-        with Image.open(fn) as ff_im:
-            ff_im.load()
-            self.size = ff_im.size
-            ff_rband_im, ff_gband_im, ff_bband_im = ff_im.split()
-        ff_rband_np = np.array(ff_rband_im)
-        ff_gband_np = np.array(ff_gband_im)
-        ff_bband_np = np.array(ff_bband_im)
-
-        (self.ff_rmin, self.ff_rmax) = self.bounds_close_band(ff_rband_im)
-        (self.ff_gmin, self.ff_gmax) = self.bounds_close_band(ff_gband_im)
-        (self.ff_bmin, self.ff_bmax) = self.bounds_close_band(ff_bband_im)
-
-        # Boost dim values by scalars in the range 1.0 to near 0.0
-        # The lower the flat field value, the more it needs to be scaled
-        # Values at max flat field value stay the same
-        # Note: dead pixels always 0 not currently handled / will crash
-        self.rband_scalar = self.ff_rmax / ff_rband_np
-        self.gband_scalar = self.ff_gmax / ff_gband_np
-        self.bband_scalar = self.ff_bmax / ff_bband_np
-
-    @staticmethod
-    def bounds_close_band(band):
-        hist = band.histogram()
-        width, height = band.size
-        npixels = width * height
-        thresh = 0.01
-
-        low = None
-        high = None
-        pixels = 0
-        for i, vals in enumerate(hist):
-            pixels += vals
-            if low is None and pixels / npixels >= thresh:
-                low = i
-            if high is None and pixels / npixels >= (1.0 - thresh):
-                high = i
-                break
-        return low, high
-
-
 class CorrectFF1Plugin(IPPlugin):
     def __init__(self, log, default_options={}, microscope=None):
         super().__init__(log=log,
@@ -398,153 +337,127 @@ class CorrectFF1Plugin(IPPlugin):
                          need_tmp_dir=True)
         # Plugin is always registered
         # Maybe should have a mechanism to exclude if it can't actually run?
-        self.ff = None
         self.tables = None
-        # (tables, crop) => tables cropped to match the image
-        self._cropped_key = None
-        self._cropped = None
+        # Tables matched to an image, see _tables_for()
+        self._matched_key = None
+        self._matched = None
+        # Last exposure warned about
+        self._exposure_warned = None
         try:
             self.tables = self.usc.imager.illumination_tables()
         except Exception:
             self.tables = None
-        if self.tables is None and self.usc.imager.has_ff_cal():
-            try:
-                self.ff = FFCal.get(self.usc.imager.ff_cal_fn())
-            except Exception:
-                self.ff = None
-            if self.ff is not None:
-                self.verbose and self.log(
-                    f"ff r: {self.ff.ff_rmin} : {self.ff.ff_rmax}")
-                self.verbose and self.log(
-                    f"ff g: {self.ff.ff_gmin} : {self.ff.ff_gmax}")
-                self.verbose and self.log(
-                    f"ff b: {self.ff.ff_bmin} : {self.ff.ff_bmax}")
 
-    def npf2im(self, statef):
-        #return statef, None
-        rounded = np.round(statef)
-        #print("row1: %s" % rounded[1])
-        statei = np.array(rounded, dtype=np.uint16)
-        #print(len(statei), len(statei[0]), len(statei[0]))
-        height = len(statef)
-        width = len(statef[0])
-
-        # for some reason I isn't working correctly
-        # only L
-        # workaround by plotting manually
-        im = Image.new("RGB", (width, height), "Black")
-        for y, row in enumerate(statei):
-            for x, val in enumerate(row):
-                # this causes really weird issues if not done
-                val = tuple(int(x) for x in val)
-                im.putpixel((x, y), val)
-
-        return im
-
-    def _tables_for(self, tables, size):
+    def _match_geometry(self, tables, size):
         """
-        tables matching an image of size, None if they can't be matched
-        Flat fields measured before a crop was set are full sensor size
+        Tables are measured at full frame (flipped like the frames) but the
+        image may be cropped and / or already scaled (ex: scan post processing)
         """
         if tables.size == size:
             return tables
         imager = self.usc.imager
+        flip = imager.frames_flip_method()
+        crop = imager.crop_tblr()
+        ret = tables
+        if crop and ret.size == cropmod.transform_wh(imager.raw_wh(), flip):
+            ret = ret.cropped(cropmod.transform_tblr(crop, flip))
+        if ret.size == size:
+            return ret
+        same_view = (cropmod.transform_wh(imager.cropped_wh(), flip),
+                     cropmod.transform_wh(imager.final_wh(), flip))
+        if ret.size in same_view and size in same_view:
+            return ret.resized(size)
+        return None
+
+    def _tables_for(self, tables, size, shape, full_scale):
+        """
+        tables matching an array of shape, None if they can't be matched
+        size: (w, h)
+        """
+        imager = self.usc.imager
         try:
-            crop = imager.crop_tblr()
-            raw_wh = tuple(imager.raw_wh())
+            key = (tables, size, shape, full_scale, imager.raw_wh(),
+                   str(imager.crop_tblr()), imager.frames_flip_method())
+            if self._matched_key != key:
+                ret = self._match_geometry(tables, size)
+                if ret is not None:
+                    ret = ret.for_image(shape, full_scale)
+                self._matched_key = key
+                self._matched = ret
+        except Exception as e:
+            self.log(f"WARNING: failed to match flat field to image: {e}")
+            return None
+        return self._matched
+
+    def _check_exposure(self, tables, capim):
+        """Dark current scales with exposure. Warn once per exposure"""
+        try:
+            want = tables.meta.get("dark_exposure")
+            have = capim.exposure()
+            if not want or not have or 0.5 <= have / want <= 2.0:
+                return
         except Exception:
+            return
+        if self._exposure_warned != (want, have):
+            self._exposure_warned = (want, have)
+            self.log(f"WARNING: dark frame was measured at exposure {want} "
+                     f"but image is at {have}: consider re-running Dark frame")
+
+    def _correct(self, im, capim):
+        """
+        Returns the corrected image, None if the calibration can't be applied
+        Native depth data, if any, is what gets saved for .tif / .png: the
+        image is made from the corrected data so that they can't disagree
+        """
+        data = getattr(capim, "data", None)
+        if data is None:
+            arr = np.array(im.convert("RGB"))
+            tables = self._tables_for(self.tables, im.size, arr.shape, 255.0)
+            if tables is None:
+                return None
+            return Image.fromarray(tables.apply(arr))
+        tables = self._tables_for(self.tables, im.size, data.shape,
+                                  frame_full_scale(data))
+        if tables is None:
             return None
-        if not crop or tables.size != raw_wh or tuple(
-                imager.cropped_wh()) != tuple(size):
-            return None
-        key = (id(tables), tuple(sorted(crop.items())))
-        if self._cropped_key != key:
-            self._cropped_key = key
-            self._cropped = tables.cropped(crop)
-        return self._cropped
+        capim.data = tables.apply(data)
+        return Image.fromarray(
+            pixel_format.to_rgb8(capim.data,
+                                 capim.pixel_format,
+                                 bayer_pattern=capim.bayer_pattern))
 
     def _run(self, data_in, data_out, options={}):
         self.verbose and self.log("FF1: run")
 
+        # Lets the caller know if the image was really corrected
+        data_out["applied"] = False
         image_in = data_in["image"]
         im = image_in.to_mutable_im()
 
         # Objective / resolution / calibration may have changed (cached by file)
         try:
-            tables = self.usc.imager.illumination_tables()
+            self.tables = self.usc.imager.illumination_tables()
         except Exception:
-            tables = None
-        if tables is not None:
-            self.tables = tables
-        if self.tables is not None:
-            tables = self._tables_for(self.tables, im.size)
-            if tables is None:
-                self.log(
-                    "WARNING: flat field size %uw x %uh doesn't match image "
-                    "%uw x %uh: skipping flat field correction (re-run Flat "
-                    "field)" % (self.tables.size[0], self.tables.size[1],
-                                im.width, im.height))
-                im.save(data_out["image"].get_filename(), quality=90)
-                return
-            arr = np.array(im)
-            out = tables.apply(arr)
-            if out.ndim == 2:
-                final_im = Image.fromarray(out).convert("RGB")
-            else:
-                if out.dtype != np.uint8:
-                    scale = 255.0 / max(float(out.max()), 1.0)
-                    out = np.clip(out * scale, 0, 255).astype(np.uint8)
-                final_im = Image.fromarray(out)
-                if final_im.mode != "RGB":
-                    final_im = final_im.convert("RGB")
-            final_im.save(data_out["image"].get_filename(), quality=90)
-            return
-
-        if self.ff is None:
-            self.log("WARNING: flat field calibration file missing: skipping "
+            self.tables = None
+        if self.tables is None:
+            self.log("WARNING: flat field calibration missing: skipping "
                      "flat field correction")
             im.save(data_out["image"].get_filename(), quality=90)
             return
-
-        if im.size != self.ff.size:
-            raise Exception(
-                "Calibration image size %uw x %uh but got image %uw x %uh" %
-                (self.ff.size[0], self.ff.size[1], im.width, im.height))
-
-        rband_im, gband_im, bband_im = im.split()
-        # fixme = Image.merge("RGB", (rband_im, gband_im, bband_im))
-        rband_np = np.array(rband_im)
-        gband_np = np.array(gband_im)
-        bband_np = np.array(bband_im)
-
-        # Rescale based on flat field
-        rband_np = np.multiply(rband_np, self.ff.rband_scalar)
-        gband_np = np.multiply(gband_np, self.ff.gband_scalar)
-        bband_np = np.multiply(bband_np, self.ff.bband_scalar)
-
-        # floats aren't ideal for images
-        rband_np = np.round(rband_np)
-        gband_np = np.round(gband_np)
-        bband_np = np.round(bband_np)
-        # print("max", rband_np.max(), gband_np.max(), bband_np.max())
-
-        rband_np = np.minimum(rband_np, 255)
-        gband_np = np.minimum(gband_np, 255)
-        bband_np = np.minimum(bband_np, 255)
-        # print("max", rband_np.max(), gband_np.max(), bband_np.max())
-
-        rband_np = rband_np.astype(np.uint8)
-        gband_np = gband_np.astype(np.uint8)
-        bband_np = bband_np.astype(np.uint8)
-        # print("max", rband_np.max(), gband_np.max(), bband_np.max())
-
-        # Convert back into more standard PIL format
-        final_im_r = Image.fromarray(rband_np, "L")
-        final_im_g = Image.fromarray(gband_np, "L")
-        final_im_b = Image.fromarray(bband_np, "L")
-        final_im = Image.merge("RGB", (final_im_r, final_im_g, final_im_b))
-
+        capim = options.get("captured_image")
+        final_im = self._correct(im, capim)
+        if final_im is None:
+            self.log(
+                "WARNING: flat field size %uw x %uh doesn't match image "
+                "%uw x %uh: skipping flat field correction (re-run Flat "
+                "field)" % (self.tables.size[0], self.tables.size[1],
+                            im.width, im.height))
+            im.save(data_out["image"].get_filename(), quality=90)
+            return
+        if capim is not None:
+            self._check_exposure(self.tables, capim)
         final_im.save(data_out["image"].get_filename(), quality=90)
+        data_out["applied"] = True
 
 
 """

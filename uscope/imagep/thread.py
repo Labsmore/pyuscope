@@ -1,11 +1,9 @@
-from uscope.imager.imager_util import get_scaled
 from uscope.imagep.pipeline import CSImageProcessor
 from uscope.imager.autofocus import Autofocus
 from uscope.threads import CommandThreadBase, SimpleThread
 from uscope.imagep.util import find_qr_code_match
 
 import traceback
-from PIL import Image
 from uscope.microscope import MicroscopeStop
 import os.path
 
@@ -76,22 +74,8 @@ class ImageProcessingThreadBase(CommandThreadBase):
     def _do_process_image(self, j):
         options = j["options"]
         capim = options["captured_image"]
-        capim.image = get_scaled(capim.image,
-                                 options["scale_factor"],
-                                 filt=Image.NEAREST)
 
-        if "scale_expected_wh" in options:
-            expected_wh = options["scale_expected_wh"]
-            assert expected_wh[0] == capim.image.size[0] and expected_wh[
-                1] == capim.image.size[
-                    1], "Unexpected image size: expected %s, got %s" % (
-                        expected_wh, capim.image.size)
-
-        videoflip_method = options.get("videoflip_method")
-        if videoflip_method:
-            assert videoflip_method == "rotate-180"
-            capim.image = capim.image.rotate(180)
-
+        # Scale, flip: done by SnapshotCSIP after flat field correction
         try:
             capim.image = self.ip.process_snapshot(capim.image,
                                                    options=options)

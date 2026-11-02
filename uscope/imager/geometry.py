@@ -38,10 +38,11 @@ class SessionGeometry:
         self.geometry_changed()
         return True
 
-    def set_camera_resolution(self, wh):
+    def set_camera_resolution(self, wh, persist=True):
         """
         wh: (w, h) or None for the default (microscope.j5 or camera max)
         Applied immediately
+        persist: False for a temporary change (ex: calibrating every resolution)
         """
         selector = self.resolution_selector()
         if selector is None:
@@ -51,7 +52,8 @@ class SessionGeometry:
             raise ValueError(selector.unavailable_reason())
         selector.set_override(
             wh, apply=lambda r: self.reconfigure_geometry(resolution=r))
-        self.camera_resolution_saved()
+        if persist:
+            self.camera_resolution_saved()
 
     def camera_resolution_saved(self):
         """
@@ -121,9 +123,10 @@ class SessionGeometry:
         if not any(e.key == "imager.illumination"
                    for e in store.entries(include_disabled=False)):
             return
-        if store.get("imager.illumination",
-                     self.usc.imager._illumination_scope()) is None:
+        scope = self.usc.imager._illumination_scope()
+        if store.get("imager.illumination", scope) is None:
             raw_w, raw_h = self.usc.imager.raw_wh()
             self.log(
-                "WARNING: no flat field calibration for %ux%u: correction disabled at this resolution"
-                % (raw_w, raw_h))
+                "WARNING: no flat field calibration for %ux%u %s %s: correction disabled"
+                % (raw_w, raw_h, scope["pixel_format"],
+                   scope.get("objective", "")))

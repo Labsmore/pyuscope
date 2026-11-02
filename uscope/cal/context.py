@@ -167,6 +167,17 @@ class CalContext:
         except Exception:
             return None
 
+    def resolutions(self):
+        """Selectable camera resolutions [(w, h)], empty if it can't be changed"""
+        return self.plugin.imager_get_resolutions()
+
+    def resolution_selection(self):
+        """Argument for set_resolution() that goes back to the current state"""
+        return self.plugin.imager_get_resolution_selection()
+
+    def set_resolution(self, wh):
+        self.plugin.imager_set_resolution(wh)
+
     def has_z(self):
         try:
             return self.microscope.has_z()

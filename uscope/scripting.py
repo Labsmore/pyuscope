@@ -808,6 +808,59 @@ class ScriptingPlugin:
         """
         self.session.set_crop_enabled(enabled)
 
+    def imager_get_resolutions(self):
+        """
+        Resolutions the camera can be switched to [(w, h)], largest first
+        Empty if it can't be changed
+        """
+        selector = self.session.resolution_selector()
+        if selector is None or not selector.can_select():
+            return []
+        return [(r["width"], r["height"]) for r in selector.resolutions]
+
+    def imager_get_resolution_selection(self):
+        """
+        User selected resolution (w, h), None if it's the default
+        Pass to imager_set_resolution() to go back to the current state
+        """
+        selector = self.session.resolution_selector()
+        return None if selector is None else selector.override
+
+    def imager_set_resolution(self, wh, persist=False):
+        """
+        Switch camera resolution. wh: (w, h) or None for the default
+        The camera is restarted. The next image() waits for the new size
+        persist: also remember it for the next run
+            Default is a temporary change: wrap in try/finally to restore
+            imager_get_resolution_selection() when your script is done
+        """
+        # No check_running(): has to work restoring after a stop
+        self.session.set_camera_resolution(wh, persist=persist)
+
+    def calibrate_all_resolutions(self,
+                                  names=("dark_frame", "flat_field"),
+                                  quality="quick",
+                                  objectives=None,
+                                  apply=True):
+        """
+        Calibrate at every camera resolution so that each has its own files
+        Prompts for the setup (ex: block the light) before each calibration
+        Crop and resolution are restored afterwards
+        names: calibrations in order
+        objectives: list for flat field, default the active one
+        apply: save results that passed as the active calibration
+        Returns {name: [Result, one per objective]}
+        """
+        from uscope.cal.context import CalContext
+        from uscope.cal.session import calibrate_all_resolutions
+        ctx = CalContext(plugin=self, quality=quality, prompt_fn=self.prompt)
+        return calibrate_all_resolutions(ctx,
+                                         self.session.microscope,
+                                         names=names,
+                                         quality=quality,
+                                         objectives=objectives,
+                                         apply=apply)
+
     def image_captured(self, wait_imaging_ok=True, mode=None):
         """
         Like image() but return the full CapturedImage object

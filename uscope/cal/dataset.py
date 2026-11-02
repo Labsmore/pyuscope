@@ -128,6 +128,41 @@ class Dataset:
         self.save_manifest()
 
 
+def imager_scope(manifest):
+    """{wh, pixel_format} a dataset's illumination tables apply to"""
+    imager = manifest.get("imager") or {}
+    scope = {}
+    if imager.get("width") and imager.get("height"):
+        scope["wh"] = [imager["width"], imager["height"]]
+    if imager.get("pixel_format"):
+        scope["pixel_format"] = imager["pixel_format"]
+    return scope
+
+
+def record_capture_format(ds, cap):
+    """Note what the frames actually are from the first capture"""
+    if "capture" not in ds.manifest:
+        ds.manifest["capture"] = {
+            "bit_depth": getattr(cap, "bit_depth", None),
+            "bayer_pattern": getattr(cap, "bayer_pattern", None),
+        }
+
+
+def table_meta(manifest, full_scale=None):
+    """Measurement conditions kept with illumination tables and their entry"""
+    imager = manifest.get("imager") or {}
+    capture = manifest.get("capture") or {}
+    meta = {
+        "full_frame": not imager.get("crop"),
+        "videoflip_method": imager.get("frames_flip_method"),
+        "exposure": manifest.get("exposure"),
+        "bit_depth": capture.get("bit_depth"),
+        "bayer_pattern": capture.get("bayer_pattern"),
+        "full_scale": full_scale,
+    }
+    return {k: v for k, v in meta.items() if v is not None}
+
+
 def microscope_meta(microscope, plugin=None):
     """Snapshot of microscope + current imager/objective for a manifest."""
     meta = {}
@@ -166,6 +201,9 @@ def microscope_meta(microscope, plugin=None):
                 "native_width": native_wh[0],
                 "native_height": native_wh[1],
                 "crop": imager.crop_tblr(),
+                "pixel_format": imager.active_format(),
+                "videoflip_method": imager.videoflip_method(),
+                "frames_flip_method": imager.frames_flip_method(),
             }
         except Exception:
             pass

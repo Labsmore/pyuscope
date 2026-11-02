@@ -1,47 +1,121 @@
 """Dark frame, flat-field gain, usable-area, and correction tables."""
 
+import json
 import os
+import tempfile
+import warnings
 
 import cv2
 import numpy as np
 from PIL import Image
 
+# Larger stacks go through a scratch file instead of RAM
+STACK_RAM_BYTES = 1 << 30
+STACK_BAND_ROWS = 256
+# More bad pixels than this: bad dark frame, not bad pixels
+MASK_MAX_FRAC = 0.01
+# Hot pixels must also stand out by this fraction of full scale
+# ISP cameras output a nearly constant dark: its std means nothing
+HOT_MIN_FRAC = 0.01
 
-def _as_float(im):
-    if isinstance(im, Image.Image):
-        arr = np.array(im, dtype=np.float64)
-    else:
-        arr = np.asarray(im, dtype=np.float64)
+
+def load_frame(fn):
+    """8 or 16 bit gray / RGB numpy array (PIL can't read 16 bit RGB)."""
+    arr = cv2.imread(fn, cv2.IMREAD_UNCHANGED)
+    if arr is None:
+        raise ValueError("Failed to read %s" % (fn, ))
+    if arr.ndim == 3:
+        arr = cv2.cvtColor(arr[:, :, 0:3], cv2.COLOR_BGR2RGB)
     return arr
 
 
-def stack_median(images):
-    """Median-stack a sequence of PIL images or arrays. Returns float64."""
-    arrays = [_as_float(im) for im in images]
-    if not arrays:
+def _as_frame(im):
+    if isinstance(im, str):
+        return load_frame(im)
+    return np.asarray(im)
+
+
+def frame_full_scale(arr):
+    """Samples are left aligned: 16 bit data spans the range at any sensor depth"""
+    if arr.dtype == np.uint16:
+        return 65535.0
+    return 255.0
+
+
+def stack_median(images, band_rows=STACK_BAND_ROWS):
+    """Median-stack PIL images, arrays or file names. Returns float32.
+
+    Frames are held at their native depth and the median is taken a band of
+    rows at a time.
+    """
+    images = list(images)
+    if not images:
         raise ValueError("No images to stack")
-    stack = np.stack(arrays, axis=0)
-    return np.median(stack, axis=0)
+    first = _as_frame(images[0])
+    shape = (len(images), ) + first.shape
+    scratch = None
+    if len(images) * first.nbytes > STACK_RAM_BYTES:
+        scratch = tempfile.TemporaryFile()
+        stack = np.memmap(scratch, dtype=first.dtype, mode="w+", shape=shape)
+    else:
+        stack = np.empty(shape, dtype=first.dtype)
+    try:
+        stack[0] = first
+        for i, im in enumerate(images[1:], 1):
+            stack[i] = _as_frame(im)
+        out = np.empty(shape[1:], dtype=np.float32)
+        for y in range(0, shape[1], band_rows):
+            out[y:y + band_rows] = np.median(stack[:, y:y + band_rows], axis=0)
+        return out
+    finally:
+        del stack
+        if scratch is not None:
+            scratch.close()
 
 
-def dark_stats(dark, k_sigma=6.0, stuck_lo=0.0, stuck_hi=None):
+def dark_stats(dark, k_sigma=6.0, stuck_lo=0.0, stuck_hi=None, full_scale=None):
     """Return (mean, std, mask) for a dark frame.
 
     mask is True for hot / stuck / unusable pixels.
+    full_scale: largest sample value (see frame_full_scale), else guessed
     """
-    dark = np.asarray(dark, dtype=np.float64)
+    dark = np.asarray(dark, dtype=np.float32)
     if dark.ndim == 3:
         lum = dark.mean(axis=2)
     else:
         lum = dark
     mean = float(np.mean(lum))
     std = float(np.std(lum))
+    if full_scale is None:
+        full_scale = 65535.0 if lum.max() > 255 else 255.0
     if stuck_hi is None:
-        stuck_hi = np.iinfo(np.uint16).max if lum.max() > 255 else 255
-    hot = lum > (mean + k_sigma * max(std, 1e-6))
-    stuck = (lum <= stuck_lo) | (lum >= stuck_hi)
+        stuck_hi = full_scale
+    hot = lum > (mean + max(k_sigma * max(std, 1e-6),
+                            HOT_MIN_FRAC * full_scale))
+    stuck = lum >= stuck_hi
+    # ISP cameras clamp darks to 0. Stuck low only makes sense if rare
+    low = lum <= stuck_lo
+    if low.mean() <= MASK_MAX_FRAC:
+        stuck = stuck | low
     mask = hot | stuck
     return mean, std, mask
+
+
+def _reference(flat, reference, percentile):
+    def stat(a, **kwargs):
+        if reference == "max":
+            return np.max(a, **kwargs)
+        return np.percentile(a, percentile, **kwargs)
+
+    if flat.ndim == 3:
+        return stat(flat, axis=(0, 1), keepdims=True)
+    # Maybe a bayer mosaic: each color site normalizes to itself so color is
+    # unchanged. Harmless if monochrome
+    ref = np.empty_like(flat)
+    for y in (0, 1):
+        for x in (0, 1):
+            ref[y::2, x::2] = stat(flat[y::2, x::2])
+    return ref
 
 
 def gain_map(flat, dark=None, reference="percentile", percentile=90.0):
@@ -50,21 +124,11 @@ def gain_map(flat, dark=None, reference="percentile", percentile=90.0):
     flat/dark are float arrays, 2D or HxWxC.
     Pixels at or below dark become 0 (masked later).
     """
-    flat = np.asarray(flat, dtype=np.float64)
+    flat = np.asarray(flat, dtype=np.float32)
     if dark is not None:
-        flat = flat - np.asarray(dark, dtype=np.float64)
+        flat = flat - np.asarray(dark, dtype=np.float32)
     flat = np.maximum(flat, 0.0)
-    if reference == "max":
-        if flat.ndim == 3:
-            ref = np.max(flat, axis=(0, 1), keepdims=True)
-        else:
-            ref = np.max(flat)
-    else:
-        if flat.ndim == 3:
-            ref = np.percentile(flat, percentile, axis=(0, 1), keepdims=True)
-        else:
-            ref = np.percentile(flat, percentile)
-    ref = np.maximum(ref, 1e-6)
+    ref = np.maximum(_reference(flat, reference, percentile), 1e-6)
     gain = ref / np.maximum(flat, 1e-6)
     # Don't boost dead pixels into infinity
     gain = np.where(flat <= 1e-6, 0.0, gain)
@@ -156,15 +220,14 @@ class IlluminationTables:
     _cache = {}
     _cache_lock = None
 
-    def __init__(self, gain, dark=None, mask=None, source=None):
+    def __init__(self, gain, dark=None, mask=None, source=None, meta=None):
         self.gain = np.asarray(gain, dtype=np.float32)
         self.dark = None if dark is None else np.asarray(dark, dtype=np.float32)
         self.mask = None if mask is None else np.asarray(mask, dtype=bool)
         self.source = source
-        if self.gain.ndim == 2:
-            self.size = (self.gain.shape[1], self.gain.shape[0])
-        else:
-            self.size = (self.gain.shape[1], self.gain.shape[0])
+        # Measurement conditions, see dataset.table_meta()
+        self.meta = dict(meta or {})
+        self.size = (self.gain.shape[1], self.gain.shape[0])
 
     @classmethod
     def _lock(cls):
@@ -192,17 +255,20 @@ class IlluminationTables:
     def load(cls, path):
         ext = os.path.splitext(path)[1].lower()
         if ext == ".npz":
-            data = np.load(path)
-            return cls(gain=data["gain"],
-                       dark=data["dark"] if "dark" in data else None,
-                       mask=data["mask"] if "mask" in data else None,
-                       source=path)
+            with np.load(path) as data:
+                meta = json.loads(str(data["meta"])) if "meta" in data else None
+                return cls(gain=data["gain"],
+                           dark=data["dark"] if "dark" in data else None,
+                           mask=data["mask"] if "mask" in data else None,
+                           source=path,
+                           meta=meta)
         # Legacy RGB TIFF treated as a flat (no dark)
         im = Image.open(path)
         im.load()
-        arr = np.array(im, dtype=np.float64)
-        gain = gain_map(arr, reference="max")
-        return cls(gain=gain, source=path)
+        arr = np.array(im, dtype=np.float32)
+        # Not the max: one hot pixel would dim the whole image
+        gain = gain_map(arr, reference="percentile", percentile=99.9)
+        return cls(gain=gain, source=path, meta={"full_scale": 255.0})
 
     def save(self, path):
         parent = os.path.dirname(path)
@@ -213,9 +279,23 @@ class IlluminationTables:
             kw["dark"] = self.dark.astype(np.float32)
         if self.mask is not None:
             kw["mask"] = self.mask
-        np.savez_compressed(path, **kw)
+        if self.meta:
+            kw["meta"] = np.array(json.dumps(self.meta))
+        # Image processing workers may be loading the previous version
+        tmp = path + ".tmp.npz"
+        np.savez_compressed(tmp, **kw)
+        os.replace(tmp, path)
 
-    def apply(self, image, bit_depth=None):
+    def full_scale(self):
+        """Largest sample value of the frames dark was measured from"""
+        ret = self.meta.get("full_scale")
+        if ret:
+            return float(ret)
+        if self.dark is not None and self.dark.max() > 255:
+            return 65535.0
+        return 255.0
+
+    def apply(self, image):
         """Return corrected array, same shape/dtype family as input (uint8/16)."""
         arr = np.asarray(image)
         orig_dtype = arr.dtype
@@ -228,9 +308,7 @@ class IlluminationTables:
         if self.mask is not None:
             work = self._inpaint(work, self.mask)
         if np.issubdtype(orig_dtype, np.integer):
-            maxv = (1 << bit_depth) - 1 if bit_depth else np.iinfo(
-                orig_dtype).max
-            work = np.clip(work, 0, maxv)
+            work = np.clip(np.rint(work), 0, np.iinfo(orig_dtype).max)
             return work.astype(orig_dtype)
         return work
 
@@ -249,21 +327,68 @@ class IlluminationTables:
         return IlluminationTables(gain=sub(self.gain),
                                   dark=sub(self.dark),
                                   mask=sub(self.mask),
-                                  source=self.source)
+                                  source=self.source,
+                                  meta=self.meta)
+
+    def resized(self, size):
+        """
+        Tables for an image of size (w, h) showing the same field of view
+        Ex: tables at sensor resolution on an image that was already scaled
+        """
+        def resize(table, interp):
+            if table is None:
+                return None
+            return cv2.resize(table, size, interpolation=interp)
+
+        interp = cv2.INTER_AREA if size[0] < self.size[0] else cv2.INTER_LINEAR
+        mask = None
+        if self.mask is not None:
+            mask = resize(self.mask.astype(np.uint8), cv2.INTER_NEAREST) > 0
+        return IlluminationTables(gain=resize(self.gain, interp),
+                                  dark=resize(self.dark, interp),
+                                  mask=mask,
+                                  source=self.source,
+                                  meta=self.meta)
+
+    def for_image(self, shape, full_scale):
+        """
+        Tables usable on an array of shape with samples up to full_scale
+        Dark is in the units of the frames it was measured from
+        Returns None if they can't be (RGB tables on a bayer mosaic)
+        """
+        gain, dark = self.gain, self.dark
+        if gain.ndim == 3 and len(shape) == 2:
+            return None
+        # Mosaic tables on a demosaiced image: gain is smooth and each color
+        # site is normalized to itself
+        if gain.ndim == 2 and len(shape) == 3:
+            gain = cv2.blur(gain, (2, 2))
+            if dark is not None:
+                dark = cv2.blur(dark, (2, 2))
+        own = self.full_scale()
+        if dark is not None and own != full_scale:
+            dark = dark * (full_scale / own)
+        if gain is self.gain and dark is self.dark:
+            return self
+        return IlluminationTables(gain=gain,
+                                  dark=dark,
+                                  mask=self.mask,
+                                  source=self.source,
+                                  meta=dict(self.meta, full_scale=full_scale))
 
     @staticmethod
     def _match_shape(table, work):
         table = np.asarray(table)
         if table.shape == work.shape:
             return table
-        if table.ndim == 2 and work.ndim == 3:
-            return table[..., None]
-        if table.ndim == 3 and work.ndim == 2:
-            return table.mean(axis=2)
         if table.shape[:2] != work.shape[:2]:
             raise ValueError(
                 "Illumination table size %s does not match image %s" %
                 (table.shape, work.shape))
+        if table.ndim == 2 and work.ndim == 3:
+            return table[..., None]
+        if table.ndim == 3 and work.ndim == 2:
+            return table.mean(axis=2)
         return table
 
     @staticmethod
@@ -271,12 +396,26 @@ class IlluminationTables:
         mask = np.asarray(mask, dtype=bool)
         if mask.ndim == 3:
             mask = mask.any(axis=2)
-        if not mask.any():
+        if not mask.any() or mask.mean() > MASK_MAX_FRAC:
             return work
+        h, w = mask.shape
+        # Same color neighbors on a bayer mosaic
+        step = 2 if work.ndim == 2 else 1
+        ys, xs = np.nonzero(mask)
+        neighbors = []
+        for dy in (-step, 0, step):
+            for dx in (-step, 0, step):
+                if dx == 0 and dy == 0:
+                    continue
+                ny = np.clip(ys + dy, 0, h - 1)
+                nx = np.clip(xs + dx, 0, w - 1)
+                vals = np.array(work[ny, nx], dtype=np.float32)
+                vals[mask[ny, nx]] = np.nan
+                neighbors.append(vals)
+        with warnings.catch_warnings():
+            # Pixels without a good neighbor keep their value
+            warnings.simplefilter("ignore", RuntimeWarning)
+            fill = np.nanmedian(np.stack(neighbors), axis=0)
         out = np.array(work, copy=True)
-        good = ~mask
-        if not good.any():
-            return out
-        fill = np.median(out[good], axis=0)
-        out[mask] = fill
+        out[ys, xs] = np.where(np.isnan(fill), out[ys, xs], fill)
         return out

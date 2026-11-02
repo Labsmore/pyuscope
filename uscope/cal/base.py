@@ -7,13 +7,16 @@ class ScopeKind:
     UNIT = "unit"
     OBJECTIVE = "objective"
     OBJECTIVE_IMAGER = "objective_imager"
-    # Sensor only (pixel format): independent of the optics
+    # Sensor only (resolution, pixel format): independent of the optics
     IMAGER = "imager"
 
 
 class Quality:
     QUICK = "quick"
     FULL = "full"
+
+
+ALL_RESOLUTIONS = "all_resolutions"
 
 
 class Check:
@@ -34,6 +37,13 @@ class CalOption:
         self.label = label
         self.default = default
         self.tooltip = tooltip
+
+
+def all_resolutions_option():
+    return CalOption(
+        ALL_RESOLUTIONS, "All resolutions", False,
+        "Run at every resolution the camera offers, each with its own "
+        "calibration. The camera returns to the current one afterwards")
 
 
 class Result:
@@ -115,6 +125,8 @@ class Calibration:
     sites_default = False
     needs_dark = False
     needs_flat = False
+    # Collect with the crop off. Correction crops the result to the active crop
+    needs_full_sensor = False
     # Sleep the calibration flow's XY sleep (CalContext.xy_sleep) after XY
     # moves. Off for calibrations that measure settling themselves
     xy_sleep = True

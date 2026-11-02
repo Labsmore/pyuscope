@@ -1,0 +1,126 @@
+/*
+A minimal configuration to do basic testing
+*/
+{
+    "include": [
+        "$config/motion/wm3020/stage.j5",
+    ],
+
+    "kinematics": {
+        //2023-10-25: experimental
+        "tsettle_autofocus": 0.1,
+        //FIXME: not tuned
+        "tsettle_motion_na1": 0.1,
+        //2023-09-04: 0.1 seems tight w/o real tuning, increase 0.1 => 0.2
+        //suspect NA delay is actually helping us here, lower it in favor of fixed delay here
+        "tsettle_motion_base": 0.3,
+        //2023-09-04: saw miss at 0.2
+        "tsettle_hdr": 0.3,
+    },
+    //E3ISPM20000KPA
+    "imager": {
+        "source":"gst-toupcamsrc",
+        "width": 5440,
+        "height": 3648,
+        "native_pixel_pitch_um": 2.4,
+        "source_properties": {
+            "esize": 0
+        },
+        "source_properties_mod": {
+            //In us. Can go up to 15 sec which is impractical for typical usage
+            "expotime": {
+                "max": 200000
+            },
+        },
+        //2023-11-16: is this actually needed?
+        "scalar": 0.5,
+        //Make image square for even artifacts
+        //200: not aggressive enough
+        //300: slight artifacts at edges
+        //400: looks ok. Final: 1424 x 1424
+        //Was crop_pixels T/B 400, L/R 1296 @ 5440x3648
+        "crop_fractions": {
+            "top": 0.109649,
+            "bottom": 0.109649,
+            "left": 0.238235,
+            "right": 0.238235,
+        },
+    },
+    "optics": {
+        /*
+        2023-11-16
+        12.4 mm at 1x
+        1424 square (cropped) w/ 0.5x shrink
+        actual view: 2848 pixels
+        12400 / 2848 = 
+        */
+        "um_per_pixel_raw_1x": 4.353932584,
+        "telecentric": false,
+    },
+    "ipp": {
+        "plugins": {
+            "stack-enfuse": {
+                "align_xy": false,
+                "align_zoom": true,
+            },
+        },
+    },
+
+    "systems": [
+        //Default configuration
+        {
+            "camera_sn": null,
+            "objectives": [
+                //NOTE: these NA values are not calibrated
+                //TODO: how to extract from f?
+                //how does f relate to relay lenses?
+                //2023-11-15: half values to give better AF range
+                {
+                    "magnification": 0.7,
+                    "na": 0.00875,
+                    "name": "0.7X",
+                },
+                {
+                    "magnification": 1.0,
+                    "na": 0.0125,
+                    "name": "1.0X",
+                },
+                {
+                    "magnification": 1.5,
+                    "na": 0.02,
+                    "name": "1.5X",
+                },
+                {
+                    "magnification": 2.0,
+                    "na": 0.0275,
+                    "name": "2.0X",
+                },
+                {
+                    "magnification": 2.5,
+                    "na": 0.034375,
+                    "name": "2.5X",
+                },
+                {
+                    "magnification": 3.0,
+                    "na": 0.04125,
+                    "name": "3.0X",
+                },
+                {
+                    "magnification": 3.5,
+                    "na": 0.048125,
+                    "name": "3.5X",
+                },
+                {
+                    "magnification": 4.0,
+                    "na": 0.055,
+                    "name": "4.0X",
+                },
+                {
+                    "magnification": 4.5,
+                    "na": 0.061875,
+                    "name": "4.5X",
+                },
+            ],
+        },
+    ],
+}

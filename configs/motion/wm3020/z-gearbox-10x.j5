@@ -1,0 +1,36 @@
+/*
+WM3020 option: Z gearbox (5:1) + 0.9 degree motor => 10x Z steps
+Include after stage.j5
+Used by: lip-x1, lip-m2
+*/
+{
+    "meta": {
+        "label": "Z gearbox 5:1 + 0.9 degree motor (10x Z)",
+        "kind": "option",
+    },
+    "motion": {
+        "grbl": {
+            "settings": {
+                //8/5 adjustment
+                "$112": 1920.0,
+                //z axis gearbox + 0.9 motor
+                "$132": 960.0,
+                //z: 24 / (8/5 * 10) => 1.5 mm
+                //z:  48 => 3.0 mm
+                //2023-10-12: had increased this to be within soft limits, but it makes it take a really long time to home
+                "$27": 48.0,
+            },
+            "rc_post_home": [
+                //gearbox + 0.9 motor
+                "G10 L2 P1 X-475.200 Y-315.200 Z-48.000",
+                "G10 L2 P2 X0 Y0 Z0",
+
+                //Select WCS2
+                "G55",
+            ],
+        },
+        "scalars": {
+            "z": 16.0,
+        },
+    },
+}

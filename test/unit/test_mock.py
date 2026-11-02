@@ -573,7 +573,7 @@ class ImageProcessingTestCase(TestCommon):
         microscope = self.make_microscope("mock-grbl")
         ipp = uconfig.get_usc(microscope=microscope).ipp
         # Config with the key present returns the live list
-        # (configs/lip-vm1 does this)
+        # (configs/microscope/lip-vm1 does this)
         old = ipp.j.get("snapshot_correction", None)
         ipp.j["snapshot_correction"] = []
 

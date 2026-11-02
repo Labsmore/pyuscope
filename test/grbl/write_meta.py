@@ -29,7 +29,7 @@ def main():
         microscope = args.microscope
         config = None
         if microscope:
-            microscope_dir = os.path.join("configs", microscope)
+            microscope_dir = os.path.join("configs", "microscope", microscope)
             if not os.path.exists(microscope_dir):
                 raise Exception("Invalid microscope")
             # sha256 => resulted in error

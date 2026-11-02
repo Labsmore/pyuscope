@@ -1,0 +1,97 @@
+/*
+WM3020 CNC chassis, stock Z (no gearbox)
+Used by: lip-a2
+With Z gearbox: also include z-gearbox-10x.j5 (lip-x1, lip-m2)
+*/
+{
+    "meta": {
+        "label": "WM3020",
+        "kind": "stage",
+    },
+    "motion": {
+        "hal": "grbl-ser",
+
+        "backlash": 0.05,
+        "backlash_compensation": -1,
+        "xyz_format6": true,
+
+        "use_wcs_offsets": true,
+        /*
+        2023-09-06
+        X289 Y189 Z-65
+        1:20 to first hit z limit switch
+        2:35 to complete z homing
+        3:15: x axis hit (after y)
+        4:40: done
+        */
+        "max_home_time": 300,
+        "grbl": {
+            "settings": {
+                //$100, $101 and $102 – [X,Y,Z] steps/mm
+                //Default 800
+                //Eliminate rounding errors => 8/5 adjustment
+                //However we need to basically rescale everything now
+                "$100": 500.0, "$101": 500.0, "$102": 500.0,
+
+                //2023-02-24: suspect missing steps. Make less aggressive
+                //X - Max Rate (mm/min)
+                //Default 1200, then 600
+                //8/5 adjustment
+                "$110": 960.0, "$111": 960.0, "$112": 960.0,
+                //$120, $121, $122 – [X,Y,Z] Acceleration, mm/sec^2
+                //Default 30, didn't try changing
+                //8/5 adjustment
+                "$120": 24.0, "$121": 24.0, "$122": 24.0,
+
+                //max travel
+                //Default 300 / 200 / 60
+                "$130": 480.0, "$131": 320.0, "$132": 96.0,
+
+                //Homing adjustments to account for gearbox etc
+                //Was $24=25.0, $25=500.000, $26=250, $27=15.000
+                //8/5 adjustment
+                //$24: Homing feed, mm/min
+                //$25: Homing seek, mm/min
+                "$24": 40.0, "$25": 800.0,
+                //$26: Homing debounce, milliseconds
+                "$26": 400,
+                //$27: Homing pull-off, mm
+                //x/y: 24 * 5/8 => 15 mm
+                "$27": 5.0,
+            },
+            "rc_post_home": [
+                //More proper homed scheme
+                //Was: "G10 L2 P1 X-297.000 Y-197.000 Z-3.000"
+                //8/5 adjustment
+                "G10 L2 P1 X-475.200 Y-315.200 Z-4.800",
+                "G10 L2 P2 X0 Y0 Z0",
+
+                //Select WCS2
+                "G55",
+            ],
+        },
+        "scalars": {
+            "x": 1.6,
+            "y": 1.6,
+            "z": 1.6,
+        },
+        /*
+        Actual limits should be:
+        X: 0.0 to 300.0, homed at -297 (12)
+        Y: 0.0 to 200.0, homed at -197 (12)
+        Z: -60.0 to 0.0, homed at -2.4
+        */
+        "soft_limits": {
+            //machine: 0.0 to 300.0
+            "xmin": 10.0,
+            "xmax": 290.0,
+            //machine: 0.0 to 200.0
+            "ymin": 10.0,
+            "ymax": 190.0,
+            //machine: -67.5 to +3.0
+            //LIA-TT-1 is well within this range
+            "zmin": -65.0,
+            "zmax": +1.0,
+        },
+    },
+}

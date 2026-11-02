@@ -1,0 +1,151 @@
+/*
+A minimal configuration to do basic testing
+*/
+{
+    "include": [
+        "$config/motion/wm3020/stage.j5",
+        "$config/motion/wm3020/z-gearbox-10x.j5",
+    ],
+
+    "kinematics": {
+        //2023-10-25: experimental
+        "tsettle_autofocus": 0.1,
+        //FIXME: not tuned
+        "tsettle_motion_na1": 0.1,
+        //2023-09-04: 0.1 seems tight w/o real tuning, increase 0.1 => 0.2
+        //suspect NA delay is actually helping us here, lower it in favor of fixed delay here
+        //2026-03-10: azonenberg request more conservative base value (0.3 => 0.5)
+        "tsettle_motion_base": 0.5,
+        //2023-09-04: saw miss at 0.2
+        "tsettle_hdr": 0.3,
+    },
+    //BigEye
+    "imager": {
+        //"save_extension": ".tif",
+        "source":"gst-toupcamsrc",
+        //2778*(1−0.07*2) = 2389.08
+        //3704*(1−0.1775*2) = 2389.08
+        "width": 3704,
+        "height": 2778,
+        "native_pixel_pitch_um": 4.63,
+        //400 nm @ 5x will loose resolution
+        //"scalar": 0.5,
+        //250 is still slightly visible
+        //FIXME: convert to fraction
+        /*
+        "crop_fractions": {
+            "top": 0.07,
+            "bottom": 0.07,
+            "left": 0.1775,
+            "right": 0.1775,
+        },
+        */
+        //FIXME: some values cause crash
+        //Some weird rounding issue
+        //So continue to hard code for now :(
+        /*
+        "crop_pixels": {
+            "top": 194,
+            "bottom": 194,
+            "left": 656,
+            "right": 656,
+        },
+        */
+        //uneven illuminator...
+        //be more conservative for now
+        //2778 - 393 * 2 = 1992
+        //3704 - 856 * 2 = 1992
+        //3968064 / 10289712 = 38% sensor usage in this config
+        //Was crop_pixels T/B 393, L/R 856 @ 3704x2778
+        "crop_fractions": {
+            "top": 0.141469,
+            "bottom": 0.141469,
+            "left": 0.231102,
+            "right": 0.231102,
+        },
+        "source_properties_mod": {
+            //In us. Can go up to 15 sec which is impractical for typical usage
+            "expotime": {
+                "max": 1000000
+            },
+            "expoagain": {
+                "max": 1000
+            },
+        },
+    },
+    "optics": {
+        "um_per_pixel_raw_1x": 4.6728972,
+        "infinity_tube_length": 200,
+        "telecentric": true,
+    },
+
+    "planner": {
+        "xy-pattern": "x+:x-",
+        "xy-serpentine": false,
+    },
+
+    "systems": [
+        //Default configuration
+        {
+            "camera_sn": null,
+            "objectives_db": [
+                "vendor: Mitutoyo, model: 58-235, magnification: 1, na: 0.025",
+                "vendor: Mitutoyo, model: 46-142, magnification: 2, na: 0.055",
+                "vendor: Mitutoyo, model: 46-143, magnification: 5, na: 0.14",
+                "vendor: Mitutoyo, model: 46-144, magnification: 10, na: 0.28",
+                "vendor: Mitutoyo, model: 46-145, magnification: 20, na: 0.42",
+                "vendor: Mitutoyo, model: 46-147, magnification: 100, na: 0.70",
+                "vendor: Nikon, model: CF Plan 10X",
+                "vendor: Nikon, model: CF Plan 20X",
+                "vendor: Nikon, model: CF Plan 50X",
+                "vendor: Nikon, model: CF Plan 100X",
+                "vendor: Nikon, model: VC 60X",
+            ],
+        },
+
+		//AZ
+        {
+			"camera_sn": "TP230221161310F5C01079C0DE4CAA5",
+			"objectives": [
+				{
+                    "magnification": 1.0,
+                    "na": 0.025,
+                    "name": "M Plan Apo 1X",
+                    "um_per_pixel": 4.765,
+                },
+                {
+                    "magnification": 5.0,
+                    "na": 0.14,
+                    "name": "M Plan Apo 5X",
+                    "um_per_pixel": 0.95365,
+                },
+                {
+                    "magnification": 10.0,
+                    "na": 0.28,
+                    "name": "M Plan Apo 10X",
+                    "um_per_pixel": 0.47675,
+                },
+                {
+                    "magnification": 20.0,
+                    "na": 0.42,
+                    "name": "M Plan Apo 20X",
+                    "um_per_pixel": 0.23775,
+                },
+                {
+                    "magnification": 100.0,
+                    "na": 0.90,
+                    "name": "Neo SPlan 100x",
+                    "um_per_pixel": 0.04248,
+                },
+
+                {
+                    "magnification": 100.0,
+                    "na": 0.90,
+                    "name": "M Plan Apo 100x",
+                    "um_per_pixel": 0.04711,
+                },
+                
+            ],
+		},
+   ],
+}

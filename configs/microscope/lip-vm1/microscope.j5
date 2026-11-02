@@ -1,0 +1,161 @@
+/*
+Parameter                   vm1a                    vm1b
+Camera                      YW500                   HY-800B
+Max resolution              2592x1944 @ 30          3840x2160 @ < 1
+Max raw resolution          800x600 @ 15            3840x2160 @ < 1
+Sensor size
+USB                         2.0                     2.0
+Exposure granularity        100 us                  1 us
+Auto-exposure quirk         yes                     TBD 
+
+
+
+$ v4l2-ctl --list-formats-ext -D --device /dev/video4
+Driver Info:
+	Driver name      : uvcvideo
+	Card type        : Hayear Camera: HY-800B
+	Bus info         : usb-0000:00:14.0-1
+	Driver version   : 5.14.21
+	Capabilities     : 0x84a00001
+		Video Capture
+		Metadata Capture
+		Streaming
+		Extended Pix Format
+		Device Capabilities
+	Device Caps      : 0x04200001
+		Video Capture
+		Streaming
+		Extended Pix Format
+ioctl: VIDIOC_ENUM_FMT
+	Type: Video Capture
+
+	[0]: 'MJPG' (Motion-JPEG, compressed)
+		Size: Discrete 3840x2160
+			Interval: Discrete 0.040s (25.000 fps)
+		Size: Discrete 2592x1944
+			Interval: Discrete 0.040s (25.000 fps)
+		Size: Discrete 2560x1440
+			Interval: Discrete 0.022s (45.000 fps)
+		Size: Discrete 1920x1080
+			Interval: Discrete 0.017s (60.000 fps)
+		Size: Discrete 1280x960
+			Interval: Discrete 0.017s (60.000 fps)
+		Size: Discrete 1280x720
+			Interval: Discrete 0.017s (60.000 fps)
+		Size: Discrete 640x480
+			Interval: Discrete 0.017s (60.000 fps)
+		Size: Discrete 640x360
+			Interval: Discrete 0.017s (60.000 fps)
+		Size: Discrete 320x240
+			Interval: Discrete 0.017s (60.000 fps)
+	[1]: 'YUYV' (YUYV 4:2:2)
+		Size: Discrete 3840x2160
+			Interval: Discrete 1.000s (1.000 fps)
+		Size: Discrete 2592x1944
+			Interval: Discrete 1.000s (1.000 fps)
+		Size: Discrete 2560x1440
+			Interval: Discrete 1.000s (1.000 fps)
+		Size: Discrete 1920x1080
+			Interval: Discrete 0.200s (5.000 fps)
+		Size: Discrete 1280x960
+			Interval: Discrete 0.200s (5.000 fps)
+		Size: Discrete 1280x720
+			Interval: Discrete 0.100s (10.000 fps)
+			Interval: Discrete 0.200s (5.000 fps)
+		Size: Discrete 640x480
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 640x360
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 320x240
+			Interval: Discrete 0.033s (30.000 fps)
+
+
+
+
+
+https://www.linuxtv.org/downloads/v4l-dvb-apis-old/V4L2-PIX-FMT-YUYV.html
+In this format each four bytes is two pixels. Each four bytes is two Y's, a Cb and a Cr. 
+*/
+{
+    "include": [
+        "$config/motion/prover-v2/stage.j5",
+    ],
+
+    "kinematics": {
+        //2023-10-25: experimental
+        //Actual value might be higher but good enough for AF right now
+        "tsettle_autofocus": 0.3,
+        //2023-10-12: think 0.4 base isn't enough to fully settle vibration => increase slightly
+        //Maybe it always has to flush a frame => gives sync time?
+        "tsettle_motion_na1": 0.5,
+        "tsettle_motion_base": 0.4,
+        //2023-10-18: missed at 0.5
+        //2024-03-13: missed at 0.6?
+        "tsettle_hdr": 0.6,
+        "hdr_closed_loop": true,
+    },
+
+    "imager": {
+        "source":"gst-v4l2src-hy800b",
+        //Find first device matching this name
+        "v4l2_name": "Hayear Camera: HY-800B",
+        "source_properties": {
+            //"device": "/dev/video4"
+        },
+        "native_width": 3840,
+        "native_height": 2160,
+        "native_pixel_pitch_um": 2.0,
+        "width": 1280,
+        "height": 960,
+        //Was crop_pixels T/B 0, L/R 160 @ 1280x960
+        "crop_fractions": {
+            "top": 0.0,
+            "bottom": 0.0,
+            "left": 0.125,
+            "right": 0.125,
+        },
+
+        "videoflip_method": "rotate-180",
+    },
+    "optics": {
+        //2.5x
+        //1280 * 4.125 = 5280
+        //"image_width_1x_mm": 5.280,
+        //2023-12-17: move from 2.5x to 1.5x after validating improved illuminator
+        //"image_width_1x_mm": 8.8,
+        //2023-12-18: move from 1.5x to 2.0x
+        //2.0x is still a lot more even until can add diffusor and/or improve FF correction
+        "image_width_1x_mm": 6.6,
+        "telecentric": false,
+
+        //Quick guess, not calibrated
+        "diffusion": {
+            "red": 2.0,
+            "green": 2.0,
+            "blue": 4.0,
+        }
+    },
+    "ipp": {
+        "snapshot_correction": [
+            //{"plugin": "correct-vm1v1", "dir": "vm1v1"},
+        ],
+        "plugins": {
+            "stack-enfuse": {
+                "align_xy": true,
+                "align_zoom": true,
+            },
+        },
+    },
+    "systems": [
+        //Default configuration
+        {
+            "camera_sn": null,
+            "objectives_db": [
+                "vendor: LapSun, model: L Plan 5X",
+                "vendor: LapSun, model: L Plan 10X",
+                "vendor: LapSun, model: L Plan 20X",
+            ],
+        },
+    ],
+}
+

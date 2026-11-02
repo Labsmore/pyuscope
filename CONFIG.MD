@@ -42,9 +42,10 @@ This is useful if you have samples that aren't bolted down well
         "systems": [
             {
                 "microscope": "lip-x1",
+                //Merged on top of microscope.j5: dicts merge, lists and values replace, null deletes
                 "dconfig": {
-                    //Keep imager config the same except replace this one key
-                    "motion:$": {
+                    //Keep motion config the same except this one key
+                    "motion": {
                         //Half max velocity, half max acceleration
                         "damper": 0.5
                     },

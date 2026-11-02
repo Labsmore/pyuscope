@@ -19,12 +19,8 @@ def config_fix_hint(microscope_name=None):
     ret = "If this is the wrong microscope config, select the correct one with --microscope <name>"
     ret += " or by setting the environment variable PYUSCOPE_MICROSCOPE=<name>"
     try:
-        from uscope.config import get_configs_dir
-        import os
-        configs_dir = get_configs_dir()
-        names = sorted(d for d in os.listdir(configs_dir)
-                       if os.path.isdir(os.path.join(configs_dir, d)))
-        ret += "\nAvailable configs: " + ", ".join(names)
+        from uscope.config import list_microscopes
+        ret += "\nAvailable configs: " + ", ".join(list_microscopes())
     except Exception:
         pass
     if microscope_name:

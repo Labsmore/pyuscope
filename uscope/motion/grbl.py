@@ -9,7 +9,7 @@ from uscope.motion.hal import MotionHAL, MotionCritical, MotionAlarm
 from uscope import util
 from uscope.motion.motion_util import parse_move
 from uscope.util import tobytes, tostr
-from uscope.config import get_bc, get_configs_dir
+from uscope.config import get_bc, get_microscope_configs_dir, list_microscopes
 
 import termios
 import serial
@@ -368,26 +368,50 @@ def parse_hash(lines):
     return ret
 
 
-def parse_rc_rates(commands):
+def settings_commands(settings):
     """
-    Max rate ($110-$112) / acceleration ($120-$122) set by rc commands
+    Microscope config grbl.settings => GRBL commands
+    {"$100": 500.0, "$22": 0} => ["$100=500.0", "$22=0"]
+    """
+    ret = []
+    for k, v in (settings or {}).items():
+        if not re.match(r"^\$\d+$", k):
+            raise ValueError("Bad GRBL setting %r: expect ex: \"$100\"" %
+                             (k, ))
+        if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+            raise ValueError("Bad GRBL setting %s value %r" % (k, v))
+        ret.append("%s=%s" % (k, v))
+    return ret
+
+
+def check_rc_commands(commands, name):
+    """$N=V belongs in grbl.settings so config layers can override it"""
+    for command in commands or []:
+        if re.match(r"\s*\$\d+\s*=", command):
+            raise ValueError(
+                "grbl.%s: %r is a setting. Move it to grbl.settings" %
+                (name, command))
+
+
+def settings_rates(settings):
+    """
+    Max rate ($110-$112) / acceleration ($120-$122) from grbl.settings
     Returns (velocities, accelerations) dicts with only the axes set
     """
     reg2axis = {
-        "110": ("v", "x"),
-        "111": ("v", "y"),
-        "112": ("v", "z"),
-        "120": ("a", "x"),
-        "121": ("a", "y"),
-        "122": ("a", "z"),
+        "$110": ("v", "x"),
+        "$111": ("v", "y"),
+        "$112": ("v", "z"),
+        "$120": ("a", "x"),
+        "$121": ("a", "y"),
+        "$122": ("a", "z"),
     }
     ret = {"v": {}, "a": {}}
-    for command in commands:
-        m = re.match(r"\s*\$(\d+)\s*=\s*([-+0-9.eE]+)\s*$", command)
-        if not m or m.group(1) not in reg2axis:
+    for k, v in (settings or {}).items():
+        if k not in reg2axis:
             continue
-        which, axis = reg2axis[m.group(1)]
-        ret[which][axis] = float(m.group(2))
+        which, axis = reg2axis[k]
+        ret[which][axis] = float(v)
     return ret["v"], ret["a"]
 
 
@@ -1833,8 +1857,11 @@ class GrblHal(MotionHAL):
         # https://github.com/Labsmore/pyuscope/issues/310
         homing_cache = self.is_homed()
 
+        check_rc_commands(options.get("rc_pre_home"), "rc_pre_home")
+        check_rc_commands(options.get("rc_post_home"), "rc_post_home")
         # RC must be issues before homing and configuration
         # Otherwise system won't be in expected state
+        self.rc_commands(settings_commands(options.get("grbl_settings")))
         rc = options.get("rc_pre_home")
         if rc is not None:
             self.rc_commands(rc)
@@ -1960,13 +1987,11 @@ class GrblHal(MotionHAL):
     def _load_nominal_rates(self, options):
         """
         Per axis nominal (undamped) $110-$112 / $120-$122, in priority order:
-        -Microscope config rc_pre_home / rc_post_home commands
+        -Microscope config grbl.settings
         -Baseline persisted the first time the damper was used
         -Current GRBL values (persisted on first damper use)
         """
-        config_vel, config_acc = parse_rc_rates(
-            list(options.get("rc_pre_home") or []) +
-            list(options.get("rc_post_home") or []))
+        config_vel, config_acc = settings_rates(options.get("grbl_settings"))
         fn = self._nominal_rates_fn()
         saved = None
         if os.path.exists(fn):
@@ -2707,12 +2732,9 @@ def microscope_name_hash(microscope):
 
 
 def microscope_hash2name_name2hash():
-    # Not CWD relative: tools get launched from arbitrary directories
-    subdirs = [f.path for f in os.scandir(get_configs_dir()) if f.is_dir()]
     hash2name = {}
     name2hash = {}
-    for d in subdirs:
-        d = os.path.basename(d)
+    for d in list_microscopes():
         h = microscope_name_hash(d)
         hash2name[h] = d
         name2hash[d] = h
@@ -2735,7 +2757,7 @@ def microscope_by_name_hash(h):
         print("  %s: %s" % (name, this_h.hex()))
     raise Exception(
         f"GRBL metadata names microscope config hash {h.hex()} but no config in"
-        f" {get_configs_dir()} matches. Select the config explicitly with"
+        f" {get_microscope_configs_dir()} matches. Select the config explicitly with"
         " --microscope <name> or PYUSCOPE_MICROSCOPE=<name>")
 
 

@@ -3,7 +3,7 @@ Per-microscope calibration store.
 
 Precedence when resolving a value:
   1. User store (data/microscopes/<sn>/calibration.j5), enabled entries
-  2. Factory store (configs/<model>/calibration.j5), enabled entries
+  2. Factory store (configs/microscope/<model>/calibration.j5), enabled entries
   3. Nominal values from microscope.j5 / code defaults (caller supplies)
 
 An empty or missing store is valid: the system runs on nominals.

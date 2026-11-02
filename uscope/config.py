@@ -6,7 +6,7 @@ import os
 from collections import OrderedDict
 from uscope.util import writej, readj
 from pathlib import Path
-from uscope import jsond
+from uscope import config_layers
 import shutil
 import subprocess
 '''
@@ -492,7 +492,7 @@ class USCImager:
                 print("WARNING: Failed to load cal: %s" % (e, ))
                 return {}
 
-        # configs/ls-hvy-1/imager_calibration.j5
+        # configs/microscope/ls-hvy-1/imager_calibration.j5
         microscopej = load_config(self.cal_fn_microscope())
         if not load_data_dir:
             return microscopej
@@ -1371,7 +1371,8 @@ class USC:
 
     def get_usj(self, config_dir=None):
         if config_dir is None:
-            config_dir = os.path.join(get_configs_dir(), self.microscope.name)
+            config_dir = os.path.join(get_microscope_configs_dir(),
+                                      self.microscope.name)
         self._config_dir = config_dir
 
         # XXX: it would be possible to do an out of tree microscope config now using dconfig
@@ -1396,11 +1397,11 @@ class USC:
                 raise Exception("couldn't find microscope.j5 in %s" %
                                 config_dir)
         else:
-            with open(fn) as f:
-                usj = json5.load(f, object_pairs_hook=OrderedDict)
+            usj = load_microscope_j5(fn)
 
         if dconfig is not None:
-            jsond.apply_update(usj, dconfig)
+            config_layers.check_patch(dconfig, "~/.pyuscope dconfig")
+            config_layers.merge(usj, dconfig)
 
         return usj
 
@@ -1554,6 +1555,27 @@ def get_configs_dir():
     # Assume for now its next to package
     return os.path.realpath(
         os.path.dirname(os.path.realpath(__file__)) + "/../configs")
+
+
+def get_microscope_configs_dir():
+    return os.path.join(get_configs_dir(), "microscope")
+
+
+def list_microscopes():
+    """Names of shipped microscope configs"""
+    configs_dir = get_microscope_configs_dir()
+    return sorted(
+        d for d in os.listdir(configs_dir)
+        if os.path.exists(os.path.join(configs_dir, d, "microscope.j5")))
+
+
+def load_microscope_j5(fn):
+    """Load a microscope.j5 with its includes resolved"""
+    return config_layers.load(
+        fn, {
+            "config": get_configs_dir(),
+            "microscope": os.path.dirname(os.path.realpath(fn)),
+        })
 
 
 def get_usc(usj=None, config_dir=None, microscope=None):

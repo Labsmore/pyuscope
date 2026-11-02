@@ -1,6 +1,6 @@
 """
 New Microscope Wizard
-Create a starting configs/<name>/microscope.j5 for a custom microscope
+Create a starting configs/microscope/<name>/microscope.j5 for a custom microscope
 
 Every field has a guess so you can click Next through the whole thing
 Real values come from the calibration wizard afterwards:
@@ -24,6 +24,7 @@ from PyQt5.QtWidgets import (
     QGridLayout, QFormLayout, QAbstractItemView)
 
 import argparse
+import re
 import os
 import sys
 import traceback
@@ -93,7 +94,7 @@ class IntroPage(Page):
         layout.addWidget(
             label(
                 "This wizard creates a configuration file "
-                "(<tt>configs/&lt;name&gt;/microscope.j5</tt>) for a custom "
+                "(<tt>configs/microscope/&lt;name&gt;/microscope.j5</tt>) for a custom "
                 "microscope: camera, optics, objectives and motion controller."
             ))
         layout.addWidget(
@@ -112,7 +113,7 @@ class IntroPage(Page):
                 "generated file."))
         layout.addWidget(
             label("You can also edit microscope.j5 by hand at any time. See "
-                  "configs/ for examples."))
+                  "configs/microscope/ for examples."))
         layout.addStretch()
         self.setLayout(layout)
 
@@ -183,7 +184,7 @@ class IdentityPage(Page):
         out_dir = self.out_dir.text().strip()
         if name and out_dir and not mf.is_in_configs_dir(name, out_dir):
             self.out_note.setText(
-                "<i>Not configs/%s: --microscope %s won't find it unless "
+                "<i>Not configs/microscope/%s: --microscope %s won't find it unless "
                 "you copy it there</i>" % (name, name))
         else:
             self.out_note.setText("")
@@ -760,10 +761,15 @@ class MotionPage(Page):
 
         self.grbl_group = QGroupBox("GRBL (optional)")
         grbl_layout = QFormLayout()
+        self.grbl_settings = QPlainTextEdit()
+        self.grbl_settings.setPlaceholderText(
+            "One $N=value per line, set before homing. Ex:\n$100=800.000")
+        self.grbl_settings.setMaximumHeight(70)
+        grbl_layout.addRow("Settings", self.grbl_settings)
         self.rc_pre_home = QPlainTextEdit()
         self.rc_pre_home.setPlaceholderText(
-            "One command per line, sent before homing. Ex:\n$100=800.000")
-        self.rc_pre_home.setMaximumHeight(70)
+            "One command per line, sent after settings. Ex:\n$X")
+        self.rc_pre_home.setMaximumHeight(50)
         grbl_layout.addRow("Pre-home commands", self.rc_pre_home)
         self.rc_post_home = QPlainTextEdit()
         self.rc_post_home.setPlaceholderText(
@@ -798,6 +804,8 @@ class MotionPage(Page):
         for k, w in self.limits.items():
             v = limits.get(k)
             w.setValue(float(mf.DEFAULT_SOFT_LIMITS[k] if v is None else v))
+        self.grbl_settings.setPlainText("\n".join(
+            mf.settings_lines(p.get("grbl_settings"))))
         self.rc_pre_home.setPlainText("\n".join(p.get("rc_pre_home") or []))
         self.rc_post_home.setPlainText("\n".join(
             p.get("rc_post_home") or []))
@@ -828,6 +836,20 @@ class MotionPage(Page):
                     self, "Motion",
                     "%s soft limit: min must be less than max" % axis.upper())
                 return False
+        try:
+            grbl_settings = mf.parse_settings_lines(
+                text_lines(self.grbl_settings.toPlainText()))
+        except ValueError as e:
+            QMessageBox.warning(self, "Motion", "GRBL settings: %s" % (e, ))
+            return False
+        rc_pre_home = text_lines(self.rc_pre_home.toPlainText())
+        rc_post_home = text_lines(self.rc_post_home.toPlainText())
+        for command in rc_pre_home + rc_post_home:
+            if re.match(r"\s*\$\d+\s*=", command):
+                QMessageBox.warning(
+                    self, "Motion",
+                    "%s is a GRBL setting: move it to Settings" % (command, ))
+                return False
         p["hal"] = self.hal.currentData()
         p["port"] = self.port.text().strip() or None
         p["axes"] = axes
@@ -838,8 +860,9 @@ class MotionPage(Page):
             p["soft_limits"] = {k: w.value() for k, w in self.limits.items()}
         else:
             p["soft_limits"] = None
-        p["rc_pre_home"] = text_lines(self.rc_pre_home.toPlainText())
-        p["rc_post_home"] = text_lines(self.rc_post_home.toPlainText())
+        p["grbl_settings"] = grbl_settings
+        p["rc_pre_home"] = rc_pre_home
+        p["rc_post_home"] = rc_post_home
         p["use_wcs_offsets"] = self.use_wcs_offsets.isChecked()
         p["xyz_format6"] = self.xyz_format6.isChecked()
         return True
@@ -957,8 +980,8 @@ class DonePage(Page):
                  (name, name))
         if not mf.is_in_configs_dir(name, p["out_dir"]):
             html += ("<p><b>Note:</b> the output directory is not "
-                     "<tt>configs/%s</tt> so <tt>--microscope %s</tt> won't "
-                     "find it. Copy the directory into <tt>configs/</tt> "
+                     "<tt>configs/microscope/%s</tt> so <tt>--microscope %s</tt> won't "
+                     "find it. Copy the directory into <tt>configs/microscope/</tt> "
                      "first.</p>" % (name, name))
         html += (
             "<p><b>Next: calibrate.</b> Values written are guesses. In Argus "
@@ -1014,16 +1037,16 @@ def make_params(name=None, out=None, from_=None):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="New Microscope Wizard: create configs/<name>/microscope.j5"
+        description="New Microscope Wizard: create configs/microscope/<name>/microscope.j5"
     )
     parser.add_argument("--name", help="Config name")
     parser.add_argument("--out",
-                        help="Output directory (default: configs/<name>)")
+                        help="Output directory (default: configs/microscope/<name>)")
     parser.add_argument(
         "--from",
         dest="from_",
         metavar="CONFIG",
-        help="Start from an existing config (name in configs/ or directory)")
+        help="Start from an existing config (name in configs/microscope/ or directory)")
     return parser.parse_args()
 
 

@@ -3,7 +3,7 @@ import json5
 from collections import OrderedDict
 import os
 from uscope.config import get_bc
-from uscope import jsond
+from uscope import config_layers
 
 # Delaying import since it has side effects / takes a while
 pygame = None
@@ -101,7 +101,8 @@ class JoystickConfig:
         if not dconfig:
             return
         # print("Applying dconfig for joystick")
-        jsond.apply_update(function_map, dconfig)
+        config_layers.check_patch(dconfig, "~/.pyuscope joystick dconfig")
+        config_layers.merge(function_map, dconfig)
 
     # User scalars: user supplied calibration
     # Non-volatile / can be saved

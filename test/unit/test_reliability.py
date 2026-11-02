@@ -33,7 +33,8 @@ from uscope.imager.imager import MockImager
 from uscope.joystick import Joystick
 from uscope.microscope import Microscope, MicroscopeStop
 from uscope.motion.grbl import (GRBL, GRBLSer, GrblAlarm, GrblStats,
-                                LimitSwitchActive, parse_rc_rates)
+                                LimitSwitchActive, settings_rates,
+                                settings_commands, check_rc_commands)
 from uscope.motion.hal import AxisExceeded, MotionAlarm, MotionCritical
 from uscope.motion.thread import SimpleMotionThread
 from uscope.planner.planner_util import microscope_to_planner_config, get_planner
@@ -744,7 +745,7 @@ class GrblDamperTestCase(TestCommon):
     def test_config_rc_wins(self):
         # EEPROM was left damped by an old session before this fix
         self.eeprom["v"]["x"] = 250.0
-        self.restart({"rc_pre_home": ["$110=960.000", "$120=24.000"]})
+        self.restart({"grbl_settings": {"$110": 960.0, "$120": 24.0}})
         self.motion.apply_damper(0.5)
         self.assertEqual(self.eeprom["v"]["x"], 480.0)
         self.assertEqual(self.eeprom["a"]["x"], 12.0)
@@ -753,11 +754,30 @@ class GrblDamperTestCase(TestCommon):
         self.assertEqual(j["max_velocities"]["x"], 960.0)
         self.assertEqual(j["max_velocities"]["y"], 1000.0)
 
-    def test_parse_rc_rates(self):
-        vel, acc = parse_rc_rates(
-            ["$110=960.000", "$111 = 480", "$112=1", "$122=6.25", "G54", "$X"])
+    def test_settings_rates(self):
+        vel, acc = settings_rates({
+            "$110": 960.0,
+            "$111": 480,
+            "$112": 1,
+            "$122": 6.25,
+            "$22": 0
+        })
         self.assertEqual(vel, {"x": 960.0, "y": 480.0, "z": 1.0})
         self.assertEqual(acc, {"z": 6.25})
+
+    def test_settings_commands(self):
+        self.assertEqual(settings_commands({
+            "$100": 500.0,
+            "$22": 0
+        }), ["$100=500.0", "$22=0"])
+        self.assertEqual(settings_commands(None), [])
+        with self.assertRaises(ValueError):
+            settings_commands({"100": 500.0})
+        with self.assertRaises(ValueError):
+            settings_commands({"$22": True})
+        check_rc_commands(["$X", "G55", "$H"], "rc_pre_home")
+        with self.assertRaises(ValueError):
+            check_rc_commands(["$X", "$22=0"], "rc_pre_home")
 
 
 if __name__ == "__main__":

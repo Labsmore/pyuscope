@@ -1,0 +1,74 @@
+/*
+Genmitsu PROVer v2 CNC chassis
+Used by: lip-vm1, lip-vm3
+*/
+{
+    "meta": {
+        "label": "Genmitsu PROVer v2",
+        "kind": "stage",
+    },
+    "motion": {
+        "hal": "grbl-ser",
+        //2023-10-12: there appear to be some settling effects that favor a large value for best regularity
+        //Might be order of magnitude 0.1 to 1.0 mm, at least on z
+        "backlash": 0.1,
+
+        "soft_limits": {
+            "xmin": 10.0,
+            //the machine is set to 300, but seems to crash at 285
+            "xmax": 275.0,
+            "ymin": 10.0,
+            //the machine is set to 200, but seems to crash at 180
+            "ymax": 170.0,
+            //hmm coordinate system mismatches
+            //had to disable machine vs soft limit check for now
+            //trip around -37.8
+            "zmin": -32.5,
+            "zmax": -1.0,
+        },
+
+        "max_home_time": 90,
+        "grbl": {
+            "settings": {
+                //$100, $101 and $102 – [X,Y,Z] steps/mm
+                //was: 800 / 800 / 800
+                "$100": 500.0, "$101": 500.0, "$102": 500.0,
+
+                //X - Max Rate (mm/min)
+                //was: 2000 / 2000 / 2000
+                //202-10-19: slow down z for easier / more stable control
+                "$110": 960.0, "$111": 960.0, "$112": 480.0,
+                //$120, $121, $122 – [X,Y,Z] Acceleration, mm/sec^2
+                //was: 50 / 50 / 50
+                "$120": 24.0, "$121": 24.0, "$122": 24.0,
+
+                //max travel
+                //was: 300 / 200 / 80
+                "$130": 480.0, "$131": 320.0, "$132": 128.0,
+
+                //Homing adjustments to account for gearbox etc
+                //was: $24=100.000 (feed, mm/min), $25=500.000 (seek, mm/min)
+                //$26=250 (debounce, msec), $27=2.000 (pull-off, mm)
+                "$24": 80.0, "$25": 400.0,
+                "$26": 250, "$27": 3.2,
+            },
+            "rc_post_home": [
+                //machine coordinate => 80 on z adjusted by 8/5
+                "G10 L2 P1 X0 Y0 Z+0.000",
+                "G10 L2 P2 X0 Y0 Z0",
+
+                //Select WCS2
+                "G55",
+                //Hack2: changing coordinate system resets tool (homing hack)
+                //https://github.com/Labsmore/pyuscope/issues/310
+                //If we get this far assume we are homed and persist this
+                "T1",
+            ],
+        },
+        "scalars": {
+            "x": 1.6,
+            "y": 1.6,
+            "z": 1.6,
+        },
+    },
+}

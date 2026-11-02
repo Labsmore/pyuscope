@@ -27,7 +27,8 @@ from uscope.microscope import Microscope
 
 # Generated configs go here instead of the real configs/
 _CONFIGS_DIR = os.path.join(_TMP_ROOT, "configs")
-os.makedirs(_CONFIGS_DIR)
+_MICROSCOPES_DIR = os.path.join(_CONFIGS_DIR, "microscope")
+os.makedirs(_MICROSCOPES_DIR)
 shutil.copy(os.path.join(uconfig.get_configs_dir(), "objectives.j5"),
             _CONFIGS_DIR)
 
@@ -59,7 +60,8 @@ class RenderTestCase(unittest.TestCase):
     def test_comments_and_description(self):
         params = mf.default_params("desc")
         params["description"] = "Line one\nhas a */ in it"
-        params["rc_pre_home"] = ["$100=800.000", "G10 L2 P1 X0 Y0 Z0"]
+        params["grbl_settings"] = {"$100": 800.0, "$22": 0}
+        params["rc_pre_home"] = ["G10 L2 P1 X0 Y0 Z0"]
         params["objectives"] = [{
             "name": "Mystery 7X",
             "magnification": 7,
@@ -69,6 +71,8 @@ class RenderTestCase(unittest.TestCase):
         self.assertIn("Line one", text)
         self.assertIn("calibration", text.lower())
         usj = json5.loads(text)
+        self.assertEqual(dict(usj["motion"]["grbl"]["settings"]),
+                         params["grbl_settings"])
         self.assertEqual(usj["motion"]["grbl"]["rc_pre_home"],
                          params["rc_pre_home"])
         self.assertEqual(usj["systems"][0]["objectives"][0]["name"],
@@ -133,7 +137,13 @@ class RenderTestCase(unittest.TestCase):
         self.assertEqual(params["limit_switches"], False)
         self.assertEqual(params["infinity_tube_length"], 180)
         self.assertAlmostEqual(params["um_per_pixel_raw_1x"], 3.262867647)
-        self.assertTrue(params["rc_pre_home"])
+        self.assertEqual(params["grbl_settings"]["$100"], 800.0)
+        self.assertEqual(params["rc_pre_home"], ["G10 L2 P1 X0 Y0 Z0"])
+        # Includes are resolved
+        params = mf.params_from_usj(mf.load_usj("lip-x1"))
+        self.assertEqual(params["scalars"]["z"], 16.0)
+        self.assertEqual(params["grbl_settings"]["$112"], 1920.0)
+        self.assertEqual(params["grbl_settings"]["$100"], 500.0)
         # image_width_1x_mm => um_per_pixel_raw_1x
         params = mf.params_from_usj(mf.load_usj("lip-vm1"))
         self.assertAlmostEqual(params["um_per_pixel_raw_1x"],
@@ -143,7 +153,7 @@ class RenderTestCase(unittest.TestCase):
 class LoadTestCase(unittest.TestCase):
     """Load generated configs with the real config machinery"""
     def load(self, params):
-        out_dir = os.path.join(_CONFIGS_DIR, params["name"])
+        out_dir = os.path.join(_MICROSCOPES_DIR, params["name"])
         fn = mf.write_config(params, out_dir)
         self.assertEqual(fn, os.path.join(out_dir, "microscope.j5"))
         with mock.patch.object(uconfig, "get_configs_dir",
@@ -212,7 +222,7 @@ class LoadTestCase(unittest.TestCase):
 
     def test_toupcam_no_wh(self):
         params = mf.default_params("mf-toupcam-auto", "gst-toupcamsrc")
-        out_dir = os.path.join(_CONFIGS_DIR, params["name"])
+        out_dir = os.path.join(_MICROSCOPES_DIR, params["name"])
         mf.write_config(params, out_dir)
         with mock.patch.object(uconfig, "get_configs_dir",
                                return_value=_CONFIGS_DIR):

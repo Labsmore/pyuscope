@@ -38,7 +38,7 @@ SOURCES = OrderedDict([
     }),
     ("gst-v4l2src-hy800b", {
         "label": "Hayear HY-800B (V4L2)",
-        # Full resolution is < 1 fps uncompressed, see configs/lip-vm1
+        # Full resolution is < 1 fps uncompressed, see configs/microscope/lip-vm1
         "width": 1280,
         "height": 960,
         "native_width": 3840,
@@ -203,8 +203,8 @@ def tube_length_guess(objectives_db, db=None):
 
 
 def default_out_dir(name):
-    from uscope.config import get_configs_dir
-    return os.path.join(get_configs_dir(), name)
+    from uscope.config import get_microscope_configs_dir
+    return os.path.join(get_microscope_configs_dir(), name)
 
 
 def is_in_configs_dir(name, out_dir):
@@ -258,6 +258,8 @@ def default_params(name="my-microscope", source="gst-toupcamsrc"):
         "limit_switches": None,
         "use_wcs_offsets": False,
         "xyz_format6": False,
+        # {"$100": 800.0, ...}
+        "grbl_settings": OrderedDict(),
         "rc_pre_home": [],
         "rc_post_home": [],
     }
@@ -340,10 +342,14 @@ def build(params):
             if p["port"] == "mock":
                 comment(("motion", "grbl", "port"),
                         "Emulated GRBL controller (no motion hardware)")
+        if p.get("grbl_settings"):
+            grbl["settings"] = OrderedDict(p["grbl_settings"])
+            comment(("motion", "grbl", "settings"),
+                    "GRBL $ settings, sent before homing")
         if p.get("rc_pre_home"):
             grbl["rc_pre_home"] = list(p["rc_pre_home"])
             comment(("motion", "grbl", "rc_pre_home"),
-                    "Sent to GRBL before homing")
+                    "Sent to GRBL before homing (after settings)")
         if p.get("rc_post_home"):
             grbl["rc_post_home"] = list(p["rc_post_home"])
         if grbl:
@@ -449,6 +455,14 @@ def validate_params(params):
                        (objective.get("name"), ))
     if p.get("hal") not in HALS:
         ret.append("Unknown motion hal: %s" % (p.get("hal"), ))
+    for k in p.get("grbl_settings") or {}:
+        if not re.match(r"^\$\d+$", k):
+            ret.append("Bad GRBL setting %s: expect ex: $100" % (k, ))
+    for name in ("rc_pre_home", "rc_post_home"):
+        for command in p.get(name) or []:
+            if re.match(r"\s*\$\d+\s*=", command):
+                ret.append("%s is a GRBL setting, not a command" %
+                           (command, ))
     limits = p.get("soft_limits") or {}
     for axis in p.get("axes") or "xyz":
         axmin = limits.get(axis + "min")
@@ -543,15 +557,41 @@ Template from an existing config (--from)
 
 
 def load_usj(name_or_path):
-    import json5
-    from uscope.config import get_configs_dir
+    """Includes are resolved: the wizard sees the merged config"""
+    from uscope.config import get_microscope_configs_dir, load_microscope_j5
     fn = name_or_path
     if os.path.isdir(fn):
         fn = os.path.join(fn, "microscope.j5")
     elif not os.path.exists(fn):
-        fn = os.path.join(get_configs_dir(), name_or_path, "microscope.j5")
-    with open(fn) as f:
-        return json5.load(f, object_pairs_hook=OrderedDict)
+        fn = os.path.join(get_microscope_configs_dir(), name_or_path,
+                          "microscope.j5")
+    return load_microscope_j5(fn)
+
+
+def parse_settings_lines(lines):
+    """
+    ["$100=800.000", "$22=0"] => OrderedDict([("$100", 800.0), ("$22", 0)])
+    Raises ValueError on a malformed line
+    """
+    ret = OrderedDict()
+    for line in lines:
+        m = re.match(r"^\s*(\$\d+)\s*=\s*(\S+)\s*$", line)
+        if not m:
+            raise ValueError("Expect $N=value, got: %s" % (line, ))
+        k, v = m.groups()
+        if re.match(r"^[-+]?\d+$", v):
+            v = int(v)
+        else:
+            try:
+                v = float(v)
+            except ValueError:
+                raise ValueError("Bad value: %s" % (line, ))
+        ret[k] = v
+    return ret
+
+
+def settings_lines(settings):
+    return ["%s=%s" % (k, v) for k, v in (settings or {}).items()]
 
 
 def params_from_usj(usj, params=None):
@@ -616,6 +656,7 @@ def params_from_usj(usj, params=None):
         p["hal"] = motion["hal"]
     grbl = motion.get("grbl") or {}
     p["port"] = grbl.get("port")
+    p["grbl_settings"] = OrderedDict(grbl.get("settings") or {})
     p["rc_pre_home"] = [str(x) for x in grbl.get("rc_pre_home", [])]
     p["rc_post_home"] = [str(x) for x in grbl.get("rc_post_home", [])]
     if motion.get("axes"):

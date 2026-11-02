@@ -3,12 +3,14 @@ lip-m2 optics with lip-vm1 camera and motion
 
 FIXME: Z axis homing cable not connected
 Homing is disabled until it is. Coordinates are relative to power-on position
-To restore homing:
--Remove "limit_switches": false
--Remove "$X" and "$22=0" from rc_pre_home (and set "$22=1" once on the controller)
--Restore soft_limits and the "T1" homing hack (see lip-vm1)
+To restore homing delete the "motion" section below
+(and set "$22=1" once on the controller)
 */
 {
+    "include": [
+        "$config/motion/prover-v2/stage.j5",
+    ],
+
     "kinematics": {
         //Taken from lip-vm1: not tuned for this camera
         "tsettle_autofocus": 0.3,
@@ -19,59 +21,30 @@ To restore homing:
     },
 
     "motion": {
-        "hal": "grbl-ser",
-        "backlash": 0.1,
-
         //Skip homing: Z limit switch cable missing
         "limit_switches": false,
 
-        /*
-        lip-vm1 limits assume a homed machine
-        Unhomed, power-on position is 0,0,0 => those would trap the stage
-        Re-enable once homing works
+        //Stage limits assume a homed machine
+        //Unhomed, power-on position is 0,0,0 => those would trap the stage
+        "soft_limits": null,
 
-        "soft_limits": {
-            "xmin": 10.0,
-            "xmax": 275.0,
-            "ymin": 10.0,
-            "ymax": 170.0,
-            "zmin": -32.5,
-            "zmax": -1.0,
-        },
-        */
-
-        "max_home_time": 90,
         "grbl": {
-            "rc_pre_home": [
+            "settings": {
                 //Disable homing so controller doesn't power up locked
                 //Also force disables GRBL soft limits
-                "$22=0",
+                "$22": 0,
+            },
+            "rc_pre_home": [
                 //Clear alarm lock in case homing was previously enabled
                 "$X",
-
-                //$100, $101 and $102 – [X,Y,Z] steps/mm
-                "$100=500.000", "$101=500.000", "$102=500.000",
-                //X - Max Rate (mm/min)
-                "$110=960.000", "$111=960.000", "$112=480.000",
-                //$120, $121, $122 – [X,Y,Z] Acceleration, mm/sec^2
-                "$120=24.000", "$121=24.000", "$122=24.000",
-                //max travel
-                "$130=480.000", "$131=320.000", "$132=128.000",
-                //Homing adjustments to account for gearbox etc
-                "$24=80.0","$25=400.000",
-                "$26=250","$27=3.2",
             ],
+            //Not homed => no "T1" homing hack
             "rc_post_home": [
                 "G10 L2 P1 X0 Y0 Z+0.000",
                 "G10 L2 P2 X0 Y0 Z0",
                 //Select WCS2
                 "G55",
-            ]
-        },
-        "scalars": {
-            "x": 1.6,
-            "y": 1.6,
-            "z": 1.6,
+            ],
         },
     },
 

@@ -273,7 +273,7 @@ class TestConfig(unittest.TestCase):
         """
         seen = set()
         for fn in sorted(
-                glob.glob(os.path.join(REPO, "configs", "*",
+                glob.glob(os.path.join(REPO, "configs", "microscope", "*",
                                        "microscope.j5"))):
             name = os.path.basename(os.path.dirname(fn))
             imagerj = readj(fn).get("imager", {})

@@ -18,29 +18,31 @@ UT100 NEMA23 stages
         "axes": "xy",
 
         "grbl": {
-            "rc_pre_home": [
+            "settings": {
                 //$0 – Step pulse, microseconds
                 //"$0=10",
                 //$1 - Step idle delay, milliseconds
                 //$1=25
                 //$3 – Direction port invert, mask
-                "$3=3",
+                "$3": 3,
                 //Use future units
-                "$13=0",
+                "$13": 0,
                 //Disable soft limits (want negative, no homing workflow)
-                "$20=0",
+                "$20": 0,
                 //Disable hard limits (no switch)
-                "$21=0",
+                "$21": 0,
                 //Disable homing
-                "$22=0",
+                "$22": 0,
                 //$100, $101 and $102 – [X,Y,Z] steps/mm
-                "$100=1600.000", "$101=1600.000",
+                "$100": 1600.0, "$101": 1600.0,
                 //X - Max Rate (mm/min)
                 //Target around 125 mm / min absolute speed (ie after soft scalars)
-                "$110=125.000", "$111=125.000", "$112=125.000",
+                "$110": 125.0, "$111": 125.0, "$112": 125.0,
                 //$120, $121, $122 – [X,Y,Z] Acceleration, mm/sec^2
                 //Target max vel / 20
-                "$120=6.25", "$121=6.25", "$122=6.25",
+                "$120": 6.25, "$121": 6.25, "$122": 6.25,
+            },
+            "rc_pre_home": [
                 //$130, $131, $132 – [X,Y,Z] Max travel, mm
                 //Set slightly above pyuscope limit
                 //homg disabled => not usable

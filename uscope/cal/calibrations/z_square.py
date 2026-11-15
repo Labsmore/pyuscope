@@ -7,7 +7,9 @@ it focuses. After autofocus one Z sweep around focus tracks the target
 
 Pixels become stage X / Y um with the existing calibration: the objective
 um/pixel (Imager scale) and the planner / minimap image orientation (image +X
-is stage +X, image Y per the motion origin)
+is stage +X, image Y per the motion origin). Optionally (Measure scale) two
+small XY moves at focus measure how the stage moves the image instead, and
+are compared against that calibration
 
 The sweep steps in the Z backlash compensation direction (no compensation
 moves). Frames where the target can't be found (too far out of focus) are
@@ -26,7 +28,7 @@ import numpy as np
 from uscope.cal.analysis import fiducial as fid
 from uscope.cal.analysis import track
 from uscope.cal.analysis.fitting import linear_fit
-from uscope.cal.base import CalOption, Calibration, Check, Quality, Result, ScopeKind
+from uscope.cal.base import CalOption, Calibration, Check, Quality, Result, ScopeKind, note_option
 from uscope.cal.calibrations.fiducial import fiducial_preflight
 
 # Sweep +/- this fraction of the field of view width around focus: about as
@@ -34,6 +36,11 @@ from uscope.cal.calibrations.fiducial import fiducial_preflight
 RANGE_FOV_FRAC = 0.2
 # Never move Z further than this from focus (objective / sample clearance)
 RANGE_MAX_MM = 0.2
+# Measure scale: XY moves, fraction of the field of view width
+PROBE_FOV_FRAC = 0.05
+# Measured vs calibrated: warn above these
+SCALE_WARN_PCT = 2.0
+ROTATION_WARN_DEG = 1.0
 # Total lean (degrees) for a pass / a good result
 ANGLE_FAIL_DEG = 1.0
 ANGLE_GOOD_DEG = 0.25
@@ -67,10 +74,19 @@ class ZSquareCal(Calibration):
     needs_z = True
     needs_fiducial = True
     result_plot = "z_square.png"
-    options = (CalOption(
-        "autofocus", "Focus", True,
-        "Autofocus first: the sweep is centered on best focus. Off: "
-        "centered on the current Z"), )
+    options = (
+        CalOption(
+            "autofocus", "Focus", True,
+            "Autofocus first: the sweep is centered on best focus. Off: "
+            "centered on the current Z"),
+        CalOption(
+            "measure_scale", "Measure scale", False,
+            "Two small XY moves at focus measure um/pixel and the image "
+            "orientation (rotation / mirror) instead of trusting the Imager "
+            "scale calibration and the planner orientation. Reports the "
+            "difference"),
+        note_option(),
+    )
 
     def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 20 if quality == Quality.QUICK else 45
@@ -96,6 +112,7 @@ class ZSquareCal(Calibration):
             "sweep_dir": z_dir,
             "stage_origin": ctx.stage_origin(),
             "options": self.option_values(ctx),
+            "note": self.option(ctx, "note") or "",
             track.OPTION: track.ctx_mode(ctx, self.name),
         }
         ds.manifest["objective"] = obj
@@ -107,64 +124,171 @@ class ZSquareCal(Calibration):
             ctx.autofocus(block=True)
         z0 = ctx.pos()["z"]
         ds.manifest["params"]["z0"] = z0
+        if self.option(ctx, "measure_scale"):
+            ctx.progress(0.1, "Measure scale")
+            self._probe_scale(ctx, ds, obj, settle)
         for i, dz in enumerate(
                 np.linspace(-z_dir * half, z_dir * half, n_steps)):
             ctx.check_running()
             ctx.move_absolute({"z": float(z0 + dz)})
-            ctx.wait_imaging_ok()
-            ctx.sleep(settle)
-            # The frame in flight may predate the move
-            ctx.image()
-            basename = "z_%03u.tif" % i
-            ctx.image_captured().save(ds.capture_path(basename))
-            ds.manifest["captures"].append({
-                "fn": "images/%s" % basename,
-                "dz": float(dz)
-            })
-            ctx.progress(0.1 + 0.9 * (i + 1) / n_steps,
+            self._capture(ctx, ds, "z_%03u.tif" % i, settle, dz=float(dz))
+            ctx.progress(0.15 + 0.85 * (i + 1) / n_steps,
                          "Z %+0.1f um" % (dz * 1000))
         ctx.move_absolute({"z": z0})
         ds.save_manifest()
 
     @staticmethod
-    def _view_um(p, um_per_pix, origin):
+    def _capture(ctx, ds, basename, settle, **tags):
+        ctx.wait_imaging_ok()
+        ctx.sleep(settle)
+        # The frame in flight may predate the move
+        ctx.image()
+        ctx.image_captured().save(ds.capture_path(basename))
+        ds.manifest["captures"].append(dict(tags, fn="images/%s" % basename))
+
+    def _probe_scale(self, ctx, ds, obj, settle):
         """
-        Target image position (pixels) => how far the view moved, as stage
-        X / Y um. Planner / minimap layout: image +X is stage +X, image up is
-        stage +Y for a "ll" origin (down for "ul"). The target moves opposite
-        to the view
+        Frames at focus: here, then moved in X, then also in Y. Moves go the
+        backlash compensated way (no compensation moves), uncompensated axes
+        take up first
         """
-        sx = -p[0] * um_per_pix
-        sy = p[1] * um_per_pix
-        if origin == "ul":
-            sy = -sy
-        return sx, sy
+        step = PROBE_FOV_FRAC * (obj.get("x_view") or 1.0)
+        approach = ctx.approach()
+        dirs = {a: approach[a] or +1 for a in "xy"}
+        pos = ctx.pos()
+        xy0 = {a: pos[a] for a in "xy"}
+        ds.manifest["params"]["probe_mm"] = step
+        takeup = {a: xy0[a] - dirs[a] * step for a in "xy" if not approach[a]}
+        if takeup:
+            ctx.move_absolute(takeup)
+            ctx.move_absolute(xy0)
+        ctx.wait_xy_sleep()
+        self._capture(ctx, ds, "probe_ref.tif", settle, kind="probe_ref")
+        cur = dict(xy0)
+        for axis in "xy":
+            ctx.check_running()
+            cur[axis] += dirs[axis] * step
+            ctx.move_absolute(dict(cur))
+            ctx.wait_xy_sleep()
+            self._capture(ctx,
+                          ds,
+                          "probe_%s.tif" % axis,
+                          settle,
+                          kind="probe",
+                          axis=axis,
+                          move_mm=dirs[axis] * step)
+        ctx.move_absolute(xy0)
+        ctx.wait_xy_sleep()
+        ds.save_manifest()
+
+    @staticmethod
+    def calibrated_jacobian(um_per_pix, origin):
+        """
+        Target image pixels per mm the view moves in stage X / Y, from the
+        calibration. Planner / minimap layout: image +X is stage +X, image up
+        is stage +Y for a "ll" origin (down for "ul"). The target moves
+        opposite to the view
+        """
+        return (1000.0 / um_per_pix) * np.diag(
+            [-1.0, 1.0 if origin == "ll" else -1.0])
+
+    @staticmethod
+    def _measured_jacobian(ds, pos_of):
+        """Same from the Measure scale moves, None if not run / lost"""
+        ref = ds.captures(kind="probe_ref")
+        probes = {r["axis"]: r for r in ds.captures(kind="probe")}
+        if not ref or set(probes) != {"x", "y"}:
+            return None
+        p_ref = pos_of.get(ref[0]["fn"])
+        p_x = pos_of.get(probes["x"]["fn"])
+        p_y = pos_of.get(probes["y"]["fn"])
+        if p_ref is None or p_x is None or p_y is None:
+            return None
+        # The Y move starts where the X move left the stage
+        jac = np.column_stack(
+            ((np.array(p_x) - p_ref) / probes["x"]["move_mm"],
+             (np.array(p_y) - p_x) / probes["y"]["move_mm"]))
+        if abs(np.linalg.det(jac)) <= 0:
+            return None
+        return jac
+
+    @staticmethod
+    def scale_check(jac, jac_cal):
+        """Measured vs calibrated mapping: scale error, rotation, mirror"""
+        r = jac @ np.linalg.inv(jac_cal)
+        um_per_pix = 1000.0 / np.sqrt(abs(np.linalg.det(jac)))
+        um_per_pix_cal = 1000.0 / np.sqrt(abs(np.linalg.det(jac_cal)))
+        return {
+            "um_per_pixel":
+            float(um_per_pix),
+            "scale_error_pct":
+            float(100.0 * (um_per_pix / um_per_pix_cal - 1.0)),
+            "rotation_deg":
+            float(np.degrees(np.arctan2(r[1, 0] - r[0, 1],
+                                        r[0, 0] + r[1, 1]))),
+            "mirrored":
+            bool(np.linalg.det(r) < 0),
+        }
 
     def analyze(self, ds, log=None):
         log = log or (lambda s: None)
         obj = ds.manifest.get("objective") or {}
         params = ds.manifest.get("params") or {}
         um_per_pix = obj.get("um_per_pixel")
-        if not um_per_pix:
-            return Result(self.name,
-                          ok=False,
-                          message="Objective has no um/pixel: run Imager "
-                          "scale")
         origin = params.get("stage_origin") or "ll"
         recs = ds.captures()
-        if not recs:
+        sweep = [r for r in recs if "dz" in r]
+        if not sweep:
             return Result(self.name, ok=False, message="No captures")
-        # Features track vs the frame nearest focus
-        ref = min(recs, key=lambda r: abs(r["dz"]))
+        # Features track vs one frame at focus
+        refs = ds.captures(
+            kind="probe_ref") or [min(sweep, key=lambda r: abs(r["dz"]))]
+        ref = refs[0]
         mode = track.ds_mode(ds)
         poss = track.positions([ds.capture_abspath(r) for r in recs],
                                mode,
                                ref_fn=ds.capture_abspath(ref))
-        log("Scale %0.4f um/pix, stage origin %s" % (um_per_pix, origin))
+        pos_of = {r["fn"]: p for r, p in zip(recs, poss)}
+
+        jac_cal = (self.calibrated_jacobian(um_per_pix, origin)
+                   if um_per_pix else None)
+        jac = self._measured_jacobian(ds, pos_of)
+        check = None
+        if jac is not None:
+            if jac_cal is not None:
+                check = self.scale_check(jac, jac_cal)
+                log("Measured %0.4f um/pix (%+0.1f%% vs calibration), "
+                    "rotation %+0.2f deg%s vs planner orientation" %
+                    (check["um_per_pixel"], check["scale_error_pct"],
+                     check["rotation_deg"],
+                     ", mirrored" if check["mirrored"] else ""))
+                if (abs(check["scale_error_pct"]) > SCALE_WARN_PCT
+                        or abs(check["rotation_deg"]) > ROTATION_WARN_DEG
+                        or check["mirrored"]):
+                    log("WARNING: measured scale / orientation differs from "
+                        "the calibration: the result uses the measurement")
+            else:
+                log("Measured %0.4f um/pix (no calibration to compare)" %
+                    (1000.0 / np.sqrt(abs(np.linalg.det(jac)))))
+        else:
+            if ds.captures(kind="probe"):
+                log("WARNING: Measure scale: target lost, using the "
+                    "calibration")
+            if jac_cal is None:
+                return Result(self.name,
+                              ok=False,
+                              message="Objective has no um/pixel: run Imager "
+                              "scale")
+            log("Scale %0.4f um/pix, stage origin %s" % (um_per_pix, origin))
+        use = jac if jac is not None else jac_cal
 
         # (dz um, view x um, view y um)
-        points = [(r["dz"] * 1000.0, ) + self._view_um(p, um_per_pix, origin)
-                  for r, p in zip(recs, poss) if p is not None]
+        points = [
+            (r["dz"] * 1000.0, ) +
+            tuple(np.linalg.solve(use, np.array(pos_of[r["fn"]])) * 1000.0)
+            for r in sweep if pos_of.get(r["fn"]) is not None
+        ]
+        recs = sweep
         if len(points) < 4:
             return Result(self.name,
                           ok=False,
@@ -190,12 +314,27 @@ class ZSquareCal(Calibration):
         k_total = math.hypot(stats["x"]["slope"], stats["y"]["slope"])
         angle = float(np.degrees(np.arctan(k_total)))
         values.update({
-            "angle_deg": angle,
-            "um_per_100um": float(k_total * 100.0),
-            "grade": grade(angle),
-            "z_range_um": float(np.ptp(dz)),
-            "um_per_pixel": float(um_per_pix),
+            "angle_deg":
+            angle,
+            "um_per_100um":
+            float(k_total * 100.0),
+            "grade":
+            grade(angle),
+            "z_range_um":
+            float(np.ptp(dz)),
+            "um_per_pixel":
+            float(1000.0 / np.sqrt(abs(np.linalg.det(use)))),
+            "scale_source":
+            "measured" if jac is not None else "calibration",
         })
+        if um_per_pix:
+            values["um_per_pixel_cal"] = float(um_per_pix)
+        if check is not None:
+            values.update({
+                "scale_error_pct": check["scale_error_pct"],
+                "rotation_deg": check["rotation_deg"],
+                "mirrored": check["mirrored"],
+            })
         if mode == track.FIDUCIAL:
             m = fid.analyze_image(track.load_gray(ds.capture_abspath(ref)))
             if m.get("center_offset_frac") is not None:
@@ -256,6 +395,27 @@ class ZSquareCal(Calibration):
             ]
             tables.append(("Results", ["X", "Y", "Total"], rows))
 
+        if values.get("scale_source") == "measured":
+            rows = [("Measured (um/pix)", ["%0.4f" % values["um_per_pixel"]],
+                     "From the Measure scale XY moves: used for the result")]
+            if values.get("um_per_pixel_cal") is not None:
+                rows.append(("Calibrated (um/pix)",
+                             ["%0.4f" % values["um_per_pixel_cal"]
+                              ], "Objective scale (Imager scale calibration)"))
+            if values.get("scale_error_pct") is not None:
+                rows += [
+                    ("Scale error", ["%+0.2f%%" % values["scale_error_pct"]],
+                     "Measured vs calibrated um/pixel. Over %0.0f%%: rerun "
+                     "Imager scale" % SCALE_WARN_PCT),
+                    ("Rotation (deg)", ["%+0.2f" % values["rotation_deg"]],
+                     "Camera rotation vs the planner orientation (image +X "
+                     "is stage +X)"),
+                    ("Mirrored", ["yes" if values["mirrored"] else "no"],
+                     "Image flipped vs the planner orientation: check the "
+                     "camera flip setting / motion origin"),
+                ]
+            tables.append(("Scale check", ["Value"], rows))
+
         settings = []
         if params.get("range_mm") is not None:
             settings.append(
@@ -275,7 +435,9 @@ class ZSquareCal(Calibration):
         ], "What was tracked"))
         if values.get("um_per_pixel") is not None:
             settings.append(
-                ("Scale (um/pix)", ["%0.4f" % values["um_per_pixel"]],
+                ("Scale (um/pix)", ["%0.4f" % values["um_per_pixel"]
+                                    ], "Measured (Measure scale)"
+                 if values.get("scale_source") == "measured" else
                  "The objective scale (Imager scale calibration)"))
         if params.get("stage_origin"):
             settings.append(
@@ -289,6 +451,9 @@ class ZSquareCal(Calibration):
                  "Fraction of the image width. A non-telecentric objective "
                  "adds drift proportional to it: center the dot (Fiducial "
                  "check) if over %0.0f%%" % (fid.CENTER_TOL * 100)))
+        if params.get("note"):
+            settings.append(("Note", [params["note"]],
+                             "Entered by the user before the run"))
         tables.append(("Settings", ["Value"], settings))
         return tables
 

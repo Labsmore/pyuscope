@@ -31,12 +31,28 @@ class Check:
 
 
 class CalOption:
-    """A user selectable boolean for a calibration (shown as a checkbox)"""
-    def __init__(self, key, label, default=False, tooltip=""):
+    """
+    A user selectable value for a calibration
+    kind
+        "bool": checkbox
+        "text": free form string (line edit), ex: a note saved with the run
+    """
+    def __init__(self, key, label, default=False, tooltip="", kind="bool"):
+        assert kind in ("bool", "text"), kind
         self.key = key
         self.label = label
         self.default = default
         self.tooltip = tooltip
+        self.kind = kind
+
+
+def note_option():
+    return CalOption("note",
+                     "Note",
+                     "",
+                     "Free form text saved with the run (dataset metadata), "
+                     "ex: what was changed since the last run",
+                     kind="text")
 
 
 def all_resolutions_option():

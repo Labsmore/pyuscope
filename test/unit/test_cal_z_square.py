@@ -27,6 +27,8 @@ class _ZCtx:
     image up is stage +Y for a "ll" origin (down for "ul")
     Moving +Z shifts the view as if the stage moved lean * dz in XY
     The dot is lost beyond LOST_MM from focus
+    rotation_deg / mirror: camera off the planner layout
+    cal_scale: calibrated um/pixel = true * cal_scale
     """
     W, H = 400, 300
     FOV_MM = 0.25
@@ -37,9 +39,15 @@ class _ZCtx:
                  focus=1.0,
                  mode=track.FIDUCIAL,
                  approach=None,
-                 origin="ll"):
+                 origin="ll",
+                 measure_scale=False,
+                 rotation_deg=0.0,
+                 mirror=False,
+                 cal_scale=1.0):
         self.p = {"x": 0.0, "y": 0.0, "z": focus + 0.003}
         self.origin = origin
+        self.measure_scale = measure_scale
+        self.cal_scale = cal_scale
         # Backlash compensation direction per axis, 0 => none
         self._approach = approach or {"x": -1, "y": -1, "z": -1}
         # Compensation moves done (overshoot and back), per axis
@@ -48,8 +56,11 @@ class _ZCtx:
         self.focus = focus
         self.lean = lean
         self.mode = mode
-        self.m = (self.W / self.FOV_MM) * np.diag(
-            [1.0, -1.0 if origin == "ll" else 1.0])
+        a = np.radians(rotation_deg)
+        rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        flip = np.diag([-1.0 if mirror else 1.0, 1.0])
+        self.m = rot @ flip @ ((self.W / self.FOV_MM) *
+                               np.diag([1.0, -1.0 if origin == "ll" else 1.0]))
         self.max_dz = 0.0
         self.lines = []
 
@@ -93,13 +104,15 @@ class _ZCtx:
     def option(self, cal_name, key, default=None):
         if key == track.OPTION:
             return self.mode
+        if key == "measure_scale":
+            return self.measure_scale
         return default
 
     def objective_config(self):
         return {
             "name": "test",
             "x_view": self.FOV_MM,
-            "um_per_pixel": 1000 * self.FOV_MM / self.W,
+            "um_per_pixel": 1000 * self.FOV_MM / self.W * self.cal_scale,
         }
 
     def stage_origin(self):
@@ -227,6 +240,82 @@ class TestZSquare(unittest.TestCase):
         self.assertAlmostEqual(result.values["x_deg"],
                                np.degrees(np.arctan(0.02)),
                                delta=0.15)
+
+    def test_measure_scale_off(self):
+        """Default: trusts the calibration, no XY moves"""
+        ctx = _ZCtx()
+        ds, result = _run(ctx)
+        self.assertEqual(ctx.xy_moves, 0)
+        self.assertEqual(ds.captures(kind="probe"), [])
+        self.assertEqual(result.values["scale_source"], "calibration")
+
+    def test_measure_scale(self):
+        """Camera off the planner layout and a wrong calibrated scale: the
+        measurement corrects the lean and reports the difference"""
+        for mirror in (False, True):
+            ctx = _ZCtx(lean=(0.035, -0.01),
+                        measure_scale=True,
+                        rotation_deg=7.0,
+                        mirror=mirror,
+                        cal_scale=1.05)
+            ds, result = _run(ctx)
+            v = result.values
+            self.assertEqual(v["scale_source"], "measured")
+            self.assertAlmostEqual(v["x_deg"],
+                                   np.degrees(np.arctan(0.035)),
+                                   delta=0.1)
+            self.assertAlmostEqual(v["y_deg"],
+                                   np.degrees(np.arctan(-0.01)),
+                                   delta=0.1)
+            self.assertAlmostEqual(v["scale_error_pct"],
+                                   100 * (1 / 1.05 - 1),
+                                   delta=0.5)
+            self.assertEqual(v["mirrored"], mirror)
+            if not mirror:
+                self.assertAlmostEqual(v["rotation_deg"], 7.0, delta=0.3)
+            # Probes go the compensated way: only the return compensates
+            self.assertEqual(ctx.comp_moves["x"], 1)
+            self.assertEqual(ctx.comp_moves["y"], 1)
+            titles = [
+                t[0] for t in ZSquareCal().result_tables(
+                    v, result.stats, ds.manifest["params"])
+            ]
+            self.assertIn("Scale check", titles)
+
+    def test_measure_scale_features(self):
+        ctx = _ZCtx(lean=(0.02, 0.0),
+                    mode=track.FEATURES,
+                    measure_scale=True,
+                    rotation_deg=-5.0,
+                    cal_scale=0.97)
+        _ds, result = _run(ctx)
+        self.assertAlmostEqual(result.values["x_deg"],
+                               np.degrees(np.arctan(0.02)),
+                               delta=0.15)
+        self.assertAlmostEqual(result.values["rotation_deg"], -5.0, delta=0.5)
+
+    def test_note(self):
+        """User note is saved with the dataset and shown in Settings"""
+        ctx = _ZCtx()
+        ds, result = _run(ctx)
+        self.assertEqual(ds.manifest["params"]["note"], "")
+        settings = ZSquareCal().result_tables(result.values, result.stats,
+                                              ds.manifest["params"])[-1][2]
+        self.assertNotIn("Note", [row[0] for row in settings])
+
+        ctx = _ZCtx()
+        ctx.option = lambda cal_name, key, default=None: (
+            "shimmed Z rail"
+            if key == "note" else _ZCtx.option(ctx, cal_name, key, default))
+        ds, result = _run(ctx)
+        self.assertEqual(ds.manifest["params"]["note"], "shimmed Z rail")
+        self.assertEqual(ds.manifest["params"]["options"]["note"],
+                         "shimmed Z rail")
+        settings = ZSquareCal().result_tables(result.values, result.stats,
+                                              ds.manifest["params"])[-1][2]
+        self.assertIn(
+            ("Note", ["shimmed Z rail"], "Entered by the user before the run"),
+            settings)
 
     def test_grade(self):
         self.assertEqual(grade(0.05), "excellent")

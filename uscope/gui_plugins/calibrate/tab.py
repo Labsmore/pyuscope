@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -1425,8 +1426,14 @@ class CalRunWidget(QWidget):
         if cal.evaluate_only and cal.options:
             row.addWidget(QLabel("Tune:"))
         for opt in cal.options:
-            cb = QCheckBox(opt.label)
-            cb.setChecked(opt.default)
+            if opt.kind == "text":
+                row.addWidget(QLabel(opt.label))
+                cb = QLineEdit(opt.default)
+                cb.setMinimumWidth(200)
+                cb.setPlaceholderText("optional")
+            else:
+                cb = QCheckBox(opt.label)
+                cb.setChecked(opt.default)
             cb.setToolTip(opt.tooltip)
             self.option_cbs[opt.key] = cb
             row.addWidget(cb)
@@ -1626,7 +1633,12 @@ class CalRunWidget(QWidget):
         return cal_run_names(self.name)
 
     def options(self, tune=True):
-        ret = {k: tune and cb.isChecked() for k, cb in self.option_cbs.items()}
+        ret = {}
+        for k, cb in self.option_cbs.items():
+            if isinstance(cb, QLineEdit):
+                ret[k] = cb.text().strip()
+            else:
+                ret[k] = tune and cb.isChecked()
         if self.target_cb is not None:
             ret["objective"] = self.target_objective()
         if self.sites_cb is not None:

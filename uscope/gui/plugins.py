@@ -159,7 +159,10 @@ BUILTIN_TABS = [
               required=True),
 ]
 
-BUILTIN_PACKAGES = ("uscope.gui_plugins.calibrate", )
+BUILTIN_PACKAGES = (
+    "uscope.gui_plugins.calibrate",
+    "uscope.gui_plugins.objective_eval",
+)
 
 # <script dir>/gui_plugins/<package>/__init__.py
 EXTERNAL_DIR = "gui_plugins"

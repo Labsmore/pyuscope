@@ -493,6 +493,28 @@ class ImagerProperties:
             disp_properties=self.get_disp_properties(),
             mkdir=True)
 
+    def cal_save_user(self, disp_names):
+        """
+        Persist the current value of disp_names to the user calibration
+        These override the microscope calibration on the next load
+        """
+        with self.lock:
+            vals = {
+                disp_name: self.disp_cache[disp_name]
+                for disp_name in disp_names if disp_name in self.disp_cache
+            }
+        if not vals:
+            return
+        self.microscope.usc.imager.cal_update_data(source=self.source_name(),
+                                                   disp_properties=vals)
+
+    def cal_reset_user(self):
+        """
+        Forget user calibration and apply the microscope defaults
+        """
+        self.microscope.usc.imager.cal_remove_data()
+        self.apply_microscope_defaults()
+
     def source_name(self):
         if self.plugin:
             return self.plugin.name()

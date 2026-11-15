@@ -572,6 +572,31 @@ class USCImager:
         }
         writej(self.cal_fn_data(), jout)
 
+    def cal_update_data(self, source, disp_properties):
+        """
+        Merge disp_properties into the user (data dir) calibration
+        Properties not given keep their saved value, if any
+        """
+        fn = self.cal_fn_data()
+        merged = {}
+        if os.path.exists(fn):
+            try:
+                merged = dict(
+                    readj(fn)["configs"]["default"]["disp_properties"])
+            except Exception as e:
+                print("WARNING: Failed to load cal, overwriting: %s" % (e, ))
+        merged.update(disp_properties)
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        self.cal_save_to_data(source=source, disp_properties=merged)
+
+    def cal_remove_data(self):
+        """
+        Drop the user calibration: back to the microscope calibration
+        """
+        fn = self.cal_fn_data()
+        if os.path.exists(fn):
+            os.remove(fn)
+
     def native_pixel_pitch_um(self):
         """
         "pixel size" at max camera resolution

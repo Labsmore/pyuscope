@@ -33,6 +33,7 @@ class ICSDisplayer:
         if not self.cs.model.is_gui_driven(self.disp_name()):
             return
         self.cs.model.disp_prop_write(self.disp_name(), val)
+        self.cs.user_changed(self.disp_name())
 
     def set_value(self, val):
         if val is None:
@@ -280,6 +281,9 @@ def displayer_class(prop):
 
 
 class ImagerControlScroll(QScrollArea):
+    # Wait for a slider to settle before writing the user calibration
+    AUTOSAVE_MS = 500
+
     # Model listener events, possibly from a non-GUI thread
     propertiesSet = pyqtSignal(dict)
     propertiesRead = pyqtSignal(dict)
@@ -293,6 +297,11 @@ class ImagerControlScroll(QScrollArea):
         self.first_update = True
         self.disp2element = {}
         self.update_timer = None
+        # disp names the user changed since the last autosave
+        self.autosave_pending = set()
+        self.autosave_timer = QTimer()
+        self.autosave_timer.setSingleShot(True)
+        self.autosave_timer.timeout.connect(self.autosave)
 
         self.layout = QVBoxLayout()
         self.layout.addLayout(self.buttonLayout())
@@ -339,6 +348,23 @@ class ImagerControlScroll(QScrollArea):
         if element:
             element.setEnabled(val)
 
+    def user_changed(self, disp_name):
+        self.autosave_pending.add(disp_name)
+        self.autosave_timer.start(self.AUTOSAVE_MS)
+
+    def autosave(self):
+        disp_names = self.autosave_pending
+        self.autosave_pending = set()
+        try:
+            self.model.cal_save_user(disp_names)
+        except Exception as e:
+            self.ac.log("WARNING: failed to save imager settings: %s" % (e, ))
+
+    def microscope_default(self):
+        self.autosave_timer.stop()
+        self.autosave_pending = set()
+        self.model.cal_reset_user()
+
     def buttonLayout(self):
         layout = QHBoxLayout()
 
@@ -351,9 +377,11 @@ class ImagerControlScroll(QScrollArea):
                 lambda _checked: self.model.apply_cam_defaults())
 
         self.microscope_default_pb = QPushButton("Microscope default")
+        self.microscope_default_pb.setToolTip(
+            "Discard saved camera settings and use the microscope calibration")
         layout.addWidget(self.microscope_default_pb)
         self.microscope_default_pb.clicked.connect(
-            lambda _checked: self.model.apply_microscope_defaults())
+            lambda _checked: self.microscope_default())
 
         self.cal_save_pb = QPushButton("Cal save")
         layout.addWidget(self.cal_save_pb)

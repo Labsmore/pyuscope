@@ -120,6 +120,32 @@ class CalContext:
         except Exception:
             return {}
 
+    def backlash(self):
+        """Per axis backlash (mm) compensation moves by, {} if unknown"""
+        try:
+            return self.microscope.usc.motion.backlash()
+        except Exception:
+            return {}
+
+    def approach(self):
+        """
+        Per axis direction moves finish in with backlash compensation
+        (-1 / +1), 0 if the axis isn't compensated
+        """
+        comp = self.backlash_compensation()
+        backlash = self.backlash()
+        return {
+            axis: (comp.get(axis) or 0) if backlash.get(axis) else 0
+            for axis in "xyz"
+        }
+
+    def stage_origin(self):
+        """Image orientation vs the stage, as the planner: "ll" or "ul" """
+        try:
+            return self.microscope.usc.motion.origin()
+        except Exception:
+            return "ll"
+
     def objective_config(self):
         if self.plugin is not None:
             return self.plugin.get_objective_config()

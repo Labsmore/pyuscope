@@ -16,6 +16,7 @@ def _build():
     from uscope.cal.calibrations.settle import SettleCal
     from uscope.cal.calibrations.parfocal import ParfocalCal
     from uscope.cal.calibrations.white_balance import WhiteBalanceCal
+    from uscope.cal.calibrations.z_square import ZSquareCal
 
     cals = [
         FiducialCal(),
@@ -27,6 +28,7 @@ def _build():
         UsableAreaCal(),
         ExposureLinearityCal(),
         BacklashZCal(),
+        ZSquareCal(),
         SettleCal(),
         ParfocalCal(),
         WhiteBalanceCal(),

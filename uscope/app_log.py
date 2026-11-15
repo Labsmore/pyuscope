@@ -1,30 +1,41 @@
 """
-Application log file shared by the GUI log window and stderr
+Application log files, one pair per launch:
+-GUI log: what the GUI log window shows
+    data/log/<launch time>[_<microscope>][_<tag>].txt
+    ex: data/log/2026-08-19T01-18-16_lip-m2.txt
+-Console log: everything written to the terminal (stdout + stderr)
+    data/log/<launch time>[_<microscope>][_<tag>]_console.txt
+    ex: data/log/2026-08-19T01-18-16_lip-m2_console.txt
+    Each line timestamped and prefixed with "stdout: " / "stderr: "
 
-One file per launch: data/log/<launch time>[_<microscope>][_<tag>].txt
-ex: data/log/2026-08-19T01-18-16_lip-m2.txt
 The microscope name isn't known until the config is resolved (possibly via
-GRBL auto config), so the file is opened without it and renamed once known
+GRBL auto config), so the console log is opened without it and renamed
+once known
 
-The GUI log window intentionally doesn't show tracebacks
-However they are critical for debugging, so stderr is tee'd into the log file
-(timestamped, "stderr: " prefix) while still going to the terminal as before
-This catches traceback.print_exc() in worker threads, sys.excepthook,
-threading.excepthook and (see install_qt_message_handler()) Qt warnings
-
-Only Python level writes to sys.stderr are captured
-Native code writing straight to fd 2 (ex: GStreamer warnings) is not
+The console log works at the file descriptor level: fds 1 and 2 are pipes
+read by a tee child process (this file run as a script) that writes to the
+terminal as before and to the log file. This captures native code
+(ex: GStreamer warnings), child processes and faulthandler dumps
+Being a separate process, it keeps draining after the app crashes
 """
 
 import datetime
+import faulthandler
 import os
+import select
+import signal
+import subprocess
 import sys
 import threading
 
-# The AppLog installed by install(), if any
-_app_log = None
+# The ConsoleLog installed by install(), if any
+_console_log = None
+# Logs to rename once the microscope is known
+_renamable = []
 # Shared by all log files from this process so they can be matched up
 _launch_ts = None
+
+CONSOLE_TAG = "console"
 
 
 def launch_ts():
@@ -56,17 +67,18 @@ def log_fn(data_dir, microscope=None, tag=None, mkdir=True):
                         "_".join(parts) + ".txt")
 
 
+def console_tag(tag):
+    return "_".join(filter(None, (tag, CONSOLE_TAG)))
+
+
 class AppLog:
+    """
+    GUI log file: text written as is
+    """
     def __init__(self, fn, mode="w"):
         self.fn = fn
         self.fd = open(fn, mode)
         self.lock = threading.Lock()
-        # Is the file at the start of a line?
-        self.nl = True
-        # Set by install() so the file can be renamed once the microscope is known
-        self.data_dir = None
-        self.tag = None
-        self.microscope = None
 
     def rename(self, fn):
         """Move the (open) log file. Writes continue to the same file"""
@@ -76,29 +88,9 @@ class AppLog:
             os.replace(self.fn, fn)
             self.fn = fn
 
-    def _write(self, s):
-        if s:
-            self.fd.write(s)
-            self.nl = s[-1] == "\n"
-
     def write_log(self, s):
-        """Write GUI log text as is"""
         with self.lock:
-            # Don't glue onto a partial stderr line
-            if not self.nl:
-                self._write("\n")
-            self._write(s)
-            self.fd.flush()
-
-    def write_stream(self, data, tag):
-        """Write stream output, prefixing each new line with time and tag"""
-        with self.lock:
-            prefix = "%s %s: " % (datetime.datetime.now().isoformat(
-                sep=" ", timespec="milliseconds"), tag)
-            for line in data.splitlines(keepends=True):
-                if self.nl:
-                    self._write(prefix)
-                self._write(line)
+            self.fd.write(s)
             self.fd.flush()
 
     def close(self):
@@ -106,106 +98,154 @@ class AppLog:
             self.fd.close()
 
 
-class StreamTee:
+class ConsoleLog:
     """
-    Wrap a text stream (ex: sys.stderr): write through to it as before and
-    also copy to an AppLog
+    Redirects fds 1 and 2 through a tee child process into fn
     """
-    def __init__(self, stream, app_log, tag):
-        self.stream = stream
-        self.app_log = app_log
-        self.tag = tag
-        # Set while copying to the log so that anything printed in the process
-        # (ex: a signal handler) goes to the terminal only instead of
-        # recursing / deadlocking on the AppLog lock
-        self.local = threading.local()
-
-    def write(self, data):
-        ret = self.stream.write(data)
-        if getattr(self.local, "busy", False):
-            return ret
-        self.local.busy = True
+    def __init__(self, fn):
+        self.fn = fn
+        # Fails if it exists (see install())
+        # Opened here so a rename can't race the tee opening it
+        log_fd = os.open(fn, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND,
+                         0o664)
+        r_out, w_out = os.pipe()
+        r_err, w_err = os.pipe()
         try:
-            self.app_log.write_stream(data, self.tag)
-        except Exception:
-            # Never break the caller (ex: disk full, file closed at exit)
-            pass
+            # Own session: ^C / terminal hangup go to the app, not the tee
+            self.proc = subprocess.Popen(
+                # -I: uscope/ modules must not shadow the stdlib
+                [sys.executable, "-I", __file__,
+                 str(log_fd), str(r_out), str(r_err)],
+                pass_fds=(log_fd, r_out, r_err),
+                stdin=subprocess.DEVNULL,
+                start_new_session=True)
         finally:
-            self.local.busy = False
-        return ret
+            os.close(log_fd)
+            os.close(r_out)
+            os.close(r_err)
+        self._flush_std()
+        # Restored by close()
+        self.saved_fds = (os.dup(1), os.dup(2))
+        os.dup2(w_out, 1)
+        os.dup2(w_err, 2)
+        os.close(w_out)
+        os.close(w_err)
 
-    def flush(self):
-        self.stream.flush()
+    def _flush_std(self):
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:
+                pass
 
-    def __getattr__(self, name):
-        # fileno(), isatty(), encoding, etc
-        return getattr(self.stream, name)
+    def rename(self, fn):
+        """Move the log file. The tee keeps writing to the same file"""
+        if os.path.exists(fn):
+            raise FileExistsError(fn)
+        os.replace(self.fn, fn)
+        self.fn = fn
+
+    def close(self, timeout=3.0):
+        """
+        Restore the terminal and wait for the tee to finish
+        Child processes still holding the pipes keep the tee running
+        """
+        self._flush_std()
+        os.dup2(self.saved_fds[0], 1)
+        os.dup2(self.saved_fds[1], 2)
+        for fd in self.saved_fds:
+            os.close(fd)
+        try:
+            self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def get():
-    return _app_log
+    return _console_log
 
 
-def install(data_dir, tag=None, stdout=False):
+def install(data_dir, tag=None):
     """
-    Open a new log file in data_dir/log and tee stderr (and optionally stdout)
-    into it
+    Start the console log in data_dir/log and enable faulthandler
     tag: distinguishes apps that may run at the same time (ex: "headless")
-    Returns the AppLog
+    Returns the ConsoleLog
     """
-    global _app_log
+    global _console_log
 
-    assert _app_log is None, "app log already installed"
+    assert _console_log is None, "console log already installed"
     try:
-        log = AppLog(log_fn(data_dir, tag=tag), mode="x")
+        log = ConsoleLog(log_fn(data_dir, tag=console_tag(tag)))
     except FileExistsError:
         # Another launch of the same app in the same second
         tag = "_".join(filter(None, (tag, "pid%u" % os.getpid())))
-        log = AppLog(log_fn(data_dir, tag=tag), mode="x")
+        log = ConsoleLog(log_fn(data_dir, tag=console_tag(tag)))
+    log.data_dir = data_dir
+    log.tag = console_tag(tag)
+    log.microscope = None
+    _console_log = log
+    _renamable.append(log)
+    # Block buffered when not a terminal: lines would be lost on a crash
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(line_buffering=True)
+        except Exception:
+            pass
+    # Fatal signals (ex: segfault in native code): Python stacks to stderr
+    faulthandler.enable(all_threads=True)
+    return log
+
+
+def open_gui_log(data_dir, microscope=None, tag=None):
+    """
+    Open the GUI log for this launch
+    Renamed along with the console log if the microscope isn't known yet
+    """
+    log = AppLog(log_fn(data_dir, microscope=microscope, tag=tag))
     log.data_dir = data_dir
     log.tag = tag
-    _app_log = log
-    if sys.stderr is not None:
-        sys.stderr = StreamTee(sys.stderr, _app_log, "stderr")
-    if stdout and sys.stdout is not None:
-        sys.stdout = StreamTee(sys.stdout, _app_log, "stdout")
-    return _app_log
+    log.microscope = microscope
+    if not microscope:
+        _renamable.append(log)
+    return log
 
 
 def uninstall():
-    global _app_log
+    global _console_log
 
-    if _app_log is None:
+    if _console_log is None:
         return
-    for name in ("stdout", "stderr"):
-        stream = getattr(sys, name)
-        if isinstance(stream, StreamTee) and stream.app_log is _app_log:
-            setattr(sys, name, stream.stream)
-    _app_log.close()
-    _app_log = None
+    if faulthandler.is_enabled():
+        faulthandler.disable()
+    _console_log.close()
+    if _console_log in _renamable:
+        _renamable.remove(_console_log)
+    _console_log = None
 
 
 def set_microscope_name(name):
     """
-    Add the microscope name to the installed log's file name
+    Add the microscope name to the open log file names
     Only the first call renames: later microscopes in the same process are ignored
     """
-    log = _app_log
-    if log is None or log.data_dir is None or log.microscope or not name:
+    if not name:
         return
-    log.microscope = name
-    fn = log_fn(log.data_dir, microscope=name, tag=log.tag)
-    try:
-        log.rename(fn)
-    except Exception as e:
-        print("WARNING: failed to rename log %s => %s: %s" % (log.fn, fn, e),
-              file=sys.stderr)
+    for log in list(_renamable):
+        if log.data_dir is None or log.microscope:
+            continue
+        log.microscope = name
+        fn = log_fn(log.data_dir, microscope=name, tag=log.tag)
+        try:
+            log.rename(fn)
+        except Exception as e:
+            print("WARNING: failed to rename log %s => %s: %s" %
+                  (log.fn, fn, e),
+                  file=sys.stderr)
 
 
 def install_qt_message_handler():
     """
-    Route Qt warnings through sys.stderr so they also get logged
-    By default Qt writes to fd 2 directly
+    Label Qt warnings in the console log
     """
     from PyQt5.QtCore import qInstallMessageHandler, QtMsgType
 
@@ -225,3 +265,63 @@ def install_qt_message_handler():
             pass
 
     qInstallMessageHandler(handler)
+
+
+"""
+Tee child process
+"""
+
+
+def tee_main(log_fd, r_out, r_err):
+    """
+    Copy r_out => fd 1 and r_err => fd 2 unchanged, and both into log_fd
+    Runs until both pipes close (every writer exited)
+    Errors on one side (ex: terminal closed, disk full) don't stop the other
+    """
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    streams = {r_out: (1, b"stdout"), r_err: (2, b"stderr")}
+    # Partial line per pipe: the log only gets whole lines
+    pending = {r_out: b"", r_err: b""}
+    log = open(log_fd, "ab", buffering=0)
+
+    def log_lines(fd, data, final=False):
+        data = pending[fd] + data
+        lines = data.split(b"\n")
+        pending[fd] = b"" if final else lines.pop()
+        out = b""
+        prefix = ("%s " % datetime.datetime.now().isoformat(
+            sep=" ", timespec="milliseconds")).encode() + streams[fd][1] + b": "
+        for line in lines:
+            if final and not line:
+                continue
+            out += prefix + line + b"\n"
+        if out:
+            try:
+                log.write(out)
+            except Exception:
+                pass
+
+    while streams:
+        ready, _w, _x = select.select(list(streams), [], [])
+        for fd in ready:
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                data = b""
+            if not data:
+                log_lines(fd, b"", final=True)
+                del streams[fd]
+                continue
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(streams[fd][0], view):]
+            except OSError:
+                pass
+            log_lines(fd, data)
+
+
+if __name__ == "__main__":
+    tee_main(int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]))

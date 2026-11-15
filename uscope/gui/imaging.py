@@ -1790,12 +1790,9 @@ class MainTab(ArgusTab):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-        # Normally opened at startup so stderr is also captured
-        self.app_log = app_log.get()
-        if self.app_log is None:
-            self.app_log = app_log.AppLog(
-                app_log.log_fn(self.ac.microscope.usc.bc.get_data_dir(),
-                               self.ac.microscope.name))
+        # Terminal output goes to a separate console log (see app_log.install())
+        self.app_log = app_log.open_gui_log(
+            self.ac.microscope.usc.bc.get_data_dir(), self.ac.microscope.name)
         # must be created early to accept early logging
         # not displayed until later though
         self.log_widget = QTextEdit()

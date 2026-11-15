@@ -153,7 +153,7 @@ def run(args):
 def main():
     args = parse_args()
     # Tagged as Argus may be launched in the same second
-    app_log.install(get_bc().get_data_dir(), tag="headless", stdout=True)
+    app_log.install(get_bc().get_data_dir(), tag="headless")
     try:
         sys.exit(run(args))
     except KeyboardInterrupt:

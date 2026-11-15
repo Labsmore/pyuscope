@@ -92,8 +92,7 @@ def default_port():
 
 def trim_data_line(l):
     # print("test", l)
-    assert l[0] == "["
-    assert l[-1] == "]"
+    assert l[0] == "[" and l[-1] == "]", "bad data line: %r" % (l, )
     return l[1:-1]
 
 
@@ -101,8 +100,7 @@ def trim_status_line(l):
     if len(l) < 2:
         raise ValueError("bad status line, len=%u" % len(l))
     # print("test", l)
-    assert l[0] == "<"
-    assert l[-1] == ">"
+    assert l[0] == "<" and l[-1] == ">", "bad status line: %r" % (l, )
     return l[1:-1]
 
 
@@ -753,6 +751,10 @@ class GRBLSer:
                         ret.append(l)
                     elif not alarm:
                         alarm = GrblAlarm(alarm_line_str(l))
+            # Late reply to an earlier ? (ex: it timed out)
+            elif l[0] == "<" and l[-1] == ">":
+                self.stats.inc("stale_status_lines")
+                self.stats.event("stale_status_line", line=l, command=out)
             else:
                 if trim_data and not (l[0] == "[" and l[-1] == "]"):
                     # trim_data asserts on these
@@ -768,14 +770,14 @@ class GRBLSer:
         Send a command and expect nothing back before ok
         """
         ret = self.txrxs(out, nl=nl)
-        assert len(ret) == 0
+        assert len(ret) == 0, "%s: expected no reply, got %r" % (out, ret)
 
     def txrx(self, out, nl=True):
         """
         Send a command and expect one line back before ok
         """
         ret = self.txrxs(out, nl=nl)
-        assert len(ret) == 1
+        assert len(ret) == 1, "%s: expected 1 reply line, got %r" % (out, ret)
         return ret[0]
 
     def help(self):

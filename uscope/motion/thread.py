@@ -4,6 +4,7 @@ from uscope.threads import CommandThreadBase, CommandThreadDead, SimpleThread
 from uscope.microscope import MicroscopeStop
 
 import serial
+import sys
 import threading
 import queue
 import time
@@ -530,10 +531,11 @@ class MotionThreadBase(CommandThreadBase):
         The motion controller had an unrecoverable error
         Fail everything that is waiting on us so nothing hangs
         """
-        self.log(f"ERROR: motion thread crashed with critical error: {e}")
-        print("")
-        print("ERROR: motion controller crashed w/ critical error")
-        print(traceback.format_exc())
+        self.log(f"ERROR: motion thread crashed with critical error: "
+                 f"{type(e).__name__}: {e}")
+        print("ERROR: motion controller crashed w/ critical error",
+              file=sys.stderr)
+        traceback.print_exc()
         try:
             self.motion.close()
         except Exception:
@@ -704,10 +706,10 @@ class MotionThreadBase(CommandThreadBase):
                                      error=str(e))
                     ret = e
                 except Exception as e:
-                    self.log(f"WARNING: motion thread crashed: {e}")
-                    print("")
-                    print("WARNING: motion thread crashed")
-                    print(traceback.format_exc())
+                    self.log(f"WARNING: motion thread crashed: {command}: "
+                             f"{type(e).__name__}: {e}")
+                    print("WARNING: motion thread crashed", file=sys.stderr)
+                    traceback.print_exc()
                     self._diag_inc("exceptions")
                     self._diag_event("exception",
                                      command=command,

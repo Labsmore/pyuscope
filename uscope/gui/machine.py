@@ -355,6 +355,8 @@ class MachineTab(ArgusTab):
             ("garbled_status_lines", "Garbled status lines",
              "Expected <...>"),
             ("unexpected_lines", "Unexpected lines", "Expected [...] or ok"),
+            ("stale_status_lines", "Stale status lines",
+             "Late <...> reply, ignored"),
             ("flushes", "Flushes", "Input / output discarded"),
             ("flushed_bytes", "Flushed bytes", "Unread data discarded"),
             ("recovers", "Recover attempts", "Resync after comms error"),
@@ -374,7 +376,8 @@ class MachineTab(ArgusTab):
         rows += last_event_rows(
             diag["last"], now,
             ("error", "alarm", "alarm_state", "timeout", "status_failure",
-             "garbled_status_line", "unexpected_line", "recover",
+             "garbled_status_line", "unexpected_line", "stale_status_line",
+             "recover",
              "recover_failure", "flush_discard", "reset", "move_failure",
              "jog_cancel_failure", "motion_stall", "homing_failure",
              "rejected_query"))

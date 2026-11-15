@@ -17,7 +17,7 @@ from PyQt5.QtCore import *
 from PyQt5.QtWidgets import *
 
 import os.path
-from uscope.util import utcnow
+from uscope.util import utcnow, format_when
 from uscope.imager.imager_util import hdr_exposure_sequence, format_exposure_csv
 import threading
 
@@ -496,7 +496,6 @@ class CameraResolutionWidget(AWidget):
     def refresh_calibrated(self):
         """Resolution the scale in use was measured at versus the current one"""
         from uscope.cal.calibrations.scale import calibrated_resolution
-        from uscope.gui.calibration import _format_when
         try:
             info = calibrated_resolution(self.ac.microscope)
         except Exception as e:
@@ -511,7 +510,7 @@ class CameraResolutionWidget(AWidget):
             self.calibrated_l.setToolTip(
                 "Run Imager scale (Calibrate tab) to measure um / pixel")
             return
-        when = _format_when(info["measured_at"])
+        when = format_when(info["measured_at"])
         what = "objective scale" if info["objective"] else "scale"
         if info["wh"] is None:
             self.calibrated_l.setText("Resolution unknown, %s" % when)

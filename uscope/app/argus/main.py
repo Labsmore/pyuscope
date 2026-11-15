@@ -28,13 +28,13 @@ import threading
 
 from uscope.gui.common import ArgusCommon, error
 
-from uscope.gui.widgets import TopWidget, BatchImageTab, StitchingTab, MeasureTab
+from uscope.gui.widgets import TopWidget, MeasureTab
 from uscope.gui.imaging import MainTab, PanoramaTab, ImagerTab
-from uscope.gui.machine import MachineTab
 from uscope.gui.scripting import ScriptingTab
 from uscope.gui.instruments import InstrumentsTab
-from uscope.instrument_db import InstrumentDB
-from uscope.gui.calibration import CalibrateTab, CalibrationTab, OpticsTab
+from uscope.gui import plugins as gui_plugins
+from uscope.instrument_db import InstrumentDB, default_script_dirs
+from uscope.gui.cal_store import CalibrationTab, OpticsTab
 from uscope.gui.objectives import ObjectivesTab
 from uscope.gui.minimap import MinimapTab
 from uscope.gui.snapshot_viewer import SnapshotViewerTab
@@ -123,6 +123,9 @@ class ArgusOptionsWindow(QWidget):
         self.tabs.addTab(self.mw.opticsTab, "Optics")
         self.tabs.addTab(self.mw.calibrationTab, "Calibration")
         self.tabs.addTab(self.mw.instrumentsTab, "Instruments")
+        for plugin, tab in self.mw.plugin_tabs:
+            if plugin.placement == gui_plugins.OPTIONS:
+                self.tabs.addTab(tab, plugin.title)
         top = QVBoxLayout()
         top.addWidget(self.tabs)
         self.setLayout(top)
@@ -253,8 +256,7 @@ class MainWindow(AMainWindow):
         self.imagerTab.show_advanced(expert)
         all_tabs = list(self.ac.tabs.items())
         for name, tab in all_tabs:
-            if tab not in (self.machineTab, self.calibrateTab, self.batchTab,
-                           self.scriptingTab, self.stitchingTab):
+            if tab not in self.expert_tabs:
                 continue
             index = self.tab_widget.indexOf(tab)
             if expert and index < 0:
@@ -269,14 +271,45 @@ class MainWindow(AMainWindow):
             elif not expert and index >= 0:
                 self.tab_widget.removeTab(index)
 
-    def show_calibrate_tab(self):
-        if self.tab_widget.indexOf(self.calibrateTab) < 0:
-            self.ac.log("Enabling expert view to show the Calibrate tab")
+    def get_tab(self, name):
+        """
+        Tab / page by aname (ex: "Calibrate", "instrument:foo"), None if not
+        loaded
+        """
+        return self.awidgets.get(name)
+
+    def show_tab(self, name):
+        """
+        Bring a tab to the front, enabling expert view if that's what hides it
+        Advanced options pages open that window. Returns the tab, None if
+        not loaded or hidden
+        """
+        tab = self.get_tab(name)
+        if tab is None:
+            return None
+        options = self.argus_options_window.tabs
+        if options.indexOf(tab) >= 0:
+            options.setCurrentWidget(tab)
+            self.argus_options_window.show()
+            self.argus_options_window.raise_()
+            return tab
+        if self.tab_widget.indexOf(tab) < 0:
+            if tab not in self.expert_tabs:
+                return None
+            self.ac.log("Enabling expert view to show the %s tab" %
+                        self.tab_widget_name(tab))
             self.expertView.setChecked(True)
             self.expertViewTriggered()
-        self.tab_widget.setCurrentWidget(self.calibrateTab)
+        self.tab_widget.setCurrentWidget(tab)
         self.raise_()
         self.activateWindow()
+        return tab
+
+    def tab_widget_name(self, tab):
+        for name, other in self.ac.tabs.items():
+            if other is tab:
+                return name
+        return None
 
     def _cache_load(self, j):
         j = j.get("main_window", {})
@@ -309,7 +342,7 @@ class MainWindow(AMainWindow):
         return tab
 
     def init_objects(self):
-        # Tabs
+        # Core tabs
         self.mainTab = self.add_tab(MainTab, "Main")
         # PanoramaTab uses Main's imaging widget
         self.ac.mainTab = self.mainTab
@@ -317,14 +350,9 @@ class MainWindow(AMainWindow):
         self.ac.panoramaTab = self.panoramaTab
         self.imagerTab = self.add_tab(ImagerTab, "Imager")
         self.ac.imagerTab = self.imagerTab
-        self.machineTab = self.add_tab(MachineTab, "GRBL")
-        self.calibrateTab = self.add_tab(CalibrateTab, "Calibrate")
         self.measureTab = self.add_tab(MeasureTab, "Measure")
         self.minimapTab = self.add_tab(MinimapTab, "Minimap")
         self.snapshotsTab = self.add_tab(SnapshotViewerTab, "Snapshots")
-        self.batchTab = self.add_tab(BatchImageTab, "Batch")
-        self.scriptingTab = self.add_tab(ScriptingTab, "Scripting")
-        self.stitchingTab = self.add_tab(StitchingTab, "CloudStitch")
 
         # Display order (independent of construction order above)
         display_order = [
@@ -334,15 +362,30 @@ class MainWindow(AMainWindow):
             self.minimapTab,
             self.panoramaTab,
             self.imagerTab,
-            self.machineTab,
-            self.calibrateTab,
-            self.batchTab,
-            self.scriptingTab,
-            self.stitchingTab,
         ]
+
+        # Built in expert tabs and GUI plugins (uscope/gui/plugins.py)
+        # Main tab log doesn't exist yet: warnings go to stdout / app log
+        self.plugin_tabs = []
+        self.expert_tabs = set()
+        for plugin in gui_plugins.load_plugins(
+                default_script_dirs(self.ac.microscope.bc), log=print):
+            tab = plugin.create(self.ac, parent=self)
+            self.plugin_tabs.append((plugin, tab))
+            if plugin.placement == gui_plugins.MAIN:
+                self.ac.tabs[plugin.title] = tab
+                display_order.append(tab)
+                if plugin.expert_only:
+                    self.expert_tabs.add(tab)
+
         name_by_tab = {tab: name for name, tab in self.ac.tabs.items()}
         self.ac.tabs = {name_by_tab[tab]: tab for tab in display_order}
 
+        # Core features living in built in tabs
+        self.machineTab = self.get_tab("GRBL")
+        self.batchTab = self.get_tab("Batch")
+        self.scriptingTab = self.get_tab("Scripting")
+        self.stitchingTab = self.get_tab("CloudStitch")
         # FIXME: hack, come up with something more intuitive
         self.ac.scriptingTab = self.scriptingTab
         self.ac.stitchingTab = self.stitchingTab
@@ -438,9 +481,15 @@ class MainWindow(AMainWindow):
         fileMenu.addAction(self.clearLog)
         self.clearLog.triggered.connect(self.clearLogTriggered)
         self.expertView = QAction("Expert view", fileMenu, checkable=True)
+        expert_names = [
+            name for name, tab in self.ac.tabs.items()
+            if tab in self.expert_tabs
+        ]
+        if len(expert_names) > 1:
+            expert_names[-2:] = [" and ".join(expert_names[-2:])]
         self.expertView.setToolTip(
-            "Show GRBL, Calibrate, Batch, Scripting and CloudStitch tabs, "
-            "RTSP server and advanced movement")
+            "Show %s tabs, RTSP server and advanced movement" %
+            ", ".join(expert_names))
         fileMenu.addAction(self.expertView)
         self.expertView.setChecked(config.bc.dev_mode())
         self.expertView.triggered.connect(self.expertViewTriggered)

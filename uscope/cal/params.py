@@ -13,7 +13,7 @@ import copy
 import json
 
 from uscope.cal import target as cal_target
-from uscope.cal.store import CalEntry, SCOPE_FIELDS, _scope_tuple
+from uscope.cal.store import CalEntry, SCOPE_FIELDS, scope_tuple
 from uscope.util import utcnow
 
 
@@ -612,7 +612,7 @@ def rows(microscope):
     seen = set()
 
     def add(param, scope):
-        ident = (param.key, _scope_tuple(scope))
+        ident = (param.key, scope_tuple(scope))
         if ident in seen:
             return
         seen.add(ident)

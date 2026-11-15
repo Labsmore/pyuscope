@@ -1,0 +1,273 @@
+"""
+GUI plugins: Argus tabs (or Advanced options pages) in their own package
+
+Unlike a script (uscope/scripting.py: Qt free, own thread, generic UI) a GUI
+plugin is an ArgusTab subclass (uscope/gui/widgets.py) living in the GUI
+thread with full Qt access. It may run a ScriptJob in the background
+(see uscope/gui_plugins/calibrate/tab.py) but is not a script
+
+A plugin package is a directory with an __init__.py exposing GUI_PLUGINS,
+a list of GuiPlugin descriptors:
+
+    from uscope.gui.plugins import GuiPlugin
+
+    GUI_PLUGINS = [
+        GuiPlugin("My tab", tab=".tab:MyTab", expert_only=True),
+    ]
+
+tab: the ArgusTab class, or where to import it from: "package.module:Class"
+or ".module:Class" relative to the plugin package (imported lazily so a
+broken plugin doesn't take Argus down)
+Built in plugins are listed in BUILTIN_PACKAGES. External ones are found
+in <script dir>/gui_plugins/<package>/ for each script dir (bc script_dirs,
+same as the Scripting tab and instruments). A plugin that fails to import
+logs a warning and is skipped
+
+Host surface a plugin may use (the ArgusTab gets ac, its parent is the
+MainWindow mw = ac.mw):
+    ac.log(msg)                     Main tab log (GUI thread only; use
+                                    ac.microscope.log from other threads)
+    ac.microscope                   Microscope: cal_store, objective_state,
+                                    usc (config), imager, kinematics
+    ac.motion_thread                Stage moves: move_absolute(pos),
+                                    get_pos_cache(), stop()
+    ac.motion.check_valid_position(pos)
+    ac.is_idle()                    No snapshot / explore in progress
+    ac.scan_runner.is_running()     Panorama scan in progress
+    ac.set_crop_enabled(bool), ac.set_camera_resolution(wh),
+    ac.resolution_selector()        Camera geometry (thread safe)
+    ac.objectiveChanged(dict), ac.imageGeometryChanged(),
+    ac.captureFormatChanged(str)    Signals to refresh on
+    ac.microscope.cal_store.subscribe(cb)  cb(store, keys) from any thread
+    mw.show_tab(name), mw.get_tab(name)    Other tabs by aname (None if not
+                                    loaded). show_tab enables expert view
+                                    for an expert only tab
+    ScriptJob (uscope/scripting.py) with QtScriptHost (uscope/gui/scripting.py)
+                                    Background job with the thread safe
+                                    hardware API, callbacks as Qt signals
+AWidget lifecycle hooks: _initUI(), _post_ui_init() (threads running,
+microscope configured), _shutdown_request(phase), _shutdown_join(),
+_cache_save(j) / _cache_load(j) (argus.j5 GUI state), _cache_sn_save /
+_cache_sn_load (per microscope serial), _poll_misc() (200 ms)
+This is a documented facade, not a sandbox
+"""
+
+import importlib
+import importlib.util
+import os
+import sys
+import traceback
+
+# Placement
+MAIN = "main"
+OPTIONS = "options"
+
+
+class GuiPlugin:
+    """
+    Describes one tab. Resolve the class with load(), create the tab with
+    create()
+    """
+    # Main tab display order of the built in tabs. The core tabs (Main,
+    # Snapshots, Measure, Minimap, Panorama, Imager) always come first.
+    # Instrument tabs are inserted before Batch
+    ORDER_GRBL = 70
+    ORDER_CALIBRATE = 80
+    ORDER_DEFAULT = 85
+    ORDER_BATCH = 90
+    ORDER_SCRIPTING = 100
+    ORDER_CLOUD_STITCH = 110
+
+    def __init__(self,
+                 name,
+                 tab,
+                 title=None,
+                 expert_only=False,
+                 placement=MAIN,
+                 order=ORDER_DEFAULT,
+                 required=False):
+        """
+        name: aname, unique. Used by mw.get_tab() / show_tab()
+        tab: ArgusTab subclass or import string (see module doc)
+        title: tab label, default name
+        expert_only: shown with File => Expert view
+        placement: MAIN tab or OPTIONS (File => Advanced options page)
+        order: main tab position hint, lower first
+        required: a load failure is fatal (built in tabs Argus depends on)
+        """
+        assert placement in (MAIN, OPTIONS), placement
+        self.name = name
+        self.tab = tab
+        self.title = title or name
+        self.expert_only = bool(expert_only)
+        self.placement = placement
+        self.order = order
+        self.required = required
+        # Set by the loader: package name for relative imports / log context
+        self.package = None
+        self.source = "built in"
+        self.cls = None
+
+    def __repr__(self):
+        return "GuiPlugin(%r, %s)" % (self.name, self.source)
+
+    def load(self):
+        """Resolve the tab class. Raises on failure"""
+        if self.cls is not None:
+            return self.cls
+        if isinstance(self.tab, str):
+            modname, _sep, clsname = self.tab.partition(":")
+            if not clsname:
+                raise ValueError("tab must be 'module:Class': %r" % self.tab)
+            if modname.startswith("."):
+                if not self.package:
+                    raise ValueError("relative tab import outside a package")
+                module = importlib.import_module(modname, package=self.package)
+            else:
+                module = importlib.import_module(modname)
+            self.cls = getattr(module, clsname)
+        else:
+            self.cls = self.tab
+        return self.cls
+
+    def create(self, ac, parent):
+        return self.load()(ac=ac, aname=self.name, parent=parent)
+
+
+# Built in tabs described the same way, so the expert view set and display
+# order come from one list
+BUILTIN_TABS = [
+    GuiPlugin("GRBL",
+              tab="uscope.gui.machine:MachineTab",
+              expert_only=True,
+              order=GuiPlugin.ORDER_GRBL,
+              required=True),
+    GuiPlugin("Batch",
+              tab="uscope.gui.widgets:BatchImageTab",
+              expert_only=True,
+              order=GuiPlugin.ORDER_BATCH,
+              required=True),
+    GuiPlugin("Scripting",
+              tab="uscope.gui.scripting:ScriptingTab",
+              expert_only=True,
+              order=GuiPlugin.ORDER_SCRIPTING,
+              required=True),
+    GuiPlugin("CloudStitch",
+              tab="uscope.gui.widgets:StitchingTab",
+              expert_only=True,
+              order=GuiPlugin.ORDER_CLOUD_STITCH,
+              required=True),
+]
+
+BUILTIN_PACKAGES = ("uscope.gui_plugins.calibrate", )
+
+# <script dir>/gui_plugins/<package>/__init__.py
+EXTERNAL_DIR = "gui_plugins"
+
+
+def _package_plugins(module, source, log):
+    plugins = getattr(module, "GUI_PLUGINS", None)
+    if plugins is None:
+        log("WARNING: GUI plugin %s: no GUI_PLUGINS list, skipping" %
+            (source, ))
+        return []
+    ret = []
+    for plugin in plugins:
+        if not isinstance(plugin, GuiPlugin):
+            log("WARNING: GUI plugin %s: GUI_PLUGINS entry %r isn't a "
+                "GuiPlugin, skipping" % (source, plugin))
+            continue
+        plugin.package = module.__name__
+        plugin.source = source
+        ret.append(plugin)
+    return ret
+
+
+def _import_external(directory, modname):
+    """
+    Import directory as package modname (unique: load_plugin_module() reuses
+    one name for scripts, which would clash)
+    """
+    init = os.path.join(directory, "__init__.py")
+    spec = importlib.util.spec_from_file_location(
+        modname, init, submodule_search_locations=[directory])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[modname] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(modname, None)
+        raise
+    return module
+
+
+def discover(script_dirs, log=print):
+    """
+    Descriptors of the external plugin packages in script_dirs
+    ({source name: directory}), not yet loaded
+    """
+    ret = []
+    for source, directory in (script_dirs or {}).items():
+        root = os.path.join(directory, EXTERNAL_DIR)
+        if not os.path.isdir(root):
+            continue
+        for basename in sorted(os.listdir(root)):
+            pkgdir = os.path.join(root, basename)
+            if basename.startswith("_") or not os.path.isfile(
+                    os.path.join(pkgdir, "__init__.py")):
+                continue
+            where = "%s:%s/%s" % (source, EXTERNAL_DIR, basename)
+            safe = "".join(c if c.isalnum() else "_"
+                           for c in "%s_%s" % (source, basename))
+            try:
+                module = _import_external(pkgdir,
+                                          "pyuscope_gui_plugin_" + safe)
+            except Exception as e:
+                log("WARNING: GUI plugin %s: failed to import: %s" %
+                    (where, e))
+                traceback.print_exc()
+                continue
+            ret += _package_plugins(module, where, log)
+    return ret
+
+
+def load_plugins(script_dirs=None, log=print):
+    """
+    Loaded descriptors (cls resolved) in display order: built in tabs,
+    built in plugin packages, then external packages from script_dirs
+    A plugin that fails to load is logged and skipped unless required
+    Duplicate names / titles are skipped
+    """
+    plugins = list(BUILTIN_TABS)
+    for modname in BUILTIN_PACKAGES:
+        try:
+            module = importlib.import_module(modname)
+        except Exception as e:
+            log("WARNING: GUI plugin %s: failed to import: %s" % (modname, e))
+            traceback.print_exc()
+            continue
+        plugins += _package_plugins(module, modname, log)
+    plugins += discover(script_dirs, log=log)
+
+    ret = []
+    names = set()
+    titles = set()
+    for plugin in plugins:
+        try:
+            plugin.load()
+        except Exception as e:
+            if plugin.required:
+                raise
+            log("WARNING: GUI plugin %s (%s): failed to load: %s" %
+                (plugin.name, plugin.source, e))
+            traceback.print_exc()
+            continue
+        if plugin.name in names or plugin.title in titles:
+            log("WARNING: GUI plugin %s (%s): name or title already used, "
+                "skipping" % (plugin.name, plugin.source))
+            continue
+        names.add(plugin.name)
+        titles.add(plugin.title)
+        ret.append(plugin)
+    # Stable: listing order within the same order value
+    return sorted(ret, key=lambda p: p.order)

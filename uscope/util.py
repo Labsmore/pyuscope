@@ -323,6 +323,23 @@ def datetime_file_str():
                                                           '-').split('.')[0]
 
 
+def format_when(iso):
+    """
+    ISO timestamp (naive => UTC, ex: CalEntry.measured_at) as a short local
+    time string for display
+    """
+    if not iso:
+        return "unknown date"
+    try:
+        when = datetime.datetime.fromisoformat(iso)
+    except ValueError:
+        return iso
+    if when.tzinfo is None:
+        # Stored as UTC
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
 def default_date_dir(root, prefix, postfix):
     """
     root: directory to place dir in

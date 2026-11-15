@@ -34,6 +34,8 @@ class QtScriptHost(QObject, ScriptHost):
     show_image_sig = pyqtSignal(object, str)
     # (title, text, buttons, (answer list, threading.Event))
     prompt_sig = pyqtSignal(str, str, list, object)
+    # (fraction 0.0 to 1.0, text)
+    progress_sig = pyqtSignal(float, str)
     done_sig = pyqtSignal(object)
 
     def __init__(self, parent=None):
@@ -52,6 +54,9 @@ class QtScriptHost(QObject, ScriptHost):
         while not ev.wait(0.15):
             check_running()
         return box[0] if box else buttons[-1]
+
+    def progress(self, frac, text):
+        self.progress_sig.emit(float(frac), str(text))
 
     def done(self, plugin):
         self.done_sig.emit(plugin)

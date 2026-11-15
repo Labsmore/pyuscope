@@ -31,7 +31,8 @@ def _cal_store(microscope):
     return getattr(microscope, "cal_store", None)
 
 
-def _scope_tuple(scope):
+def scope_tuple(scope):
+    """Hashable identity of a scope dict (see CalEntry.identity())"""
     if not scope:
         return ()
     return tuple(sorted((k, _freeze(v)) for k, v in scope.items()
@@ -46,7 +47,7 @@ def _freeze(v):
     return v
 
 
-def _scope_matches(entry_scope, query_scope):
+def scope_matches(entry_scope, query_scope):
     """True if every key in entry_scope is present and equal in query_scope.
 
     An empty entry scope matches any query (least specific).
@@ -62,6 +63,11 @@ def _scope_matches(entry_scope, query_scope):
         if _freeze(query_scope[k]) != _freeze(v):
             return False
     return True
+
+
+# Older names
+_scope_tuple = scope_tuple
+_scope_matches = scope_matches
 
 
 def _scope_specificity(scope):
@@ -152,7 +158,7 @@ class CalEntry:
                    extra=extra)
 
     def identity(self):
-        return (self.key, _scope_tuple(self.scope))
+        return (self.key, scope_tuple(self.scope))
 
     def scope_label(self):
         if not self.scope:
@@ -217,12 +223,19 @@ class CalStore:
         """callback(store, keys) after a mutating save."""
         self._listeners.append(callback)
 
-    def _notify(self, keys):
+    def notify(self, keys):
+        """
+        Tell subscribers keys changed
+        For callers that batch several set() / delete(..., save=False,
+        notify=False) then save() once
+        """
         for cb in list(self._listeners):
             try:
                 cb(self, keys)
             except Exception:
                 pass
+
+    _notify = notify
 
     def load(self):
         with self._lock:
@@ -315,7 +328,7 @@ class CalStore:
                 continue
             if not include_disabled and not e.enabled:
                 continue
-            if not _scope_matches(e.scope, scope):
+            if not scope_matches(e.scope, scope):
                 continue
             spec = _scope_specificity(e.scope)
             if spec > best_spec or (spec == best_spec and is_user
@@ -333,7 +346,7 @@ class CalStore:
 
     def find_exact(self, key, scope=None, include_factory=False,
                    include_user=True):
-        scope_t = _scope_tuple(scope)
+        scope_t = scope_tuple(scope)
         with self._lock:
             pools = []
             if include_user:
@@ -342,7 +355,7 @@ class CalStore:
                 pools.append(self._factory)
             for pool in pools:
                 for e in pool:
-                    if e.key == key and _scope_tuple(e.scope) == scope_t:
+                    if e.key == key and scope_tuple(e.scope) == scope_t:
                         return e
         return None
 
@@ -357,22 +370,22 @@ class CalStore:
         if save:
             self.save()
         if notify:
-            self._notify([entry.key])
+            self.notify([entry.key])
         return entry
 
     def delete(self, key, scope=None, save=True, notify=True):
-        scope_t = _scope_tuple(scope)
+        scope_t = scope_tuple(scope)
         with self._lock:
             before = len(self._user)
             self._user = [
                 e for e in self._user
-                if not (e.key == key and _scope_tuple(e.scope) == scope_t)
+                if not (e.key == key and scope_tuple(e.scope) == scope_t)
             ]
             changed = len(self._user) != before
         if changed and save:
             self.save()
         if changed and notify:
-            self._notify([key])
+            self.notify([key])
         return changed
 
     def set_enabled(self, key, scope, enabled, save=True, notify=True):
@@ -392,7 +405,7 @@ class CalStore:
         if save:
             self.save()
         if notify:
-            self._notify([key])
+            self.notify([key])
         return True
 
     def objective_entries(self, name, include_factory=False):
@@ -423,7 +436,7 @@ class CalStore:
         if save:
             self.save()
         if notify:
-            self._notify(sorted({e.key for e in moving}))
+            self.notify(sorted({e.key for e in moving}))
         return len(moving)
 
     def as_dict(self):
@@ -505,7 +518,7 @@ class CalStore:
                         k: v
                         for k, v in e.scope.items() if k == "objective"
                     }
-                    ident = ("imager.crop_fractions", _scope_tuple(scope))
+                    ident = ("imager.crop_fractions", scope_tuple(scope))
                     if any(x.identity() == ident for x in pool):
                         e.enabled = False
                         migrated.append(e)
@@ -538,7 +551,7 @@ class CalStore:
         if user_changed:
             self.save()
         if migrated:
-            self._notify(["imager.crop_fractions"])
+            self.notify(["imager.crop_fractions"])
         return len(migrated)
 
     def migrate_response_scope(self):
@@ -562,7 +575,7 @@ class CalStore:
                         k: v
                         for k, v in e.scope.items() if k != "objective"
                     }
-                    ident = ("imager.response", _scope_tuple(scope))
+                    ident = ("imager.response", scope_tuple(scope))
                     same = [
                         x for x in pool if x is not e and x.enabled
                         and x.identity() == ident
@@ -580,7 +593,7 @@ class CalStore:
         if user_changed:
             self.save()
         if changed:
-            self._notify(["imager.response"])
+            self.notify(["imager.response"])
         return len(changed)
 
     def migrate_um_per_pixel(self, value, source="legacy:argus.j5"):

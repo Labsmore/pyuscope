@@ -5,6 +5,8 @@ Qt free: usable from Argus or headless (see app/headless.py)
 A script is a .py file defining a class named Plugin that subclasses ScriptingPlugin
 It runs in its own thread against a session object
 (ArgusCommon in the GUI, HeadlessSession otherwise)
+ScriptJob is the thread + hardware API without the script contract, for
+other long running jobs (ex: the Calibrate tab)
 
 Session interface used here:
     microscope, usc, motion, motion_thread, image_processing_thread
@@ -75,6 +77,12 @@ class ScriptHost:
         """
         return buttons[-1]
 
+    def progress(self, frac, text):
+        """
+        Long job progress: frac 0.0 to 1.0, text describing the current step
+        """
+        pass
+
     def done(self, plugin):
         pass
 
@@ -142,13 +150,18 @@ class HeadlessScriptHost(ScriptHost):
         self.done_event.set()
 
 
-class ScriptingPlugin:
+class ScriptJob:
+    """
+    A job run in its own thread against a session with the thread safe
+    hardware API (position / move / image / imager_* / ...)
+    Subclass and implement run_job()
+    ScriptingPlugin adds the user script contract (run_test(), inputs)
+    """
     def __init__(self, session, host=None):
         self.session = session
         if host is None:
             host = ScriptHost()
         self.host = host
-        self._input = None
         self.se = None
         self._thread = None
         self.ident = None
@@ -161,7 +174,6 @@ class ScriptingPlugin:
     def reset(self):
         self._succeeded = None
         self.result_message = None
-        self.new_defaults = {}
         self._running.set()
 
     def start(self):
@@ -225,19 +237,6 @@ class ScriptingPlugin:
         """
         self._running.clear()
 
-    def get_input(self):
-        """
-        Return a dictionary containing applicable fields
-        """
-        return self._input
-
-    def set_input_default(self, k, value):
-        """
-        Allows a script to have modes that setup various parameters
-        NOTE: this used to be by label, now its by key
-        """
-        self.new_defaults[k] = value
-
     def fail(self, message):
         """
         Thread should call this to abort a run
@@ -258,18 +257,16 @@ class ScriptingPlugin:
     def succeeded(self):
         return bool(self._succeeded)
 
-    def run(self, input_=None, button_value=None, top_level=True):
+    def run(self, top_level=True):
+        """
+        Thread entry point: run_job() with cleanup and result bookkeeping
+        top_level: report done to the host (False when nested in another job)
+        """
         self.tstart = time.time()
-        if button_value is not None:
-            self._input = {"button": {"value": button_value}}
-        if input_ is not None:
-            self._input = input_
-        if self._input is None:
-            self._input = {}
         self.ident = threading.current_thread().ident
         try:
             with StopEvent(self.session.microscope) as self.se:
-                self.run_test()
+                self.run_job()
                 self.wrap_cleanup("Done. Running cleanup")
             self._succeeded = True
         except TestFailed:
@@ -324,6 +321,12 @@ class ScriptingPlugin:
             self._running.clear()
 
     def cleanup(self):
+        pass
+
+    def run_job(self):
+        """
+        The work, in the job thread
+        """
         pass
 
     """
@@ -559,19 +562,6 @@ class ScriptingPlugin:
     -Be more model dependent
     -Require more advanced software concepts
     """
-
-    def run_plugin(self, plugin, input_=None, button_value=None):
-        """
-        WARNING: this is very rough and doesn't work well
-
-        TODO:
-        -Better Input defaults
-        -Imports don't get fully cleaned?
-        -Cleanup / stop doesn't work correctly
-        """
-        p = plugin.Plugin(session=self.session, host=self.host)
-        p.check_running = self.check_running
-        p.run(input_=input_, button_value=button_value, top_level=False)
 
     def run_planner_hconfig(self, hconfig, cbsync=None):
         """
@@ -837,30 +827,6 @@ class ScriptingPlugin:
         # No check_running(): has to work restoring after a stop
         self.session.set_camera_resolution(wh, persist=persist)
 
-    def calibrate_all_resolutions(self,
-                                  names=("dark_frame", "flat_field"),
-                                  quality="quick",
-                                  objectives=None,
-                                  apply=True):
-        """
-        Calibrate at every camera resolution so that each has its own files
-        Prompts for the setup (ex: block the light) before each calibration
-        Crop and resolution are restored afterwards
-        names: calibrations in order
-        objectives: list for flat field, default the active one
-        apply: save results that passed as the active calibration
-        Returns {name: [Result, one per objective]}
-        """
-        from uscope.cal.context import CalContext
-        from uscope.cal.session import calibrate_all_resolutions
-        ctx = CalContext(plugin=self, quality=quality, prompt_fn=self.prompt)
-        return calibrate_all_resolutions(ctx,
-                                         self.session.microscope,
-                                         names=names,
-                                         quality=quality,
-                                         objectives=objectives,
-                                         apply=apply)
-
     def image_captured(self, wait_imaging_ok=True, mode=None):
         """
         Like image() but return the full CapturedImage object
@@ -875,70 +841,6 @@ class ScriptingPlugin:
         if wait_imaging_ok:
             self.wait_imaging_ok()
         return self.imager().get_by_mode(mode=mode)
-
-    def white_balance_calibrate(self, quality="quick", apply=True):
-        """
-        Measure software white balance gains from a centered white target
-        Set exposure so the target isn't saturated and turn off auto white balance first
-        apply: save as the active calibration (applied to processed images)
-        Returns [r, g, b] gains
-        Raises if the measurement looks bad (ex: saturated); nothing is applied then
-        """
-        from uscope.cal.context import CalContext
-        from uscope.cal.session import CalSession
-
-        name = "white_balance"
-        ctx = CalContext(plugin=self, quality=quality, prompt_fn=self.prompt)
-        cal_session = CalSession(self.session.microscope, [name],
-                                 quality=quality)
-        result = cal_session.run_collect_analyze(ctx)[name]
-        self.log("White balance: " + result.message)
-        if not result.ok:
-            raise Exception("White balance failed: " + result.message)
-        if apply:
-            cal_session.apply_one(name)
-        return result.entries[0].value["gains"]
-
-    def fiducial_check(self,
-                       auto_exposure=False,
-                       autofocus=False,
-                       quality="quick",
-                       track="fiducial",
-                       center=False):
-        """
-        Check the target used by the imager scale and XY backlash /
-        repeatability calibrations
-        track: "fiducial" (white dot on black) or "features" (stage /
-        sample texture, when no fiducial is available or to check against
-        the raw stage)
-        auto_exposure: fiducial: set exposure so the dot is saturated,
-        background dark. features: bright but not clipped
-        autofocus: autofocus on the target first
-        center: fiducial: move the stage (backlash compensated) so the dot is
-        in the center of the image, then verify it
-        Returns the Result: .ok, .message, .values (levels, contrast, ...),
-        .extra["issues"] (problems with suggested fixes)
-        """
-        from uscope.cal.context import CalContext
-        from uscope.cal.session import CalSession
-
-        name = "fiducial"
-        ctx = CalContext(plugin=self,
-                         quality=quality,
-                         prompt_fn=self.prompt,
-                         options={
-                             name: {
-                                 "auto_exposure": auto_exposure,
-                                 "autofocus": autofocus,
-                                 "track": track,
-                                 "center": center,
-                             }
-                         })
-        cal_session = CalSession(self.session.microscope, [name],
-                                 quality=quality)
-        result = cal_session.run_collect_analyze(ctx)[name]
-        self.log("Fiducial check: " + result.message)
-        return result
 
     def white_balance_gains(self):
         """
@@ -970,6 +872,129 @@ class ScriptingPlugin:
             raise ValueError("Gain must be positive")
         self.session.microscope.cal_store.set(
             CalEntry(key="imager.software_gain", value=gain))
+
+
+class ScriptingPlugin(ScriptJob):
+    """
+    A user script: class Plugin(ScriptingPlugin) in a .py file
+    Adds inputs (input_config() / get_input()) and run_test() to ScriptJob
+    """
+    def __init__(self, session, host=None):
+        self._input = None
+        super().__init__(session, host=host)
+
+    def reset(self):
+        super().reset()
+        self.new_defaults = {}
+
+    def get_input(self):
+        """
+        Return a dictionary containing applicable fields
+        """
+        return self._input
+
+    def set_input_default(self, k, value):
+        """
+        Allows a script to have modes that setup various parameters
+        NOTE: this used to be by label, now its by key
+        """
+        self.new_defaults[k] = value
+
+    def run(self, input_=None, button_value=None, top_level=True):
+        if button_value is not None:
+            self._input = {"button": {"value": button_value}}
+        if input_ is not None:
+            self._input = input_
+        if self._input is None:
+            self._input = {}
+        super().run(top_level=top_level)
+
+    def run_job(self):
+        self.run_test()
+
+    """
+    Advanced API
+    """
+
+    def run_plugin(self, plugin, input_=None, button_value=None):
+        """
+        WARNING: this is very rough and doesn't work well
+
+        TODO:
+        -Better Input defaults
+        -Imports don't get fully cleaned?
+        -Cleanup / stop doesn't work correctly
+        """
+        p = plugin.Plugin(session=self.session, host=self.host)
+        p.check_running = self.check_running
+        p.run(input_=input_, button_value=button_value, top_level=False)
+
+    """
+    Calibration helpers
+    (see uscope/cal/script_api.py)
+    """
+
+    def calibrate_all_resolutions(self,
+                                  names=("dark_frame", "flat_field"),
+                                  quality="quick",
+                                  objectives=None,
+                                  apply=True):
+        """
+        Calibrate at every camera resolution so that each has its own files
+        Prompts for the setup (ex: block the light) before each calibration
+        Crop and resolution are restored afterwards
+        names: calibrations in order
+        objectives: list for flat field, default the active one
+        apply: save results that passed as the active calibration
+        Returns {name: [Result, one per objective]}
+        """
+        from uscope.cal import script_api
+        return script_api.calibrate_all_resolutions(self,
+                                                    names=names,
+                                                    quality=quality,
+                                                    objectives=objectives,
+                                                    apply=apply)
+
+    def white_balance_calibrate(self, quality="quick", apply=True):
+        """
+        Measure software white balance gains from a centered white target
+        Set exposure so the target isn't saturated and turn off auto white balance first
+        apply: save as the active calibration (applied to processed images)
+        Returns [r, g, b] gains
+        Raises if the measurement looks bad (ex: saturated); nothing is applied then
+        """
+        from uscope.cal import script_api
+        return script_api.white_balance_calibrate(self,
+                                                  quality=quality,
+                                                  apply=apply)
+
+    def fiducial_check(self,
+                       auto_exposure=False,
+                       autofocus=False,
+                       quality="quick",
+                       track="fiducial",
+                       center=False):
+        """
+        Check the target used by the imager scale and XY backlash /
+        repeatability calibrations
+        track: "fiducial" (white dot on black) or "features" (stage /
+        sample texture, when no fiducial is available or to check against
+        the raw stage)
+        auto_exposure: fiducial: set exposure so the dot is saturated,
+        background dark. features: bright but not clipped
+        autofocus: autofocus on the target first
+        center: fiducial: move the stage (backlash compensated) so the dot is
+        in the center of the image, then verify it
+        Returns the Result: .ok, .message, .values (levels, contrast, ...),
+        .extra["issues"] (problems with suggested fixes)
+        """
+        from uscope.cal import script_api
+        return script_api.fiducial_check(self,
+                                         auto_exposure=auto_exposure,
+                                         autofocus=autofocus,
+                                         quality=quality,
+                                         track=track,
+                                         center=center)
 
     """
     Plugin defined functions

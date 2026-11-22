@@ -1354,6 +1354,9 @@ class ImagingTaskWidget(AWidget):
         self.setControlsEnabled = setControlsEnabled
         self._save_extension = None
         self.taking_snapshot = False
+        self.ac.register_busy_source(
+            lambda: "Wait for snapshot to complete before CNC'ing"
+            if self.taking_snapshot else None)
         self.snapshotDone.connect(self.snapshot_done)
         self.scan_listener = QScanRunnerListener()
         self.scan_listener.scanProgress.connect(self.scan_progress)
@@ -1941,6 +1944,10 @@ class ImagerTab(ArgusTab):
             self.stacking_widget = StackingWidget(ac=self.ac,
                                                   aname="stacking",
                                                   parent=self)
+        self.ac.register_capture_modifier("hdr", self.hdr_pconfig)
+        self.ac.register_capture_modifier("stacker", self.stacker_pconfig)
+        self.ac.register_capture_modifier("stabilization",
+                                          self.image_stabilization_pconfig)
 
     def _initUI(self):
         # Most of the layout is filled in from the ControlScroll

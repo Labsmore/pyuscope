@@ -295,6 +295,9 @@ class MinimapTab(ArgusTab):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.ac.register_busy_source(
+            lambda: "Wait for minimap explore to complete before CNC'ing"
+            if self.exploring() else None)
         self.stack = None
         # Latest scan image waiting for the capture thread
         self.scan_pending = None

@@ -98,10 +98,10 @@ class CompositeImageGrabber:
         """
         if processing_options is None:
             processing_options = {}
-        hdr_pconfig = self.ac.mw.imagerTab.hdr_pconfig()
-        stacker_pconfig = self.ac.mw.imagerTab.stacker_pconfig()
-        image_stabilization_pconfig = self.ac.mw.imagerTab.image_stabilization_pconfig(
-        )
+        hdr_pconfig = self.ac.capture_modifier_pconfig("hdr")
+        stacker_pconfig = self.ac.capture_modifier_pconfig("stacker")
+        image_stabilization_pconfig = self.ac.capture_modifier_pconfig(
+            "stabilization")
 
         # No advanced options?
         # Just do a simple capture

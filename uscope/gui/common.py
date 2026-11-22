@@ -273,6 +273,11 @@ class ArgusCommon(QObject, SessionGeometry):
         self.mw = mw
         self.tabs = {}
         self.logs = []
+        # name => callable returning a pconfig fragment or None
+        # see register_capture_modifier()
+        self.capture_modifiers = {}
+        # see register_busy_source()
+        self.busy_sources = []
         """
         Capture format override
         None: use microscope.j5 imager.format
@@ -496,6 +501,21 @@ class ArgusCommon(QObject, SessionGeometry):
         self.objectiveChanged.connect(self.crop_maybe_changed)
         self.captureFormatChanged.connect(self.crop_maybe_changed)
 
+    def register_capture_modifier(self, name, pconfig_getter):
+        """
+        Composite captures (snapshots) apply name's settings
+        name: "hdr", "stacker" or "stabilization"
+        pconfig_getter(): thread safe, returns its pconfig or None if off
+        """
+        assert name in ("hdr", "stacker", "stabilization"), name
+        self.capture_modifiers[name] = pconfig_getter
+
+    def capture_modifier_pconfig(self, name):
+        getter = self.capture_modifiers.get(name)
+        if getter is None:
+            return None
+        return getter()
+
     def crop_maybe_changed(self, *_args):
         self.apply_crop()
 
@@ -679,16 +699,19 @@ class ArgusCommon(QObject, SessionGeometry):
     def auto_color_enabled(self):
         return self.imager_properties.auto_color_enabled()
 
-    # FIXME: better abstraction
+    def register_busy_source(self, busy):
+        """
+        busy(): GUI thread, returns None when idle or a message telling the
+        user what to wait for. Checked by is_idle() before moving the stage
+        """
+        self.busy_sources.append(busy)
+
     def is_idle(self):
-        # if not self.mw.mainTab.imaging_widget.snapshot_pb.isEnabled():
-        if self.mw.mainTab.imaging_widget.taking_snapshot:
-            self.log("Wait for snapshot to complete before CNC'ing")
-            return False
-        minimap = getattr(self.mw, "minimapTab", None)
-        if minimap is not None and minimap.exploring():
-            self.log("Wait for minimap explore to complete before CNC'ing")
-            return False
+        for busy in self.busy_sources:
+            msg = busy()
+            if msg:
+                self.log(msg)
+                return False
         return True
 
     def poll_misc(self):

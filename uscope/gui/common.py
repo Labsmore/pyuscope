@@ -4,6 +4,7 @@ from uscope.gui.control_scroll import ImagerControlScroll
 from uscope.config import get_bc
 from uscope.gui import imager
 from uscope.gui.log_widget import LogWidget
+from uscope.gui.scan_service import ScanService
 from uscope import version as uscope_version
 from uscope.app.argus.threads import QMotionThread, QImageProcessingThread, QJoystickThread, QTaskThread, QImagerControlThread, StitcherThread
 from uscope.threads import ShutdownPhase
@@ -376,6 +377,7 @@ class ArgusCommon(QObject, SessionGeometry):
                                                   ac=self)
 
         self.scan_runner = ScanRunner(self, scan_dir=self.aconfig.scan_dir())
+        self.scan = ScanService(self)
         # motion.progress = self.hal_progress
         self.motion_thread = QMotionThread(ac=self)
         self.motion_thread.log_msg.connect(self.log)
@@ -419,8 +421,7 @@ class ArgusCommon(QObject, SessionGeometry):
                                       self.motion_thread.stop_now)
         self.microscope.get_jog_controller = self.motion_thread.get_jog_controller
         self.microscope.image_save_extension = self.image_save_extension
-        self.runPlannerHConfigs.connect(
-            self.mainTab.imaging_widget.go_planner_hconfigs)
+        self.runPlannerHConfigs.connect(self.scan.run)
         self.setPlannerXY3PCorners.connect(self.panoramaTab.set_xy3p_corners)
 
         # FIXME: these are not thread safe

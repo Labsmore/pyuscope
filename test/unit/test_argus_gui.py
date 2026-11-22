@@ -3,6 +3,7 @@
 
 import os
 import tempfile
+import time
 import unittest
 
 _TMP = tempfile.mkdtemp(prefix="pyuscope-argus-gui-")
@@ -111,15 +112,54 @@ class TestArgusGui(unittest.TestCase):
                     }
                 },
             }
-            imaging.scan_done(hconfig, {"result": "ok"})
-            imaging.scan_done(dict(hconfig, dry=True), {"result": "ok"})
-            imaging.scan_done(hconfig, {"result": "failed"})
+            ac.scan._scan_done(hconfig, {"result": "ok"})
+            ac.scan._scan_done(dict(hconfig, dry=True), {"result": "ok"})
+            ac.scan._scan_done(hconfig, {"result": "failed"})
             stitch_gb.setChecked(False)
-            imaging.scan_done(hconfig, {"result": "ok"})
+            ac.scan._scan_done(hconfig, {"result": "ok"})
         finally:
             ac.stitch_add = orig
             stitch_gb.setChecked(was_checked)
         self.assertEqual(calls, [("/tmp/scan", {"fiji_stitch": True})])
+
+    def test_scan_run(self):
+        ac = self.mw.ac
+        imaging = self.mw.mainTab.imaging_widget
+        running = []
+        ac.scan.runningChanged.connect(running.append)
+        # Tiny scan: corners one FoV apart
+        planner = self.mw.panoramaTab.planner_widget_xy2p
+        planner.set_corners({
+            "ll": {
+                "x": 0.0,
+                "y": 0.0
+            },
+            "ur": {
+                "x": 0.1,
+                "y": 0.1
+            },
+        })
+        stitch_gb = imaging.options.stitch_gb
+        was_checked = stitch_gb.isChecked()
+        stitch_gb.setChecked(False)
+        try:
+            hconfig = planner.get_current_planner_hconfig()
+            self.assertIsNotNone(hconfig)
+            ac.scan.run([hconfig])
+            self.assertEqual(running, [True])
+            self.assertEqual(imaging.go_pause_pb.text(), "Pause")
+            self.assertFalse(imaging.snapshot_pb.isEnabled())
+            deadline = time.time() + 60
+            while ac.scan.is_running() or len(running) < 2:
+                self.assertLess(time.time(), deadline, "scan timed out")
+                app.processEvents()
+                time.sleep(0.05)
+        finally:
+            stitch_gb.setChecked(was_checked)
+            ac.scan.runningChanged.disconnect(running.append)
+        self.assertEqual(running, [True, False])
+        self.assertEqual(imaging.go_pause_pb.text(), "Scan")
+        self.assertTrue(imaging.snapshot_pb.isEnabled())
 
     def test_log(self):
         ac = self.mw.ac

@@ -5,7 +5,6 @@ from uscope.gui.widgets import AWidget, ArgusTab, StackingWidget, StabilizationW
 from uscope.gui.video_record import VideoRecordWidget
 from uscope.gui.die_setup import DieSetupWidget
 from uscope.motion import motion_util
-from uscope.scan_runner import ScanRunnerListener
 from uscope.microscope import StopEvent, MicroscopeStop
 from uscope.scan_util import out_dir_config_to_dir
 from uscope import fiji_stitch
@@ -1314,28 +1313,6 @@ class ImagingOptions:
 
 
 # 2023-11-15: combined ScanWidget + SnapshotWidget
-class QScanRunnerListener(QObject, ScanRunnerListener):
-    """
-    Delivers scan runner events to the GUI thread
-    """
-    scanStarted = pyqtSignal(dict)
-    scanProgress = pyqtSignal(dict)
-    scanDone = pyqtSignal(dict, dict)
-    queueDone = pyqtSignal(list)
-
-    def scan_started(self, hconfig):
-        self.scanStarted.emit(hconfig)
-
-    def scan_progress(self, state):
-        self.scanProgress.emit(state)
-
-    def scan_done(self, hconfig, result):
-        self.scanDone.emit(hconfig, result)
-
-    def queue_done(self, results):
-        self.queueDone.emit(results)
-
-
 class ImagingTaskWidget(AWidget):
     snapshotDone = pyqtSignal()
 
@@ -1356,11 +1333,10 @@ class ImagingTaskWidget(AWidget):
             lambda: "Wait for snapshot to complete before CNC'ing"
             if self.taking_snapshot else None)
         self.snapshotDone.connect(self.snapshot_done)
-        self.scan_listener = QScanRunnerListener()
-        self.scan_listener.scanProgress.connect(self.scan_progress)
-        self.scan_listener.scanDone.connect(self.scan_done)
-        self.scan_listener.queueDone.connect(self.queue_done)
-        self.ac.scan_runner.add_listener(self.scan_listener)
+        self.ac.scan.listener.scanProgress.connect(self.scan_progress)
+        self.ac.scan.runningChanged.connect(self.scan_running_changed)
+        self.ac.scan.post_process_enabled = (
+            lambda: self.options.stitch_gb.isChecked())
         self.capture_mode = "composite"
         self.video_record_widget = VideoRecordWidget(
             ac=ac,
@@ -1425,55 +1401,17 @@ class ImagingTaskWidget(AWidget):
             "user_basename": str(self.scan_name_le.text()),
         }
 
-    def dry(self):
-        return False
-
     def scan_progress(self, state):
         if state["type"] == "begin":
             self.progress_bar.setMinimum(0)
             self.progress_bar.setMaximum(state["images_to_capture"])
             self.progress_bar.setValue(0)
         elif state["type"] == "image":
-            self.ac.log('Captured: %s' % (state["image_filename_rel"], ))
-            progress = self.ac.scan_runner.progress_ts()
-            if progress:
-                self.ac.log('%s' % (progress["eta_message"], ))
             self.progress_bar.setValue(state["images_captured"])
 
-    def scan_done(self, hconfig, result):
-        if result["result"] != "ok" or hconfig["dry"]:
-            return
-        if self.options.stitch_gb.isChecked():
-            self.ac.stitch_add(hconfig["out_dir"],
-                               hconfig["pconfig"].get("ipp", {}))
-
-    def queue_done(self, _results):
-        self.go_pause_pb.setText("Scan")
-        self.setControlsEnabled(True)
-        self.ac.control_scroll.enable_user_controls(True)
-
-    def go_planner_hconfigs(self, scan_hconfigs):
-        """
-        scan_config["pconfig"]: planner config
-        scan_config["done_callback"]: callback
-        scan_config["out_dir_config"] out_dir_config
-        """
-        if not scan_hconfigs:
-            return
-        if not self.ac.is_idle():
-            return
-
-        self.setControlsEnabled(False)
-        self.go_pause_pb.setText("Pause")
-        self.ac.control_scroll.enable_user_controls(False)
-        try:
-            self.ac.scan_runner.run(
-                scan_hconfigs,
-                dry=self.dry(),
-                abort_on_failure=self.ac.batchTab.abort_on_failure())
-        except:
-            self.queue_done([])
-            raise
+    def scan_running_changed(self, running):
+        self.go_pause_pb.setText("Pause" if running else "Scan")
+        self.setControlsEnabled(not running)
 
     def afgo(self, planner_widget):
         def offload(ac):
@@ -1845,7 +1783,7 @@ class PanoramaTab(ArgusTab):
         del planner_hconfig["pconfig"]["imager"]["properties"]
         if callback_done:
             planner_hconfig["callback_done"] = callback_done
-        self.imaging_widget.go_planner_hconfigs([planner_hconfig])
+        self.ac.scan.run([planner_hconfig])
 
     def emit_go_current_pconfig(self, callback_done=None):
         self.go_current_pconfig_signal.emit((callback_done, ))

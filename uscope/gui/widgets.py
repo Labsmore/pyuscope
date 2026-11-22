@@ -442,6 +442,7 @@ class BatchImageTab(ArgusTab):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.pconfig_sources = []
+        self.ac.scan.abort_on_failure = self.abort_on_failure
 
     def _initUI(self):
         self.layout = QVBoxLayout()
@@ -596,7 +597,7 @@ class BatchImageTab(ArgusTab):
         if ret != QMessageBox.Yes:
             return
 
-        self.ac.mainTab.imaging_widget.go_planner_hconfigs(self.scan_configs)
+        self.ac.scan.run(self.scan_configs)
 
     def load_pb_clicked(self):
         directory = self.ac.bc.batch_data_dir()

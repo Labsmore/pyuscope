@@ -4,11 +4,6 @@ Original "pr0nscope" mk2 BH2 CNC microscope
 relay lens: RU100A?
 */
 {
-    "app": {
-        "argus": {
-            "jog_name_widget": "sipr0n",
-        },
-    },
     "kinematics": {
         //FIXME: not tuned
         "tsettle_motion_na1": 1.0,

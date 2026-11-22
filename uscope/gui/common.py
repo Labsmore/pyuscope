@@ -152,16 +152,6 @@ class USCArgus:
         """
         return self.j.get("dry_default", True)
 
-    def scan_name_widget(self):
-        """
-        simple: file name prefix only (no extension)
-        sipr0n: vendor, chipid, layer enforced
-        """
-        ret = self.j.get("jog_name_widget", "simple")
-        if ret not in ("simple", "sipr0n"):
-            raise ValueError("Bad scan name widget: %s" % (ret, ))
-        return ret
-
     def show_mdi(self):
         """
         Should argus GUI show MDI?

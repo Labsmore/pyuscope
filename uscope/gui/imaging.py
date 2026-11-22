@@ -240,66 +240,6 @@ class MotionWidget(AWidget):
         self.reference_le.setText(j.get("reference", ""))
 
 
-class SiPr0nScanNameWidget(AWidget):
-    """
-    Force a name compatible with siliconpr0n.org naming convention
-    """
-    def __init__(self, ac, parent=None):
-        super().__init__(ac, parent=parent)
-
-        layout = QHBoxLayout()
-
-        # old: freeform
-        # layout.addWidget(QLabel("Job name'), 0, 0, 1, 2)
-        # self.job_name_le = QLineEdit('default')
-        # layout.addWidget(self.job_name_le)
-
-        # Will add _ between elements to make final name
-
-        layout.addWidget(QLabel("Vendor"))
-        self.vendor_name_le = QLineEdit('unknown')
-        layout.addWidget(self.vendor_name_le)
-
-        layout.addWidget(QLabel("Product"))
-        self.product_name_le = QLineEdit('unknown')
-        layout.addWidget(self.product_name_le)
-
-        layout.addWidget(QLabel("Layer"))
-        self.layer_name_le = QLineEdit('mz')
-        layout.addWidget(self.layer_name_le)
-
-        layout.addWidget(QLabel("Ojbective"))
-        self.objective_name_le = QLineEdit('unkx')
-        layout.addWidget(self.objective_name_le)
-
-        self.setLayout(layout)
-
-    def getNameJ(self):
-        # old: freeform
-        # return str(self.job_name_le.text())
-        vendor = str(self.vendor_name_le.text())
-        if not vendor:
-            vendor = "unknown"
-
-        product = str(self.product_name_le.text())
-        if not product:
-            product = "unknown"
-
-        layer = str(self.layer_name_le.text())
-        if not layer:
-            layer = "unknown"
-
-        objective = str(self.objective_name_le.text())
-        if not objective:
-            objective = "unkx"
-
-        ret = vendor + "_" + product + "_" + layer + "_" + objective
-        # return os.path.join(parent, ret)
-        return {
-            "user_basename": ret,
-        }
-
-
 """
 class JoystickTab(ArgusTab):
     def __init__(self, *args, **kwargs):

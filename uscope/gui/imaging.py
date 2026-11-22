@@ -7,8 +7,6 @@ from uscope.gui.die_setup import DieSetupWidget
 from uscope.motion import motion_util
 from uscope.scan_runner import ScanRunnerListener
 from uscope.microscope import StopEvent, MicroscopeStop
-from uscope import version as uscope_version
-from uscope import app_log
 from uscope.scan_util import out_dir_config_to_dir
 from uscope import fiji_stitch
 
@@ -1736,18 +1734,6 @@ class MainTab(ArgusTab):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-        # Terminal output goes to a separate console log (see app_log.install())
-        self.app_log = app_log.open_gui_log(
-            self.ac.microscope.usc.bc.get_data_dir(), self.ac.microscope.name)
-        # must be created early to accept early logging
-        # not displayed until later though
-        self.log_widget = QTextEdit()
-        self.log_widget.setReadOnly(True)
-        # Is this used for something?
-        self.log_widget.setObjectName("log_widget")
-        # Special case for logging that might occur out of thread
-        self.ac.log_msg.connect(self.log)
-
         self.objective_widget = ObjectiveWidget(ac=self.ac,
                                                 aname="objective",
                                                 parent=self)
@@ -1761,12 +1747,6 @@ class MainTab(ArgusTab):
             aname="imaging",
             parent=self)
 
-        version = uscope_version.get_meta().get("description", "null")
-        self.log(f"pyuscope starting (version {version})")
-        self.log("https://github.com/Labsmore/pyuscope/")
-        self.log("For enquiries contact support@labsmore.com")
-        self.log("")
-
         self.motion_widget = MotionWidget(ac=self.ac,
                                           log=self.ac.log,
                                           aname="motion",
@@ -1779,7 +1759,7 @@ class MainTab(ArgusTab):
             layout.addWidget(self.camera_resolution_widget)
             layout.addWidget(self.motion_widget)
             # imaging_widget is shown in the Snapshots tab
-            layout.addWidget(self.log_widget, 1)
+            layout.addWidget(self.ac.log_widget, 1)
 
             widget = QWidget()
             widget.setLayout(layout)
@@ -1792,29 +1772,6 @@ class MainTab(ArgusTab):
         layout = QHBoxLayout()
         layout.addWidget(left_layout())
         self.setLayout(layout)
-
-        # Offload callback to GUI thread so it can do GUI ops
-
-    def log(self, s='', newline=True):
-        # This is a "high risk" way for non main thread things to modify GUI
-        self.ac.check_thread_safety()
-
-        s = str(s)
-        # print("LOG: %s" % s)
-        if newline:
-            s += '\n'
-
-        c = self.log_widget.textCursor()
-        c.clearSelection()
-        c.movePosition(QTextCursor.End)
-        c.insertText(s)
-        self.log_widget.setTextCursor(c)
-
-        self.app_log.write_log(s)
-        self.ac.scan_runner.scan_log_write(s)
-
-    def clear_log(self):
-        self.log_widget.clear()
 
     def _post_ui_init(self):
         self.imaging_widget.video_record_widget.recordingChanged.connect(

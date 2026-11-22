@@ -121,6 +121,15 @@ class TestArgusGui(unittest.TestCase):
             stitch_gb.setChecked(was_checked)
         self.assertEqual(calls, [("/tmp/scan", {"fiji_stitch": True})])
 
+    def test_log(self):
+        ac = self.mw.ac
+        text = ac.log_widget.toPlainText()
+        self.assertTrue(text.startswith("pyuscope starting"), text[:200])
+        # Logged by ArgusCommon before any tab exists
+        self.assertIn("VIDSRC: Using Gstreamer source", text)
+        ac.log("test_log message")
+        self.assertIn("test_log message", ac.log_widget.toPlainText())
+
     def test_options_pages(self):
         tabs = self.mw.argus_options_window.tabs
         names = [tabs.tabText(i) for i in range(tabs.count())]

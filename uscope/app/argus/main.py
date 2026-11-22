@@ -212,7 +212,6 @@ class MainWindow(AMainWindow):
         self.verbose = verbose
         self.ac = ArgusCommon(microscope_name=microscope, mw=self)
         self.init_objects()
-        self.ac.logs.append(self.mainTab.log)
         self.initUI()
         # something causes this to pop back up
         # keep it hidden until we are homed since homing is still on CLI...
@@ -798,7 +797,7 @@ class MainWindow(AMainWindow):
         self.ac.panoramaTab.show_minmax(bool(self.displayLimits.isChecked()))
 
     def clearLogTriggered(self):
-        self.ac.mainTab.clear_log()
+        self.ac.log_widget.clear()
 
     def displayAdvancedMovementTriggered(self):
         self.ac.mainTab.motion_widget.show_advanced_movement(

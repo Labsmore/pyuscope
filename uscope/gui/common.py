@@ -3,6 +3,8 @@ from uscope.gui.picam2widget import PiCam2VideoPipeline
 from uscope.gui.control_scroll import ImagerControlScroll
 from uscope.config import get_bc
 from uscope.gui import imager
+from uscope.gui.log_widget import LogWidget
+from uscope import version as uscope_version
 from uscope.app.argus.threads import QMotionThread, QImageProcessingThread, QJoystickThread, QTaskThread, QImagerControlThread, StitcherThread
 from uscope.threads import ShutdownPhase
 from uscope.joystick import JoystickNotFound
@@ -292,6 +294,7 @@ class ArgusCommon(QObject, SessionGeometry):
         self.image_processing_thread = None
         self.task_thread = None
         self.imager_control_thread = None
+        self.scan_runner = None
         # Scan post-processing and composite snapshots
         self.stitcher_thread = None
         # Returns CSInfo for CloudStitch, set by the CloudStitch tab
@@ -322,6 +325,17 @@ class ArgusCommon(QObject, SessionGeometry):
                 "Limit switch tripped. Manually move away from limit switches and then re-home",
                 QMessageBox.Ok, QMessageBox.Ok)
             raise
+        # As early as possible to catch startup messages
+        self.log_widget = LogWidget(self)
+        self.logs.append(self.log_widget.write)
+        # Special case for logging that might occur out of thread
+        self.log_msg.connect(self.log)
+        version = uscope_version.get_meta().get("description", "null")
+        self.log(f"pyuscope starting (version {version})")
+        self.log("https://github.com/Labsmore/pyuscope/")
+        self.log("For enquiries contact support@labsmore.com")
+        self.log("")
+
         self.usc = self.microscope.usc
         self.usc.app_register("argus", USCArgus)
         self.aconfig = self.usc.app("argus")

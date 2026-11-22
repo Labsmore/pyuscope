@@ -385,10 +385,8 @@ class MainWindow(AMainWindow):
         self.machineTab = self.get_tab("GRBL")
         self.batchTab = self.get_tab("Batch")
         self.scriptingTab = self.get_tab("Scripting")
-        self.stitchingTab = self.get_tab("CloudStitch")
         # FIXME: hack, come up with something more intuitive
         self.ac.scriptingTab = self.scriptingTab
-        self.ac.stitchingTab = self.stitchingTab
         self.ac.batchTab = self.batchTab
 
         # Instrument name => ScriptingTab

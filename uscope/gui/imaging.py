@@ -1251,7 +1251,7 @@ class ImagingOptions:
             layout = QVBoxLayout()
 
             self.cloudstitch_cb = QCheckBox("CloudStitch")
-            if self.ac.stitchingTab.has_cs_info():
+            if self.ac.has_cs_info():
                 self.ac.log("CloudStitch: available")
                 self.cloudstitch_cb.setChecked(True)
             else:
@@ -1443,8 +1443,11 @@ class ImagingTaskWidget(AWidget):
             self.progress_bar.setValue(state["images_captured"])
 
     def scan_done(self, hconfig, result):
-        if result["result"] == "ok":
-            self.ac.stitchingTab.scan_completed(hconfig, result)
+        if result["result"] != "ok" or hconfig["dry"]:
+            return
+        if self.options.stitch_gb.isChecked():
+            self.ac.stitch_add(hconfig["out_dir"],
+                               hconfig["pconfig"].get("ipp", {}))
 
     def queue_done(self, _results):
         self.go_pause_pb.setText("Scan")

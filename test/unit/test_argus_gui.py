@@ -91,6 +91,36 @@ class TestArgusGui(unittest.TestCase):
             imaging.taking_snapshot = False
         self.assertTrue(ac.is_idle())
 
+    def test_scan_done_stitch(self):
+        ac = self.mw.ac
+        self.assertTrue(ac.stitcher_thread.isRunning())
+        imaging = self.mw.mainTab.imaging_widget
+        calls = []
+        orig = ac.stitch_add
+        ac.stitch_add = lambda directory, ippj: calls.append((directory, ippj))
+        stitch_gb = imaging.options.stitch_gb
+        was_checked = stitch_gb.isChecked()
+        try:
+            stitch_gb.setChecked(True)
+            hconfig = {
+                "dry": False,
+                "out_dir": "/tmp/scan",
+                "pconfig": {
+                    "ipp": {
+                        "fiji_stitch": True
+                    }
+                },
+            }
+            imaging.scan_done(hconfig, {"result": "ok"})
+            imaging.scan_done(dict(hconfig, dry=True), {"result": "ok"})
+            imaging.scan_done(hconfig, {"result": "failed"})
+            stitch_gb.setChecked(False)
+            imaging.scan_done(hconfig, {"result": "ok"})
+        finally:
+            ac.stitch_add = orig
+            stitch_gb.setChecked(was_checked)
+        self.assertEqual(calls, [("/tmp/scan", {"fiji_stitch": True})])
+
     def test_options_pages(self):
         tabs = self.mw.argus_options_window.tabs
         names = [tabs.tabText(i) for i in range(tabs.count())]

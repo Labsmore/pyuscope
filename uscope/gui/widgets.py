@@ -1,4 +1,3 @@
-from uscope.app.argus.threads import StitcherThread
 from uscope import config
 from uscope.util import utcnow, readj, writej
 from collections import OrderedDict
@@ -881,8 +880,8 @@ class StabilizationWidget(AWidget):
 class StitchingTab(ArgusTab):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.stitcher_thread = None
         self.last_cs_upload = None
+        self.ac.cs_info_getter = self.get_cs_info
 
     def _initUI(self):
         layout = QGridLayout()
@@ -963,73 +962,22 @@ class StitchingTab(ArgusTab):
 
         self.setLayout(layout)
 
-    def _post_ui_init(self):
-        self.stitcher_thread = StitcherThread(ac=self.ac, parent=self)
-        self.stitcher_thread.log_msg.connect(self.ac.log)
-        self.stitcher_thread.start()
-
-    def _shutdown_request(self, phase):
-        if phase == ShutdownPhase.FINAL:
-            if self.stitcher_thread:
-                self.stitcher_thread.shutdown_request(phase=phase)
-
-    def _shutdown_join(self):
-        if self.stitcher_thread:
-            self.stitcher_thread.shutdown_join()
-
     def stitch_begin_manual_cs(self):
         this_upload = str(self.manual_stitch_dir.text())
         if this_upload == self.last_cs_upload:
             self.ac.log(f"Ignoring duplicate upload: {this_upload}")
             return
-        self.stitch_add(this_upload)
+        # Same post-processing options as a scan
+        ippj = {}
+        self.ac.mainTab.imaging_widget.update_ippj(ippj)
+        self.ac.stitch_add(this_upload, ippj)
         self.last_cs_upload = this_upload
-
-    def scan_completed(self, scan_config, result):
-        if scan_config["dry"]:
-            return
-
-        if self.ac.mainTab.imaging_widget.options.stitch_gb.isChecked():
-            # CLI box is special => take priority
-            # CLI may launch CloudStitch under the hood
-            self.stitch_add(scan_config["out_dir"], scan_config=scan_config)
-
-    def stitch_add(self, directory, scan_config=None):
-        self.ac.log(f"Stitch: requested {directory}")
-        if not os.path.exists(directory):
-            self.ac.log(
-                f"Aborting stitch: directory does not exist: {directory}")
-            return
-        if scan_config is not None:
-            ippj = scan_config["pconfig"].get("ipp", {})
-        else:
-            ippj = {}
-            self.ac.mainTab.imaging_widget.update_ippj(ippj)
-
-        # Offload uploads etc to thread since they might take a while
-        cs_info = None
-        if ippj["cloud_stitch"]:
-            cs_info = self.get_cs_info()
-            if not cs_info.is_plausible():
-                self.log(
-                    "ERROR: requested CloudStitch but don't have credentials")
-                return
-        self.stitcher_thread.imagep_add(
-            directory=directory,
-            cs_info=cs_info,
-            ippj=ippj,
-        )
 
     def get_cs_info(self):
         return CSInfo(access_key=str(self.stitch_accesskey.text()),
                       secret_key=str(self.stitch_secretkey.text()),
                       id_key=str(self.stitch_idkey.text()),
                       notification_email=str(self.stitch_email.text()))
-
-    def has_cs_info(self):
-        # called too early in initialization
-        # return self.get_cs_info().is_plausible()
-        return self.ac.bc.labsmore_stitch_plausible()
 
     def browse_for_stitch_dir(self):
         filename = QFileDialog.getExistingDirectory(

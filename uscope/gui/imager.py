@@ -161,7 +161,7 @@ class CompositeImageGrabber:
                 "keep_intermediates": False,
                 "snapshot": True,
             }
-            self.ac.stitchingTab.stitcher_thread.imagep_add(
+            self.ac.stitcher_thread.imagep_add(
                 directory=out_dir_temp.name, ippj=ippj, block=True)
 
             # Scrape the output image

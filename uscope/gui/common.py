@@ -3,7 +3,8 @@ from uscope.gui.picam2widget import PiCam2VideoPipeline
 from uscope.gui.control_scroll import ImagerControlScroll
 from uscope.config import get_bc
 from uscope.gui import imager
-from uscope.app.argus.threads import QMotionThread, QImageProcessingThread, QJoystickThread, QTaskThread, QImagerControlThread
+from uscope.app.argus.threads import QMotionThread, QImageProcessingThread, QJoystickThread, QTaskThread, QImagerControlThread, StitcherThread
+from uscope.threads import ShutdownPhase
 from uscope.joystick import JoystickNotFound
 from uscope.microscope import Microscope
 from uscope.scan_runner import ScanRunner
@@ -291,6 +292,10 @@ class ArgusCommon(QObject, SessionGeometry):
         self.image_processing_thread = None
         self.task_thread = None
         self.imager_control_thread = None
+        # Scan post-processing and composite snapshots
+        self.stitcher_thread = None
+        # Returns CSInfo for CloudStitch, set by the CloudStitch tab
+        self.cs_info_getter = None
 
         self.bc = get_bc()
         self.check_threads = self.bc.check_threads()
@@ -465,6 +470,9 @@ class ArgusCommon(QObject, SessionGeometry):
 
         self.task_thread.start()
         self.imager_control_thread.start()
+        self.stitcher_thread = StitcherThread(ac=self, parent=self)
+        self.stitcher_thread.log_msg.connect(self.log)
+        self.stitcher_thread.start()
 
         self.kinematics = Kinematics(
             microscope=self.microscope,
@@ -515,6 +523,33 @@ class ArgusCommon(QObject, SessionGeometry):
         if getter is None:
             return None
         return getter()
+
+    def has_cs_info(self):
+        return self.bc.labsmore_stitch_plausible()
+
+    def stitch_add(self, directory, ippj):
+        """
+        Queue post-processing (stitching, overviews, CloudStitch upload) of a
+        scan directory. ippj: pconfig["ipp"]
+        """
+        self.log(f"Stitch: requested {directory}")
+        if not os.path.exists(directory):
+            self.log(f"Aborting stitch: directory does not exist: {directory}")
+            return
+        # Offload uploads etc to thread since they might take a while
+        cs_info = None
+        if ippj["cloud_stitch"]:
+            if self.cs_info_getter:
+                cs_info = self.cs_info_getter()
+            if cs_info is None or not cs_info.is_plausible():
+                self.log(
+                    "ERROR: requested CloudStitch but don't have credentials")
+                return
+        self.stitcher_thread.imagep_add(
+            directory=directory,
+            cs_info=cs_info,
+            ippj=ippj,
+        )
 
     def crop_maybe_changed(self, *_args):
         self.apply_crop()
@@ -586,6 +621,8 @@ class ArgusCommon(QObject, SessionGeometry):
             self.task_thread.shutdown_request(phase)
         if self.imager_control_thread:
             self.imager_control_thread.shutdown_request(phase)
+        if self.stitcher_thread and phase == ShutdownPhase.FINAL:
+            self.stitcher_thread.shutdown_request(phase=phase)
 
     def shutdown_join(self):
         if self.motion_thread:
@@ -604,6 +641,8 @@ class ArgusCommon(QObject, SessionGeometry):
             # self.task_thread = None
         if self.imager_control_thread:
             self.imager_control_thread.shutdown_join()
+        if self.stitcher_thread:
+            self.stitcher_thread.shutdown_join()
 
     def check_thread_safety(self):
         if self.check_threads:

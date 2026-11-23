@@ -1,0 +1,168 @@
+#!/usr/bin/env -S uv run
+"""
+Argus GUI layouts (uscope/gui/plugins.py LAYOUTS): MainWindow on mock-grbl
+with only some tabs. Tabs left out must not be needed by the rest
+"""
+
+import os
+import tempfile
+import time
+import unittest
+
+_TMP = tempfile.mkdtemp(prefix="pyuscope-argus-layouts-")
+os.environ["PYUSCOPE_DATA_DIR"] = _TMP
+os.environ["PYUSCOPE_MICROSCOPE"] = "mock-grbl"
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+from PyQt5.QtWidgets import QApplication
+
+from uscope.gui import video_sink
+
+video_sink.setup_qt_platform()
+app = QApplication.instance() or QApplication([])
+
+from uscope import config as uconfig
+from uscope.gui import plugins as gui_plugins
+from uscope.app.argus.main import MainWindow
+
+OPTIONS_PAGES = ["General", "Objectives", "Optics", "Calibration", "Instruments"]
+
+
+def wait_until(cond, timeout=30):
+    deadline = time.time() + timeout
+    while not cond():
+        if time.time() > deadline:
+            raise AssertionError("timed out")
+        app.processEvents()
+        time.sleep(0.05)
+
+
+class TestResolveLayout(unittest.TestCase):
+
+    def test_names(self):
+        layouts = dict(gui_plugins.LAYOUTS)
+        self.assertIsNone(gui_plugins.resolve_layout(None, layouts))
+        self.assertIsNone(gui_plugins.resolve_layout("full", layouts))
+        self.assertEqual(gui_plugins.resolve_layout("camera", layouts),
+                         gui_plugins.LAYOUTS["camera"])
+        self.assertEqual(gui_plugins.resolve_layout(["Main"], layouts),
+                         ["Main"])
+        with self.assertRaises(ValueError):
+            gui_plugins.resolve_layout("nonexistent", layouts)
+        with self.assertRaises(ValueError):
+            gui_plugins.resolve_layout([1, 2], layouts)
+
+    def test_load_order(self):
+        """Layout order is display order, options pages always loaded"""
+        logs = []
+        plugins = gui_plugins.load_plugins(log=logs.append,
+                                           layout=["Imager", "Main", "Bogus"])
+        main = [p.name for p in plugins if p.placement == gui_plugins.MAIN]
+        options = [
+            p.title for p in plugins if p.placement == gui_plugins.OPTIONS
+        ]
+        self.assertEqual(main, ["Imager", "Main"])
+        self.assertEqual(options, OPTIONS_PAGES[1:])
+        self.assertTrue(any("Bogus" in l for l in logs), logs)
+
+
+class LayoutTest(unittest.TestCase):
+    LAYOUT = None
+
+    @classmethod
+    def setUpClass(cls):
+        uconfig.usc = None
+        cls.mw = MainWindow(microscope="mock-grbl", layout=cls.LAYOUT)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.mw.shutdown()
+
+    def shown_tabs(self):
+        tw = self.mw.tab_widget
+        return [tw.tabText(i) for i in range(tw.count())]
+
+    def take_snapshot(self):
+        ac = self.mw.ac
+        captured = []
+        ac.snapshotCaptured.connect(captured.append)
+        try:
+            ac.microscope.take_snapshot()
+            wait_until(lambda: captured and not ac.is_taking_snapshot())
+        finally:
+            ac.snapshotCaptured.disconnect(captured.append)
+        return captured[0]
+
+    def check_common(self):
+        mw = self.mw
+        ac = mw.ac
+        tabs = mw.argus_options_window.tabs
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
+                         OPTIONS_PAGES)
+        self.assertTrue(ac.is_idle())
+        status = {}
+        ac.subsystem.system_status_ts(status, {})
+        self.assertFalse(status["taking_snapshot"])
+        # Expert view toggles without the missing tabs
+        for expert in (False, True):
+            mw.expertView.setChecked(expert)
+            mw.expertViewTriggered()
+        # Poll timer (200 ms) for every remaining tab
+        polli = mw.polli
+        wait_until(lambda: mw.polli >= polli + 5)
+        cachej = {}
+        mw.cachej = cachej
+        mw.cache_save()
+        mw.cache_load()
+        fn = self.take_snapshot()["captured_image"].meta["save_filename"]
+        self.assertTrue(os.path.exists(fn), fn)
+
+
+class TestCameraLayout(LayoutTest):
+    LAYOUT = "camera"
+
+    def test_tabs(self):
+        self.assertEqual(list(self.mw.ac.tabs), gui_plugins.LAYOUTS["camera"])
+        for name in ("Panorama", "Minimap", "Batch", "CloudStitch", "GRBL"):
+            self.assertIsNone(self.mw.get_tab(name), name)
+        self.assertIsNone(self.mw.ac.scan.planner)
+
+    def test_common(self):
+        self.check_common()
+
+    def test_menus(self):
+        texts = [a.text() for a in self.mw.motionMenu.actions()]
+        self.assertNotIn("Limit display", texts)
+        self.assertIn("Advanced movement", texts)
+
+    def test_snapshot_widget_placed(self):
+        self.assertTrue(self.mw.get_tab("Snapshots").isAncestorOf(
+            self.mw.snapshot_widget))
+
+
+class TestMinimalLayout(LayoutTest):
+    """No Main tab: log, objective and motion widgets aren't shown"""
+    LAYOUT = ["Imager"]
+
+    def test_tabs(self):
+        self.assertEqual(list(self.mw.ac.tabs), ["Imager"])
+        self.assertIsNone(self.mw.mainTab)
+
+    def test_common(self):
+        self.check_common()
+        # Log still works without a tab showing it
+        self.mw.ac.log("minimal layout log")
+        self.assertIn("minimal layout log",
+                      self.mw.ac.log_widget.toPlainText())
+
+    def test_snapshot_widget_hidden(self):
+        self.assertIs(self.mw.snapshot_widget.parentWidget(), self.mw)
+        self.assertTrue(self.mw.snapshot_widget.isHidden())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -195,8 +195,14 @@ class FullscreenVideo(QWidget):
 
 
 class MainWindow(AMainWindow):
-    def __init__(self, microscope=None, verbose=False):
+    def __init__(self, microscope=None, verbose=False, layout=None):
+        """
+        layout: GUI layout name or list of tab names (see
+        uscope/gui/plugins.py). Default: microscope config
+        apps.argus.layout, else every tab
+        """
         AMainWindow.__init__(self)
+        self.layout_arg = layout
         # Homing may need attention in CLI
         # Make sure user sees that before UI
         self.hide()
@@ -321,8 +327,13 @@ class MainWindow(AMainWindow):
         # Every tab and Advanced options page (uscope/gui/plugins.py)
         self.plugin_tabs = []
         self.expert_tabs = set()
+        layout = self.layout_arg
+        if layout is None:
+            layout = self.ac.aconfig.layout()
         for plugin in gui_plugins.load_plugins(
-                default_script_dirs(self.ac.microscope.bc), log=self.ac.log):
+                default_script_dirs(self.ac.microscope.bc),
+                log=self.ac.log,
+                layout=layout):
             tab = plugin.create(self.ac, parent=self)
             self.plugin_tabs.append((plugin, tab))
             if plugin.placement == gui_plugins.MAIN:
@@ -665,6 +676,12 @@ class MainWindow(AMainWindow):
         self.setCentralWidget(self.central_widget)
         self.createMenuBar()
 
+    def initUI(self):
+        super().initUI()
+        # No tab in this layout placed it: would draw over the main window
+        if self.snapshot_widget.parentWidget() is self:
+            self.snapshot_widget.hide()
+
     def _poll_misc(self):
         pass
 
@@ -739,8 +756,15 @@ def parse_args():
 
     parser = argparse.ArgumentParser(description='')
     parser.add_argument('--microscope', help="Which microscope config to use")
+    parser.add_argument(
+        '--layout',
+        help=
+        "GUI layout: name (ex: full, camera) or comma separated tab names (ex: Main,Imager or Imager,)"
+    )
     add_bool_arg(parser, '--verbose', default=None)
     args = parser.parse_args()
+    if args.layout and "," in args.layout:
+        args.layout = [x.strip() for x in args.layout.split(",") if x.strip()]
 
     args.verbose and print("Parsing args in thread %s" %
                            (threading.get_ident(), ))

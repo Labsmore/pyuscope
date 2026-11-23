@@ -156,6 +156,13 @@ class USCArgus:
         """
         return self.j.get("dry_default", True)
 
+    def layout(self):
+        """
+        GUI layout: name (ex: "camera") or list of main tab names
+        None: default (every tab). See uscope/gui/plugins.py
+        """
+        return self.j.get("layout")
+
     def show_mdi(self):
         """
         Should argus GUI show MDI?

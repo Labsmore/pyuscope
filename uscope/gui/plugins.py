@@ -225,8 +225,32 @@ BUILTIN_PACKAGES = (
 # <script dir>/gui_plugins/<package>/__init__.py
 EXTERNAL_DIR = "gui_plugins"
 
+# Layout name => main tab names in display order (None: every tab)
+# Tabs not listed aren't created. Advanced options pages and instrument tabs
+# are always present. Packages may add their own (LAYOUTS in __init__.py)
+LAYOUTS = {
+    "full": None,
+    # Imaging without stage automation (no Panorama / Minimap / Batch)
+    "camera": [
+        "Main",
+        "Snapshots",
+        "Measure",
+        "Imager",
+        "Calibrate",
+        "Scripting",
+    ],
+}
+DEFAULT_LAYOUT = "full"
 
-def _package_plugins(module, source, log):
+
+def _package_plugins(module, source, log, layouts=None):
+    if layouts is not None:
+        for name, tabs in (getattr(module, "LAYOUTS", None) or {}).items():
+            if name in layouts:
+                log("WARNING: GUI plugin %s: layout %s already defined, "
+                    "skipping" % (source, name))
+                continue
+            layouts[name] = tabs
     plugins = getattr(module, "GUI_PLUGINS", None)
     if plugins is None:
         log("WARNING: GUI plugin %s: no GUI_PLUGINS list, skipping" %
@@ -262,10 +286,11 @@ def _import_external(directory, modname):
     return module
 
 
-def discover(script_dirs, log=print):
+def discover(script_dirs, log=print, layouts=None):
     """
     Descriptors of the external plugin packages in script_dirs
     ({source name: directory}), not yet loaded
+    layouts: dict to add the packages' LAYOUTS to
     """
     ret = []
     for source, directory in (script_dirs or {}).items():
@@ -288,17 +313,42 @@ def discover(script_dirs, log=print):
                     (where, e))
                 traceback.print_exc()
                 continue
-            ret += _package_plugins(module, where, log)
+            ret += _package_plugins(module, where, log, layouts)
     return ret
 
 
-def load_plugins(script_dirs=None, log=print):
+def resolve_layout(layout, layouts):
     """
-    Loaded descriptors (cls resolved) in display order: built in tabs,
-    built in plugin packages, then external packages from script_dirs
+    layout: None (default), a layout name or a list of tab names
+    Returns a list of main tab names, or None for every tab
+    """
+    if layout is None:
+        layout = DEFAULT_LAYOUT
+    if isinstance(layout, str):
+        if layout not in layouts:
+            raise ValueError("Unknown GUI layout %r (known: %s)" %
+                             (layout, ", ".join(sorted(layouts))))
+        layout = layouts[layout]
+    if layout is None:
+        return None
+    if not isinstance(layout, (list, tuple)) or not all(
+            isinstance(name, str) for name in layout):
+        raise ValueError("GUI layout must be a list of tab names: %r" %
+                         (layout, ))
+    return list(layout)
+
+
+def load_plugins(script_dirs=None, log=print, layout=None):
+    """
+    Loaded descriptors (cls resolved): main tabs in display order, then
+    Advanced options pages
+    Sources: built in tabs, built in plugin packages, then external packages
+    from script_dirs
+    layout: see resolve_layout(). Main tabs it doesn't list aren't loaded
     A plugin that fails to load is logged and skipped unless required
     Duplicate names / titles are skipped
     """
+    layouts = dict(LAYOUTS)
     plugins = list(BUILTIN_TABS)
     for modname in BUILTIN_PACKAGES:
         try:
@@ -307,8 +357,19 @@ def load_plugins(script_dirs=None, log=print):
             log("WARNING: GUI plugin %s: failed to import: %s" % (modname, e))
             traceback.print_exc()
             continue
-        plugins += _package_plugins(module, modname, log)
-    plugins += discover(script_dirs, log=log)
+        plugins += _package_plugins(module, modname, log, layouts)
+    plugins += discover(script_dirs, log=log, layouts=layouts)
+
+    tab_names = resolve_layout(layout, layouts)
+    if tab_names is not None:
+        known = {p.name for p in plugins if p.placement == MAIN}
+        for name in tab_names:
+            if name not in known:
+                log("WARNING: GUI layout: no tab named %s" % (name, ))
+        plugins = [
+            p for p in plugins
+            if p.placement != MAIN or p.name in tab_names
+        ]
 
     ret = []
     names = set()
@@ -330,5 +391,13 @@ def load_plugins(script_dirs=None, log=print):
         names.add(plugin.name)
         titles.add(plugin.title)
         ret.append(plugin)
-    # Stable: listing order within the same order value
-    return sorted(ret, key=lambda p: p.order)
+
+    if tab_names is None:
+        # Stable: listing order within the same order value
+        main_key = lambda p: p.order
+    else:
+        main_key = lambda p: tab_names.index(p.name)
+    main = sorted([p for p in ret if p.placement == MAIN], key=main_key)
+    options = sorted([p for p in ret if p.placement == OPTIONS],
+                     key=lambda p: p.order)
+    return main + options

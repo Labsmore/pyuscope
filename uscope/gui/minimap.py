@@ -853,7 +853,7 @@ class MinimapTab(ArgusTab):
         # Don't compete with scans / snapshots for the camera
         if self.ac.is_planner_running():
             return
-        if self.ac.mainTab.imaging_widget.taking_snapshot:
+        if self.ac.is_taking_snapshot():
             return
         if self.ac.image_processing_thread.autofocus_running:
             return

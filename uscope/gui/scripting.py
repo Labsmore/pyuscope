@@ -89,6 +89,8 @@ class ScriptingTab(ArgusTab):
         # One file per tab per launch
         if instrument_config is None:
             tag = "script"
+            self.ac.register_status_source(
+                "scripting", lambda: {"running": self.is_running()})
         else:
             tag = "script_%s" % instrument_config["name"]
         fn = app_log.log_fn(self.ac.microscope.usc.bc.get_data_dir(),

@@ -29,7 +29,7 @@ import threading
 from uscope.gui.common import ArgusCommon, error
 
 from uscope.gui.widgets import TopWidget, MeasureTab
-from uscope.gui.imaging import MainTab, PanoramaTab, ImagerTab
+from uscope.gui.imaging import MainTab, PanoramaTab, ImagerTab, ImagingTaskWidget
 from uscope.gui.scripting import ScriptingTab
 from uscope.gui.instruments import InstrumentsTab
 from uscope.gui import plugins as gui_plugins
@@ -341,6 +341,12 @@ class MainWindow(AMainWindow):
         return tab
 
     def init_objects(self):
+        # Placed by the Snapshots tab, but available to any layout
+        self.snapshot_widget = ImagingTaskWidget(ac=self.ac,
+                                                 aname="imaging",
+                                                 parent=self)
+        self.ac.snapshot_widget = self.snapshot_widget
+
         # Core tabs
         self.mainTab = self.add_tab(MainTab, "Main")
         # PanoramaTab uses Main's imaging widget

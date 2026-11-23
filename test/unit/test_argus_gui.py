@@ -84,7 +84,7 @@ class TestArgusGui(unittest.TestCase):
     def test_busy_sources(self):
         ac = self.mw.ac
         self.assertTrue(ac.is_idle())
-        imaging = self.mw.mainTab.imaging_widget
+        imaging = self.mw.snapshot_widget
         imaging.taking_snapshot = True
         try:
             self.assertFalse(ac.is_idle())
@@ -124,7 +124,7 @@ class TestArgusGui(unittest.TestCase):
 
     def test_scan_run(self):
         ac = self.mw.ac
-        imaging = self.mw.mainTab.imaging_widget
+        imaging = self.mw.snapshot_widget
         scan_widget = self.mw.panoramaTab.scan_widget
         running = []
         ac.scan.runningChanged.connect(running.append)
@@ -164,14 +164,14 @@ class TestArgusGui(unittest.TestCase):
 
     def test_cache_roundtrip(self):
         """Snapshot and scan widgets share cachej["imaging"]"""
-        imaging = self.mw.mainTab.imaging_widget
+        imaging = self.mw.snapshot_widget
         scan_widget = self.mw.panoramaTab.scan_widget
         imaging.job_name_le.setText("snapname")
         scan_widget.scan_name_le.setText("scanname")
         scan_widget.html_cb.setChecked(True)
         imaging.add_scalebar_cb.setChecked(True)
         cachej = {}
-        self.mw.mainTab.cache_save(cachej)
+        imaging.cache_save(cachej)
         self.mw.panoramaTab.cache_save(cachej)
         j = cachej["imaging"]
         self.assertEqual(j["file_name"], "snapname")
@@ -180,7 +180,7 @@ class TestArgusGui(unittest.TestCase):
         self.assertTrue(j["add_scalebar"])
         imaging.job_name_le.setText("")
         scan_widget.scan_name_le.setText("")
-        self.mw.mainTab.cache_load(cachej)
+        imaging.cache_load(cachej)
         self.mw.panoramaTab.cache_load(cachej)
         self.assertEqual(imaging.job_name_le.text(), "snapname")
         self.assertEqual(scan_widget.scan_name_le.text(), "scanname")
@@ -219,6 +219,39 @@ class TestArgusGui(unittest.TestCase):
         self.assertIn("Autofocus corners", texts[0])
         self.assertIn("\nSummary line", texts[0])
         self.assertFalse(self.mw.ac.scan.is_running())
+
+    def test_snapshot_widget(self):
+        ac = self.mw.ac
+        snapshot_widget = self.mw.snapshot_widget
+        self.assertIs(ac.snapshot_widget, snapshot_widget)
+        # Placed by the Snapshots tab
+        self.assertTrue(
+            self.mw.snapshotsTab.isAncestorOf(snapshot_widget))
+        self.assertFalse(ac.is_taking_snapshot())
+        self.assertIn(ac.image_save_extension(), (".jpg", ".tif"))
+        status = {}
+        ac.subsystem.system_status_ts(status, {})
+        self.assertEqual(status["scripting"], {"running": False})
+        self.assertFalse(status["taking_snapshot"])
+
+    def test_take_snapshot(self):
+        ac = self.mw.ac
+        captured = []
+        ac.snapshotCaptured.connect(captured.append)
+        try:
+            ac.microscope.take_snapshot()
+            deadline = time.time() + 30
+            while not captured or ac.is_taking_snapshot():
+                self.assertLess(time.time(), deadline, "snapshot timed out")
+                app.processEvents()
+                time.sleep(0.05)
+        finally:
+            ac.snapshotCaptured.disconnect(captured.append)
+        # Exactly one snapshot per request
+        app.processEvents()
+        self.assertEqual(len(captured), 1)
+        fn = captured[0]["captured_image"].meta["save_filename"]
+        self.assertTrue(os.path.exists(fn), fn)
 
     def test_log(self):
         ac = self.mw.ac

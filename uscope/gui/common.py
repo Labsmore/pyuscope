@@ -225,12 +225,10 @@ class ACSubsystem(Subsystem):
         WARNING: this must be thread safe
         Be very careful taking cached instead of widget state values
         """
-        root_status[
-            "taking_snapshot"] = self.ac.mw.mainTab.imaging_widget.taking_snapshot
+        root_status["taking_snapshot"] = self.ac.is_taking_snapshot()
         root_status["planner"] = self.ac.scan_runner.progress_ts() or None
-        root_status["scripting"] = {
-            "running": self.ac.scriptingTab.is_running(),
-        }
+        for name, status_ts in self.ac.status_sources.items():
+            root_status[name] = status_ts()
         root_status[
             "autofocusing"] = self.ac.image_processing_thread.autofocus_running
 
@@ -282,6 +280,11 @@ class ArgusCommon(QObject, SessionGeometry):
         self.capture_modifiers = {}
         # see register_busy_source()
         self.busy_sources = []
+        # see register_status_source()
+        self.status_sources = {}
+        # Snapshot / video record controls (ImagingTaskWidget), set by the
+        # main window. Tabs may place it
+        self.snapshot_widget = None
         """
         Capture format override
         None: use microscope.j5 imager.format
@@ -427,11 +430,10 @@ class ArgusCommon(QObject, SessionGeometry):
         # FIXME: these are not thread safe
         # convert to signals
 
-        # self.microscope.take_snapshot = self.mainTab.imaging_widget.take_snapshot
+        # The snapshot widget listens
         def take_snapshot_emit():
             self.takeSnapshot.emit()
 
-        self.takeSnapshot.connect(self.mainTab.imaging_widget.take_snapshot)
         self.microscope.take_snapshot = take_snapshot_emit
 
         # self.microscope.set_jog_scale = self.mainTab.motion_widget.slider.set_jog_slider
@@ -622,7 +624,8 @@ class ArgusCommon(QObject, SessionGeometry):
         self.mw.cache_save()
 
     def is_taking_snapshot(self):
-        return self.mw.mainTab.imaging_widget.taking_snapshot
+        return bool(self.snapshot_widget
+                    and self.snapshot_widget.taking_snapshot)
 
     def shutdown_request(self, phase):
         if self.motion_thread:
@@ -760,6 +763,14 @@ class ArgusCommon(QObject, SessionGeometry):
         """
         self.busy_sources.append(busy)
 
+    def register_status_source(self, name, status_ts):
+        """
+        status_ts(): thread safe, JSON serializable
+        Reported as system status[name] (ex: web server, scripts)
+        """
+        assert name not in self.status_sources, name
+        self.status_sources[name] = status_ts
+
     def is_idle(self):
         for busy in self.busy_sources:
             msg = busy()
@@ -809,9 +820,11 @@ class ArgusCommon(QObject, SessionGeometry):
 
     def imaging_config(self):
         """
-        Return imaging widget configuration
+        Return snapshot widget configuration
         """
-        return self.mainTab.imaging_widget.imaging_config
+        if not self.snapshot_widget:
+            return {}
+        return self.snapshot_widget.imaging_config
 
     """
     Scripting session interface (see uscope/scripting.py)
@@ -828,7 +841,9 @@ class ArgusCommon(QObject, SessionGeometry):
         self.microscope.objective_state.select(objective)
 
     def image_save_extension(self):
-        return self.mainTab.imaging_widget.save_extension()
+        if not self.snapshot_widget:
+            return ".jpg"
+        return self.snapshot_widget.save_extension()
 
     def set_um_per_pixel_raw_1x(self, val):
         self.microscope.objective_state.set_um_per_pixel_raw_1x(val)

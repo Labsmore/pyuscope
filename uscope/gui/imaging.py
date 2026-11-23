@@ -547,15 +547,9 @@ class PlannerWidget(AWidget):
     click_corner = pyqtSignal(tuple)
     go_corner = pyqtSignal(tuple)
 
-    def __init__(self,
-                 ac,
-                 scan_widget,
-                 objective_widget,
-                 aname=None,
-                 parent=None):
+    def __init__(self, ac, scan_widget, aname=None, parent=None):
         super().__init__(ac=ac, aname=aname, parent=parent)
         self.scan_widget = scan_widget
-        self.objective_widget = objective_widget
         self.click_corner.connect(self.click_corner_slot)
         self.go_corner.connect(self.go_corner_slot)
         self.corner_widgets = OrderedDict()
@@ -572,7 +566,7 @@ class PlannerWidget(AWidget):
         return j
 
     def get_objective_meta_cache(self):
-        return self.objective_widget.get_objective_meta_cache()
+        return self.ac.objective_config()
 
     def show_minmax(self, visible):
         self.showing_minmax = visible
@@ -723,15 +717,9 @@ Integrates both 2D planner controls and current display
 
 
 class XYPlanner2PWidget(PlannerWidget):
-    def __init__(self,
-                 ac,
-                 scan_widget,
-                 objective_widget,
-                 aname=None,
-                 parent=None):
+    def __init__(self, ac, scan_widget, aname=None, parent=None):
         super().__init__(ac=ac,
                          scan_widget=scan_widget,
-                         objective_widget=objective_widget,
                          aname=aname,
                          parent=parent)
 
@@ -900,7 +888,7 @@ class XYPlanner2PWidget(PlannerWidget):
 
     def x_view(self):
         # XXX: maybe put better abstraction on this
-        return self.objective_widget.obj_config["x_view"]
+        return self.ac.objective_config()["x_view"]
 
     def get_view(self):
         x_view = self.x_view()
@@ -970,15 +958,9 @@ class XYPlanner2PWidget(PlannerWidget):
 
 
 class XYPlanner3PWidget(PlannerWidget):
-    def __init__(self,
-                 ac,
-                 scan_widget,
-                 objective_widget,
-                 aname=None,
-                 parent=None):
+    def __init__(self, ac, scan_widget, aname=None, parent=None):
         super().__init__(ac=ac,
                          scan_widget=scan_widget,
-                         objective_widget=objective_widget,
                          aname=aname,
                          parent=parent)
 
@@ -1142,7 +1124,7 @@ class XYPlanner3PWidget(PlannerWidget):
 
     def x_view(self):
         # XXX: maybe put better abstraction on this
-        return self.objective_widget.obj_config["x_view"]
+        return self.ac.objective_config()["x_view"]
 
     def get_view(self):
         x_view = self.x_view()
@@ -1484,7 +1466,8 @@ class PanoramaScanWidget(AWidget):
 
 class ImagingTaskWidget(AWidget):
     """
-    Snapshot / video record controls (shown in the Snapshots tab)
+    Snapshot / video record controls: ac.snapshot_widget
+    Owned by the main window so any tab can place it (Snapshots does)
     Panorama scan controls are PanoramaScanWidget
     """
     snapshotDone = pyqtSignal()
@@ -1498,6 +1481,8 @@ class ImagingTaskWidget(AWidget):
             lambda: "Wait for snapshot to complete before CNC'ing"
             if self.taking_snapshot else None)
         self.snapshotDone.connect(self.snapshot_done)
+        self.ac.takeSnapshot.connect(self.take_snapshot)
+        self.ac.scan.runningChanged.connect(self.scan_running_changed)
         self.capture_mode = "composite"
         self.video_record_widget = VideoRecordWidget(
             ac=ac,
@@ -1568,9 +1553,8 @@ class ImagingTaskWidget(AWidget):
             options["save_quality"] = self.ac.usc.imager.save_quality()
         options["scale_factor"] = self.ac.usc.imager.scalar()
 
-        imaging_config = self.ac.imaging_config()
         plugins = {}
-        if imaging_config.get("add_scalebar", False):
+        if self.imaging_config.get("add_scalebar", False):
             plugins["annotate-scalebar"] = {}
         options["plugins"] = plugins
         qr_regex = config.bc.qr_regex()
@@ -1594,6 +1578,9 @@ class ImagingTaskWidget(AWidget):
                 self.snapshotDone.emit()
 
         self.ac.task_thread.offload(offload)
+
+    def scan_running_changed(self, running):
+        self.snapshot_pb.setEnabled(not running)
 
     def snapshot_done(self):
         self.snapshot_pb.setEnabled(True)
@@ -1663,11 +1650,9 @@ class MainTab(ArgusTab):
                                                 parent=self)
         self.camera_resolution_widget = CameraResolutionWidget(
             ac=self.ac, aname="camera_resolution", parent=self)
-        self.imaging_widget = ImagingTaskWidget(ac=self.ac,
-                                                aname="imaging",
-                                                parent=self)
         self.ac.scan.runningChanged.connect(
-            lambda running: self.setControlsEnabled(not running))
+            lambda running: self.camera_resolution_widget.set_busy(
+                "scan", running))
 
         self.motion_widget = MotionWidget(ac=self.ac,
                                           log=self.ac.log,
@@ -1680,7 +1665,6 @@ class MainTab(ArgusTab):
             layout.addWidget(self.objective_widget)
             layout.addWidget(self.camera_resolution_widget)
             layout.addWidget(self.motion_widget)
-            # imaging_widget is shown in the Snapshots tab
             layout.addWidget(self.ac.log_widget, 1)
 
             widget = QWidget()
@@ -1696,16 +1680,11 @@ class MainTab(ArgusTab):
         self.setLayout(layout)
 
     def _post_ui_init(self):
-        self.imaging_widget.video_record_widget.recordingChanged.connect(
-            lambda recording: self.camera_resolution_widget.set_busy(
-                "recording", recording))
-
-    def setControlsEnabled(self, yes):
-        self.imaging_widget.snapshot_pb.setEnabled(yes)
-        self.camera_resolution_widget.set_busy("scan", not yes)
-
-    def _update_pconfig(self, pconfig):
-        self.imaging_widget.update_pconfig(pconfig)
+        snapshot_widget = self.ac.snapshot_widget
+        if snapshot_widget:
+            snapshot_widget.video_record_widget.recordingChanged.connect(
+                lambda recording: self.camera_resolution_widget.set_busy(
+                    "recording", recording))
 
 
 class PanoramaTab(ArgusTab):
@@ -1720,19 +1699,16 @@ class PanoramaTab(ArgusTab):
                                               panorama=self,
                                               aname="scan",
                                               parent=self)
-        objective_widget = self.ac.mainTab.objective_widget
 
         self.planner_widget_tabs = QTabWidget()
         self.planner_widget_xy2p = XYPlanner2PWidget(
             ac=self.ac,
             scan_widget=self.scan_widget,
-            objective_widget=objective_widget,
             aname="XY2P",
             parent=self)
         self.planner_widget_xy3p = XYPlanner3PWidget(
             ac=self.ac,
             scan_widget=self.scan_widget,
-            objective_widget=objective_widget,
             aname="XY3P",
             parent=self)
         self.die_setup_widget = DieSetupWidget(ac=self.ac,

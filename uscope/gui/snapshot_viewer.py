@@ -333,10 +333,10 @@ class SnapshotViewerTab(ArgusTab):
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
-        # Owned by the Main tab (Panorama shares its file name / options)
-        main_tab = getattr(self.ac, "mainTab", None)
-        if main_tab is not None:
-            left_layout.addWidget(main_tab.imaging_widget)
+        # Snapshot / record controls, owned by the main window
+        snapshot_widget = getattr(self.ac, "snapshot_widget", None)
+        if snapshot_widget is not None:
+            left_layout.addWidget(snapshot_widget)
         left_layout.addWidget(self.list)
         hl = QHBoxLayout()
         for pb in (self.refresh_pb, self.open_dir_pb, self.open_pb,

@@ -46,6 +46,10 @@ class ScanService(QObject):
         self.post_process_ippj = None
         # [() => list of str]: "Start scan?" confirmation lines (ex: stacking)
         self.settings_summaries = []
+        # Where scans are set up (Panorama tab), None if not loaded:
+        # active_planner_widget(), set_xy2p_corners(), set_xy3p_corners(),
+        # planner_widget_xy2p / planner_widget_xy3p
+        self.planner = None
         self.listener = QScanRunnerListener()
         self.listener.scanProgress.connect(self._scan_progress)
         self.listener.scanDone.connect(self._scan_done)

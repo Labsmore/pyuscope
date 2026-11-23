@@ -253,6 +253,23 @@ class TestArgusGui(unittest.TestCase):
         fn = captured[0]["captured_image"].meta["save_filename"]
         self.assertTrue(os.path.exists(fn), fn)
 
+    def test_planner_role(self):
+        ac = self.mw.ac
+        self.assertIs(ac.scan.planner, self.mw.panoramaTab)
+        corners = {
+            "ll": {"x": 1.0, "y": 2.0, "z": 0.0},
+            "ul": {"x": 1.0, "y": 3.0, "z": 0.0},
+            "lr": {"x": 2.0, "y": 2.0, "z": 0.0},
+        }
+        ac.set_planner_xy3p_corners(corners)
+        app.processEvents()
+        got = self.mw.panoramaTab.planner_widget_xy3p.peek_corners()
+        self.assertEqual(dict(got), {
+            "ll": (1.0, 2.0),
+            "ul": (1.0, 3.0),
+            "lr": (2.0, 2.0)
+        })
+
     def test_log(self):
         ac = self.mw.ac
         text = ac.log_widget.toPlainText()

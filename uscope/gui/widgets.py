@@ -542,7 +542,9 @@ class BatchImageTab(ArgusTab):
     def get_scan_config(self):
         #source = self.pconfig_sources[self.pconfig_source_cb.currentIndex()]
         source = self.pconfig_sources[
-            0] if self.pconfig_sources else self.ac.panoramaTab
+            0] if self.pconfig_sources else self.ac.scan.planner
+        if source is None:
+            return None
         return source.active_planner_widget().get_current_planner_hconfig()
 
     def add_cb(self, scan_config):

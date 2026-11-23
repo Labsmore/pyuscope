@@ -570,7 +570,10 @@ class MinimapTab(ArgusTab):
     def planner_selected(self, mode, x0, y0, x1, y1):
         fov_w, fov_h = self.fov_wh()
         cx0, cy0, cx1, cy1 = selection_to_centers(x0, y0, x1, y1, fov_w, fov_h)
-        panorama = self.ac.panoramaTab
+        panorama = self.ac.scan.planner
+        if panorama is None:
+            self.ac.log("Minimap: no scan planner (Panorama) loaded")
+            return
         if mode == "xy2p":
             panorama.set_xy2p_corners({
                 "ll": {
@@ -613,7 +616,7 @@ class MinimapTab(ArgusTab):
         if not self.enabled() or mode not in ("xy2p", "xy3p"):
             self.view.set_roi(None)
             return
-        panorama = getattr(self.ac, "panoramaTab", None)
+        panorama = self.ac.scan.planner
         if panorama is None:
             return
         widget = {

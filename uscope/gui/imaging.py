@@ -1716,6 +1716,9 @@ class PanoramaTab(ArgusTab):
                                                parent=self)
 
         self.go_current_pconfig_signal.connect(self.go_current_pconfig_slot)
+        self.ac.scan.planner = self
+        # Scripts (ScriptingPlugin.planner_set_xy3p_corners())
+        self.ac.setPlannerXY3PCorners.connect(self.set_xy3p_corners)
 
     def _initUI(self):
         layout = QVBoxLayout()

@@ -425,7 +425,6 @@ class ArgusCommon(QObject, SessionGeometry):
         self.microscope.get_jog_controller = self.motion_thread.get_jog_controller
         self.microscope.image_save_extension = self.image_save_extension
         self.runPlannerHConfigs.connect(self.scan.run)
-        self.setPlannerXY3PCorners.connect(self.panoramaTab.set_xy3p_corners)
 
         # FIXME: these are not thread safe
         # convert to signals

@@ -349,12 +349,8 @@ class MainWindow(AMainWindow):
 
         # Core tabs
         self.mainTab = self.add_tab(MainTab, "Main")
-        # PanoramaTab uses Main's imaging widget
-        self.ac.mainTab = self.mainTab
         self.panoramaTab = self.add_tab(PanoramaTab, "Panorama")
-        self.ac.panoramaTab = self.panoramaTab
         self.imagerTab = self.add_tab(ImagerTab, "Imager")
-        self.ac.imagerTab = self.imagerTab
         self.measureTab = self.add_tab(MeasureTab, "Measure")
         self.minimapTab = self.add_tab(MinimapTab, "Minimap")
         self.snapshotsTab = self.add_tab(SnapshotViewerTab, "Snapshots")
@@ -370,11 +366,10 @@ class MainWindow(AMainWindow):
         ]
 
         # Built in expert tabs and GUI plugins (uscope/gui/plugins.py)
-        # Main tab log doesn't exist yet: warnings go to stdout / app log
         self.plugin_tabs = []
         self.expert_tabs = set()
         for plugin in gui_plugins.load_plugins(
-                default_script_dirs(self.ac.microscope.bc), log=print):
+                default_script_dirs(self.ac.microscope.bc), log=self.ac.log):
             tab = plugin.create(self.ac, parent=self)
             self.plugin_tabs.append((plugin, tab))
             if plugin.placement == gui_plugins.MAIN:
@@ -390,9 +385,6 @@ class MainWindow(AMainWindow):
         self.machineTab = self.get_tab("GRBL")
         self.batchTab = self.get_tab("Batch")
         self.scriptingTab = self.get_tab("Scripting")
-        # FIXME: hack, come up with something more intuitive
-        self.ac.scriptingTab = self.scriptingTab
-        self.ac.batchTab = self.batchTab
 
         # Instrument name => ScriptingTab
         self.instrumentTabs = {}
@@ -666,7 +658,7 @@ class MainWindow(AMainWindow):
         self.fullscreen_widget.closing.connect(self.shutdown)
 
     def displayAdvancedObjectiveTriggered(self):
-        self.ac.mainTab.objective_widget.show_advanced(
+        self.mainTab.objective_widget.show_advanced(
             self.expertView.isChecked()
             and bool(self.displayAdvancedObjective.isChecked()))
 
@@ -696,7 +688,7 @@ class MainWindow(AMainWindow):
         self.ac.log("Gathering diagnostic info")
         # This has a lot of misc info
         try:
-            scan_config = self.panoramaTab.active_planner_widget(
+            scan_config = self.ac.scan.planner.active_planner_widget(
             ).get_current_planner_hconfig()
         except Exception:
             scan_config = {}
@@ -800,13 +792,13 @@ class MainWindow(AMainWindow):
             mw.set_kj_xy_scalar(+1.0)
 
     def displayLimitsTriggered(self):
-        self.ac.panoramaTab.show_minmax(bool(self.displayLimits.isChecked()))
+        self.panoramaTab.show_minmax(bool(self.displayLimits.isChecked()))
 
     def clearLogTriggered(self):
         self.ac.log_widget.clear()
 
     def displayAdvancedMovementTriggered(self):
-        self.ac.mainTab.motion_widget.show_advanced_movement(
+        self.mainTab.motion_widget.show_advanced_movement(
             self.expertView.isChecked()
             and bool(self.displayAdvancedMovement.isChecked()))
 

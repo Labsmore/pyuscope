@@ -144,6 +144,71 @@ class TestCameraLayout(LayoutTest):
             self.mw.snapshot_widget))
 
 
+EXAMPLES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                            "..", "examples")
+
+
+class TestProbeStationLayout(LayoutTest):
+    """External example package: examples/gui_plugins/probe_station"""
+    LAYOUT = "probe_station"
+
+    @classmethod
+    def setUpClass(cls):
+        bc = uconfig.get_bc()
+        cls.old_script_dirs = bc.j.get("script_dirs")
+        bc.j["script_dirs"] = {"examples": EXAMPLES_DIR}
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        bc = uconfig.get_bc()
+        if cls.old_script_dirs is None:
+            bc.j.pop("script_dirs", None)
+        else:
+            bc.j["script_dirs"] = cls.old_script_dirs
+
+    def test_tabs(self):
+        self.assertEqual(
+            list(self.mw.ac.tabs),
+            ["Main", "Probe sites", "Snapshots", "Measure", "Scripting"])
+        self.assertIsNone(self.mw.get_tab("Panorama"))
+
+    def test_common(self):
+        self.check_common()
+
+    def test_sites(self):
+        mw = self.mw
+        ac = mw.ac
+        tab = mw.get_tab("Probe sites")
+        tab.sites = []
+        ac.motion_thread.move_absolute({"x": 1.0, "y": 2.0}, block=True)
+        ac.motion_thread.update_pos_cache()
+        wait_until(lambda: abs(ac.motion_thread.get_pos_cache()["x"] - 1.0) <
+                   1e-3)
+        tab.name_le.setText("pad A")
+        tab.add_pb.click()
+        self.assertEqual(tab.table.rowCount(), 1)
+        self.assertEqual(tab.sites[0]["name"], "pad A")
+
+        ac.motion_thread.move_absolute({"x": 3.0, "y": 4.0}, block=True)
+        tab.go_to(0)
+        ac.motion_thread.update_pos_cache()
+        wait_until(lambda: abs(ac.motion_thread.get_pos_cache()["x"] - 1.0) <
+                   1e-3 and abs(ac.motion_thread.get_pos_cache()["y"] - 2.0)
+                   < 1e-3)
+
+        cachej = {}
+        tab.cache_sn_save(cachej)
+        tab.sites = []
+        tab.cache_sn_load(cachej)
+        self.assertEqual(tab.sites[0]["name"], "pad A")
+        self.assertEqual(tab.table.item(0, 0).text(), "pad A")
+
+        texts = [a.text() for a in mw.motionMenu.actions()]
+        self.assertIn("Save probe site", texts)
+
+
 class TestMinimalLayout(LayoutTest):
     """No Main tab: log, objective and motion widgets aren't shown"""
     LAYOUT = ["Imager"]

@@ -238,12 +238,8 @@ class MainWindow(AMainWindow):
         """
         expert = self.expertView.isChecked()
         self.enableRtspServer.setVisible(expert)
-        self.displayAdvancedMovement.setVisible(expert)
-        self.displayAdvancedMovementTriggered()
-        self.displayAdvancedObjective.setVisible(expert)
-        self.displayAdvancedObjectiveTriggered()
-        self.mainTab.camera_resolution_widget.show_advanced(expert)
-        self.imagerTab.show_advanced(expert)
+        for _plugin, tab in self.plugin_tabs:
+            tab.set_expert_view(expert)
         all_tabs = list(self.ac.tabs.items())
         for name, tab in all_tabs:
             if tab not in self.expert_tabs:
@@ -305,25 +301,11 @@ class MainWindow(AMainWindow):
         j = j.get("main_window", {})
         self.expertView.setChecked(j.get("expert_view", config.bc.dev_mode()))
         self.expertViewTriggered()
-        self.displayLimits.setChecked(
-            j.get("display_limits", config.bc.dev_mode()))
-        self.displayLimitsTriggered()
-        self.displayAdvancedMovement.setChecked(
-            j.get("display_advanced_movement", False))
-        self.displayAdvancedMovementTriggered()
-        self.displayAdvancedObjective.setChecked(
-            j.get("display_advanced_objective", False))
-        self.displayAdvancedObjectiveTriggered()
         self.argus_options_window.cache_load(j)
 
     def _cache_save(self, j):
         j = j.setdefault("main_window", {})
         j["expert_view"] = self.expertView.isChecked()
-        j["display_limits"] = self.displayLimits.isChecked()
-        j["display_advanced_movement"] = self.displayAdvancedMovement.isChecked(
-        )
-        j["display_advanced_objective"] = self.displayAdvancedObjective.isChecked(
-        )
         self.argus_options_window.cache_save(j)
 
     def init_objects(self):
@@ -435,6 +417,7 @@ class MainWindow(AMainWindow):
         # File menu
         fileMenu = QMenu("File", self)
         menuBar.addMenu(fileMenu)
+        self.fileMenu = fileMenu
         # Option
         self.clearLog = QAction("Clear log", fileMenu)
         fileMenu.addAction(self.clearLog)
@@ -447,7 +430,7 @@ class MainWindow(AMainWindow):
         if len(expert_names) > 1:
             expert_names[-2:] = [" and ".join(expert_names[-2:])]
         self.expertView.setToolTip(
-            "Show %s tabs, RTSP server and advanced movement" %
+            "Show %s tabs, RTSP server and advanced options" %
             ", ".join(expert_names))
         fileMenu.addAction(self.expertView)
         self.expertView.setChecked(config.bc.dev_mode())
@@ -463,6 +446,7 @@ class MainWindow(AMainWindow):
 
         # Video menu
         videoMenu = menuBar.addMenu("Video")
+        self.videoMenu = videoMenu
         # action
         self.zoomPlus = QAction("ROI zoom +", self)
         videoMenu.addAction(self.zoomPlus)
@@ -475,13 +459,6 @@ class MainWindow(AMainWindow):
         self.fullShow = QAction("Full show", self)
         videoMenu.addAction(self.fullShow)
         self.fullShow.triggered.connect(self.full_show)
-        # action
-        self.displayAdvancedObjective = QAction("Advanced objective",
-                                                self,
-                                                checkable=True)
-        videoMenu.addAction(self.displayAdvancedObjective)
-        self.displayAdvancedObjective.triggered.connect(
-            self.displayAdvancedObjectiveTriggered)
         self.manageObjectives = QAction("Manage objectives…", self)
         videoMenu.addAction(self.manageObjectives)
         self.manageObjectives.triggered.connect(self.manageObjectivesTriggered)
@@ -492,6 +469,7 @@ class MainWindow(AMainWindow):
         self.createCaptureFormatMenu(videoMenu)
 
         motionMenu = menuBar.addMenu("Motion")
+        self.motionMenu = motionMenu
         # Some people prefer perspective of moving camera, some prefer moving stage
         self.invertKJXY = QAction("Invert keyboard/joystick XY",
                                   motionMenu,
@@ -499,22 +477,9 @@ class MainWindow(AMainWindow):
         motionMenu.addAction(self.invertKJXY)
         self.invertKJXY.triggered.connect(self.invertKJXYTriggered)
 
-        # Adds a lot of clutter
-        # off by default
-        self.displayLimits = QAction("Limit display",
-                                     motionMenu,
-                                     checkable=True)
-        motionMenu.addAction(self.displayLimits)
-        self.displayLimits.setChecked(config.bc.dev_mode())
-        self.displayLimits.triggered.connect(self.displayLimitsTriggered)
-        # Advanced movement (expert view only)
-        self.displayAdvancedMovement = QAction("Advanced movement",
-                                               motionMenu,
-                                               checkable=True)
-        motionMenu.addAction(self.displayAdvancedMovement)
-        self.displayAdvancedMovement.setChecked(False)
-        self.displayAdvancedMovement.triggered.connect(
-            self.displayAdvancedMovementTriggered)
+        # Tab specific items (ex: Panorama limit display)
+        for _plugin, tab in self.plugin_tabs:
+            tab.create_menus(self)
 
         # Help menu
         helpMenu = menuBar.addMenu("Help")
@@ -621,10 +586,6 @@ class MainWindow(AMainWindow):
         self.ac.vidpip.full_restart_pipeline()
         self.fullscreen_widget.closing.connect(self.shutdown)
 
-    def displayAdvancedObjectiveTriggered(self):
-        self.mainTab.objective_widget.show_advanced(
-            self.expertView.isChecked()
-            and bool(self.displayAdvancedObjective.isChecked()))
 
     """
     def full_hide(self):
@@ -749,22 +710,15 @@ class MainWindow(AMainWindow):
         event.accept()
 
     def invertKJXYTriggered(self):
-        mw = self.mainTab.motion_widget
+        motion_widget = self.top_widget.motion_widget
         if self.invertKJXY.isChecked():
-            mw.set_kj_xy_scalar(-1.0)
+            motion_widget.set_kj_xy_scalar(-1.0)
         else:
-            mw.set_kj_xy_scalar(+1.0)
-
-    def displayLimitsTriggered(self):
-        self.panoramaTab.show_minmax(bool(self.displayLimits.isChecked()))
+            motion_widget.set_kj_xy_scalar(+1.0)
 
     def clearLogTriggered(self):
         self.ac.log_widget.clear()
 
-    def displayAdvancedMovementTriggered(self):
-        self.mainTab.motion_widget.show_advanced_movement(
-            self.expertView.isChecked()
-            and bool(self.displayAdvancedMovement.isChecked()))
 
     def displayArgusOptionsTriggered(self):
         self.argus_options_window.show()

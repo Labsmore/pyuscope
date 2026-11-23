@@ -353,7 +353,19 @@ class AWidget(QWidget):
 
 
 class ArgusTab(AWidget):
-    pass
+    """
+    A main window tab or Advanced options page (see uscope/gui/plugins.py)
+    """
+    def create_menus(self, mw):
+        """
+        Add actions to the main window menus: mw.fileMenu, mw.videoMenu,
+        mw.motionMenu. Called once after the shell's own items
+        """
+        pass
+
+    def set_expert_view(self, expert):
+        """File => Expert view toggled (also called once at startup)"""
+        pass
 
 
 '''

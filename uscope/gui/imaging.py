@@ -1679,6 +1679,47 @@ class MainTab(ArgusTab):
         layout.addWidget(left_layout())
         self.setLayout(layout)
 
+    def create_menus(self, mw):
+        self.expert = False
+        self.advanced_objective_action = QAction("Advanced objective",
+                                                 mw,
+                                                 checkable=True)
+        mw.videoMenu.addAction(self.advanced_objective_action)
+        self.advanced_objective_action.triggered.connect(self.update_advanced)
+        self.advanced_movement_action = QAction("Advanced movement",
+                                                mw,
+                                                checkable=True)
+        mw.motionMenu.addAction(self.advanced_movement_action)
+        self.advanced_movement_action.triggered.connect(self.update_advanced)
+
+    def set_expert_view(self, expert):
+        self.expert = expert
+        self.camera_resolution_widget.show_advanced(expert)
+        self.advanced_objective_action.setVisible(expert)
+        self.advanced_movement_action.setVisible(expert)
+        self.update_advanced()
+
+    def update_advanced(self):
+        self.objective_widget.show_advanced(
+            self.expert and self.advanced_objective_action.isChecked())
+        self.motion_widget.show_advanced_movement(
+            self.expert and self.advanced_movement_action.isChecked())
+
+    def _cache_save(self, cachej):
+        j = cachej.setdefault("main_window", {})
+        j["display_advanced_movement"] = (
+            self.advanced_movement_action.isChecked())
+        j["display_advanced_objective"] = (
+            self.advanced_objective_action.isChecked())
+
+    def _cache_load(self, cachej):
+        j = cachej.get("main_window", {})
+        self.advanced_movement_action.setChecked(
+            j.get("display_advanced_movement", False))
+        self.advanced_objective_action.setChecked(
+            j.get("display_advanced_objective", False))
+        self.update_advanced()
+
     def _post_ui_init(self):
         snapshot_widget = self.ac.snapshot_widget
         if snapshot_widget:
@@ -1775,6 +1816,8 @@ class PanoramaTab(ArgusTab):
         cachej["panorama"] = {
             "planner_tab": self.planner_widget_tabs.currentIndex(),
         }
+        cachej.setdefault("main_window", {})["display_limits"] = (
+            self.display_limits_action.isChecked())
 
     def _cache_load(self, cachej):
         # Was under "main" before panorama got its own tab
@@ -1782,6 +1825,23 @@ class PanoramaTab(ArgusTab):
         planner = j.get("planner_tab")
         if planner is not None:
             self.planner_widget_tabs.setCurrentIndex(planner)
+        self.display_limits_action.setChecked(
+            cachej.get("main_window", {}).get("display_limits",
+                                              config.bc.dev_mode()))
+        self.display_limits_triggered()
+
+    def create_menus(self, mw):
+        # Adds a lot of clutter
+        self.display_limits_action = QAction("Limit display",
+                                             mw,
+                                             checkable=True)
+        mw.motionMenu.addAction(self.display_limits_action)
+        self.display_limits_action.setChecked(config.bc.dev_mode())
+        self.display_limits_action.triggered.connect(
+            self.display_limits_triggered)
+
+    def display_limits_triggered(self):
+        self.show_minmax(self.display_limits_action.isChecked())
 
     def show_minmax(self, visible):
         self.planner_widget_xy2p.show_minmax(visible)
@@ -1880,6 +1940,9 @@ class ImagerTab(ArgusTab):
         # Also follows calibrations that temporarily disable the ROI
         self.ac.imageGeometryChanged.connect(self.refresh_roi)
         self.refresh_roi()
+
+    def set_expert_view(self, expert):
+        self.show_advanced(expert)
 
     def show_advanced(self, visible):
         index = self.capture_tabs.indexOf(self.advanced_widget)

@@ -270,6 +270,49 @@ class TestArgusGui(unittest.TestCase):
             "lr": (2.0, 2.0)
         })
 
+    def menu_texts(self, menu):
+        return [a.text() for a in menu.actions() if a.text()]
+
+    def test_menus(self):
+        mw = self.mw
+        self.assertIn("Advanced objective", self.menu_texts(mw.videoMenu))
+        self.assertEqual(self.menu_texts(mw.motionMenu), [
+            "Invert keyboard/joystick XY", "Advanced movement", "Limit display"
+        ])
+        # Was broken: called a method only the top motion widget has
+        mw.invertKJXY.setChecked(True)
+        mw.invertKJXYTriggered()
+        self.assertEqual(mw.top_widget.motion_widget.kj_xy_scalar, -1.0)
+        mw.invertKJXY.setChecked(False)
+        mw.invertKJXYTriggered()
+        self.assertEqual(mw.top_widget.motion_widget.kj_xy_scalar, 1.0)
+
+    def test_expert_hooks(self):
+        mw = self.mw
+        main = mw.mainTab
+        imager = mw.imagerTab
+        main.advanced_objective_action.setChecked(True)
+        try:
+            mw.expertView.setChecked(False)
+            mw.expertViewTriggered()
+            self.assertFalse(main.advanced_objective_action.isVisible())
+            self.assertLess(
+                imager.capture_tabs.indexOf(imager.advanced_widget), 0)
+            mw.expertView.setChecked(True)
+            mw.expertViewTriggered()
+            self.assertTrue(main.advanced_objective_action.isVisible())
+            self.assertGreaterEqual(
+                imager.capture_tabs.indexOf(imager.advanced_widget), 0)
+            cachej = {}
+            main.cache_save(cachej)
+            mw.panoramaTab.cache_save(cachej)
+            self.assertTrue(
+                cachej["main_window"]["display_advanced_objective"])
+            self.assertIn("display_limits", cachej["main_window"])
+        finally:
+            main.advanced_objective_action.setChecked(False)
+            main.update_advanced()
+
     def test_log(self):
         ac = self.mw.ac
         text = ac.log_widget.toPlainText()

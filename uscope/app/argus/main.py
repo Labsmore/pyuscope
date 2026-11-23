@@ -28,16 +28,11 @@ import threading
 
 from uscope.gui.common import ArgusCommon, error
 
-from uscope.gui.widgets import TopWidget, MeasureTab
-from uscope.gui.imaging import MainTab, PanoramaTab, ImagerTab, ImagingTaskWidget
+from uscope.gui.widgets import TopWidget
+from uscope.gui.imaging import ImagingTaskWidget
 from uscope.gui.scripting import ScriptingTab
-from uscope.gui.instruments import InstrumentsTab
 from uscope.gui import plugins as gui_plugins
 from uscope.instrument_db import InstrumentDB, default_script_dirs
-from uscope.gui.cal_store import CalibrationTab, OpticsTab
-from uscope.gui.objectives import ObjectivesTab
-from uscope.gui.minimap import MinimapTab
-from uscope.gui.snapshot_viewer import SnapshotViewerTab
 
 
 # Can't save a dict like {(1, 2): "a"}
@@ -119,10 +114,6 @@ class ArgusOptionsWindow(QWidget):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(general, "General")
-        self.tabs.addTab(self.mw.objectivesTab, "Objectives")
-        self.tabs.addTab(self.mw.opticsTab, "Optics")
-        self.tabs.addTab(self.mw.calibrationTab, "Calibration")
-        self.tabs.addTab(self.mw.instrumentsTab, "Instruments")
         for plugin, tab in self.mw.plugin_tabs:
             if plugin.placement == gui_plugins.OPTIONS:
                 self.tabs.addTab(tab, plugin.title)
@@ -335,11 +326,6 @@ class MainWindow(AMainWindow):
         )
         self.argus_options_window.cache_save(j)
 
-    def add_tab(self, cls, name):
-        tab = cls(ac=self.ac, aname=name, parent=self)
-        self.ac.tabs[name] = tab
-        return tab
-
     def init_objects(self):
         # Placed by the Snapshots tab, but available to any layout
         self.snapshot_widget = ImagingTaskWidget(ac=self.ac,
@@ -347,25 +333,10 @@ class MainWindow(AMainWindow):
                                                  parent=self)
         self.ac.snapshot_widget = self.snapshot_widget
 
-        # Core tabs
-        self.mainTab = self.add_tab(MainTab, "Main")
-        self.panoramaTab = self.add_tab(PanoramaTab, "Panorama")
-        self.imagerTab = self.add_tab(ImagerTab, "Imager")
-        self.measureTab = self.add_tab(MeasureTab, "Measure")
-        self.minimapTab = self.add_tab(MinimapTab, "Minimap")
-        self.snapshotsTab = self.add_tab(SnapshotViewerTab, "Snapshots")
+        # Instrument tabs are created below, InstrumentsTab reads this
+        self.instrument_db = InstrumentDB.for_microscope(self.ac.microscope)
 
-        # Display order (independent of construction order above)
-        display_order = [
-            self.mainTab,
-            self.snapshotsTab,
-            self.measureTab,
-            self.minimapTab,
-            self.panoramaTab,
-            self.imagerTab,
-        ]
-
-        # Built in expert tabs and GUI plugins (uscope/gui/plugins.py)
+        # Every tab and Advanced options page (uscope/gui/plugins.py)
         self.plugin_tabs = []
         self.expert_tabs = set()
         for plugin in gui_plugins.load_plugins(
@@ -374,36 +345,27 @@ class MainWindow(AMainWindow):
             self.plugin_tabs.append((plugin, tab))
             if plugin.placement == gui_plugins.MAIN:
                 self.ac.tabs[plugin.title] = tab
-                display_order.append(tab)
                 if plugin.expert_only:
                     self.expert_tabs.add(tab)
 
-        name_by_tab = {tab: name for name, tab in self.ac.tabs.items()}
-        self.ac.tabs = {name_by_tab[tab]: tab for tab in display_order}
-
-        # Core features living in built in tabs
+        # Shell features (menus, ...) operating on built in tabs
+        # None if the layout doesn't have them
+        self.mainTab = self.get_tab("Main")
+        self.panoramaTab = self.get_tab("Panorama")
+        self.imagerTab = self.get_tab("Imager")
+        self.minimapTab = self.get_tab("Minimap")
+        self.snapshotsTab = self.get_tab("Snapshots")
         self.machineTab = self.get_tab("GRBL")
         self.batchTab = self.get_tab("Batch")
         self.scriptingTab = self.get_tab("Scripting")
+        self.objectivesTab = self.get_tab("objectives")
 
         # Instrument name => ScriptingTab
         self.instrumentTabs = {}
-        self.instrument_db = InstrumentDB.for_microscope(self.ac.microscope)
         for entry in self.instrument_db.instances.values():
             if entry["enabled"]:
                 self.instrument_tab_add(entry)
 
-        # Shown in File => Advanced options, not as main tabs
-        self.objectivesTab = ObjectivesTab(ac=self.ac,
-                                           aname="objectives",
-                                           parent=self)
-        self.opticsTab = OpticsTab(ac=self.ac, aname="optics", parent=self)
-        self.calibrationTab = CalibrationTab(ac=self.ac,
-                                             aname="calibration",
-                                             parent=self)
-        self.instrumentsTab = InstrumentsTab(ac=self.ac,
-                                             aname="instruments",
-                                             parent=self)
         self.argus_options_window = ArgusOptionsWindow(self)
 
     def builtin_tab_names(self):
@@ -431,7 +393,9 @@ class MainWindow(AMainWindow):
         else:
             # Insert after any other instrument tabs, before Batch
             tabs = list(self.ac.tabs.items())
-            index = [t for _name, t in tabs].index(self.batchTab)
+            index = len(tabs)
+            if self.batchTab is not None:
+                index = [t for _name, t in tabs].index(self.batchTab)
             tabs.insert(index, (entry["tab_name"], tab))
             self.ac.tabs = dict(tabs)
         if live:

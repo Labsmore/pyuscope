@@ -68,15 +68,25 @@ class GuiPlugin:
     Describes one tab. Resolve the class with load(), create the tab with
     create()
     """
-    # Main tab display order of the built in tabs. The core tabs (Main,
-    # Snapshots, Measure, Minimap, Panorama, Imager) always come first.
+    # Display order of the built in tabs / options pages
     # Instrument tabs are inserted before Batch
+    ORDER_MAIN = 10
+    ORDER_SNAPSHOTS = 20
+    ORDER_MEASURE = 30
+    ORDER_MINIMAP = 40
+    ORDER_PANORAMA = 50
+    ORDER_IMAGER = 60
     ORDER_GRBL = 70
     ORDER_CALIBRATE = 80
     ORDER_DEFAULT = 85
     ORDER_BATCH = 90
     ORDER_SCRIPTING = 100
     ORDER_CLOUD_STITCH = 110
+    # Advanced options pages (after General)
+    ORDER_OBJECTIVES = 10
+    ORDER_OPTICS = 20
+    ORDER_CALIBRATION_STORE = 30
+    ORDER_INSTRUMENTS = 40
 
     def __init__(self,
                  name,
@@ -137,6 +147,30 @@ class GuiPlugin:
 # Built in tabs described the same way, so the expert view set and display
 # order come from one list
 BUILTIN_TABS = [
+    GuiPlugin("Main",
+              tab="uscope.gui.imaging:MainTab",
+              order=GuiPlugin.ORDER_MAIN,
+              required=True),
+    GuiPlugin("Snapshots",
+              tab="uscope.gui.snapshot_viewer:SnapshotViewerTab",
+              order=GuiPlugin.ORDER_SNAPSHOTS,
+              required=True),
+    GuiPlugin("Measure",
+              tab="uscope.gui.widgets:MeasureTab",
+              order=GuiPlugin.ORDER_MEASURE,
+              required=True),
+    GuiPlugin("Minimap",
+              tab="uscope.gui.minimap:MinimapTab",
+              order=GuiPlugin.ORDER_MINIMAP,
+              required=True),
+    GuiPlugin("Panorama",
+              tab="uscope.gui.imaging:PanoramaTab",
+              order=GuiPlugin.ORDER_PANORAMA,
+              required=True),
+    GuiPlugin("Imager",
+              tab="uscope.gui.imaging:ImagerTab",
+              order=GuiPlugin.ORDER_IMAGER,
+              required=True),
     GuiPlugin("GRBL",
               tab="uscope.gui.machine:MachineTab",
               expert_only=True,
@@ -156,6 +190,30 @@ BUILTIN_TABS = [
               tab="uscope.gui.widgets:StitchingTab",
               expert_only=True,
               order=GuiPlugin.ORDER_CLOUD_STITCH,
+              required=True),
+    GuiPlugin("objectives",
+              tab="uscope.gui.objectives:ObjectivesTab",
+              title="Objectives",
+              placement=OPTIONS,
+              order=GuiPlugin.ORDER_OBJECTIVES,
+              required=True),
+    GuiPlugin("optics",
+              tab="uscope.gui.cal_store:OpticsTab",
+              title="Optics",
+              placement=OPTIONS,
+              order=GuiPlugin.ORDER_OPTICS,
+              required=True),
+    GuiPlugin("calibration",
+              tab="uscope.gui.cal_store:CalibrationTab",
+              title="Calibration",
+              placement=OPTIONS,
+              order=GuiPlugin.ORDER_CALIBRATION_STORE,
+              required=True),
+    GuiPlugin("instruments",
+              tab="uscope.gui.instruments:InstrumentsTab",
+              title="Instruments",
+              placement=OPTIONS,
+              order=GuiPlugin.ORDER_INSTRUMENTS,
               required=True),
 ]
 

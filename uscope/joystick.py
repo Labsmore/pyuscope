@@ -408,10 +408,8 @@ class Joystick:
         old_range = val_max - val_min
         new_range = new_max - new_min
         new_value = (((val - val_min) * new_range) / old_range) + new_min
-        # self.ac.mainTab.motion_widget.slider.set_jog_slider(new_value)
         self.microscope.set_jog_scale(new_value)
 
     def event_take_snapshot(self):
         # print('snapshot event')
-        # self.ac.mainTab.snapshot_widget.take_snapshot()
         self.microscope.take_snapshot()

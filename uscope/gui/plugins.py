@@ -18,22 +18,45 @@ a list of GuiPlugin descriptors:
 tab: the ArgusTab class, or where to import it from: "package.module:Class"
 or ".module:Class" relative to the plugin package (imported lazily so a
 broken plugin doesn't take Argus down)
-Built in plugins are listed in BUILTIN_PACKAGES. External ones are found
-in <script dir>/gui_plugins/<package>/ for each script dir (bc script_dirs,
-same as the Scripting tab and instruments). A plugin that fails to import
-logs a warning and is skipped
+Built in tabs are BUILTIN_TABS, built in plugin packages BUILTIN_PACKAGES.
+External ones are found in <script dir>/gui_plugins/<package>/ for each
+script dir (bc script_dirs, same as the Scripting tab and instruments). A
+plugin that fails to import logs a warning and is skipped. See
+examples/gui_plugins/probe_station for a complete external package
+
+Layouts: which main tabs exist and in what order (LAYOUTS, plus LAYOUTS
+dicts in plugin packages). Selected by argus --layout, else microscope
+config apps.argus.layout, else "full" (every tab). A layout may also be a
+list of tab names. Tabs not in the layout aren't created, so a tab must
+not assume any other tab exists: use the services below, mw.get_tab()
+returns None for tabs not loaded
 
 Host surface a plugin may use (the ArgusTab gets ac, its parent is the
 MainWindow mw = ac.mw):
-    ac.log(msg)                     Main tab log (GUI thread only; use
+    ac.log(msg)                     Log (GUI thread only; use
                                     ac.microscope.log from other threads)
     ac.microscope                   Microscope: cal_store, objective_state,
                                     usc (config), imager, kinematics
     ac.motion_thread                Stage moves: move_absolute(pos),
                                     get_pos_cache(), stop()
     ac.motion.check_valid_position(pos)
-    ac.is_idle()                    No snapshot / explore in progress
-    ac.scan_runner.is_running()     Panorama scan in progress
+    ac.is_idle()                    Nothing busy (logs why not). Add to it
+                                    with ac.register_busy_source(busy)
+    ac.is_taking_snapshot()
+    ac.takeSnapshot / ac.snapshotCaptured
+                                    Request / result of a snapshot (taken by
+                                    the shell owned mw.snapshot_widget, which
+                                    a tab may place in its layout)
+    ac.scan                         ScanService (uscope/gui/scan_service.py):
+                                    run(hconfigs), is_running(),
+                                    runningChanged, listener signals,
+                                    planner (Panorama tab or None)
+    ac.stitch_add(dir, ippj)        Queue post-processing of a scan dir
+    ac.register_capture_modifier(name, getter)
+                                    HDR / stacking / stabilization settings
+                                    applied to snapshots
+    ac.register_status_source(name, status_ts)
+                                    Extra system status (web server, scripts)
     ac.set_crop_enabled(bool), ac.set_camera_resolution(wh),
     ac.resolution_selector()        Camera geometry (thread safe)
     ac.objectiveChanged(dict), ac.imageGeometryChanged(),
@@ -48,7 +71,10 @@ MainWindow mw = ac.mw):
 AWidget lifecycle hooks: _initUI(), _post_ui_init() (threads running,
 microscope configured), _shutdown_request(phase), _shutdown_join(),
 _cache_save(j) / _cache_load(j) (argus.j5 GUI state), _cache_sn_save /
-_cache_sn_load (per microscope serial), _poll_misc() (200 ms)
+_cache_sn_load (per microscope serial), _poll_misc() (200 ms),
+_update_pconfig(pconfig) (scan settings)
+ArgusTab hooks: create_menus(mw) (add to mw.fileMenu / videoMenu /
+motionMenu), set_expert_view(expert)
 This is a documented facade, not a sandbox
 """
 

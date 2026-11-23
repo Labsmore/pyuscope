@@ -969,9 +969,10 @@ class StitchingTab(ArgusTab):
             self.ac.log(f"Ignoring duplicate upload: {this_upload}")
             return
         # Same post-processing options as a scan
-        ippj = {}
-        self.ac.mainTab.imaging_widget.update_ippj(ippj)
-        self.ac.stitch_add(this_upload, ippj)
+        if self.ac.scan.post_process_ippj is None:
+            self.ac.log("Stitch: no scan post-processing options loaded")
+            return
+        self.ac.stitch_add(this_upload, self.ac.scan.post_process_ippj())
         self.last_cs_upload = this_upload
 
     def get_cs_info(self):

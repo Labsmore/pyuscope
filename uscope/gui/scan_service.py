@@ -42,6 +42,10 @@ class ScanService(QObject):
         self.abort_on_failure = lambda: False
         # () => bool: post-process (stitch) completed scans (scan options)
         self.post_process_enabled = lambda: False
+        # () => pconfig["ipp"] for a manual stitch, None if no scan options
+        self.post_process_ippj = None
+        # [() => list of str]: "Start scan?" confirmation lines (ex: stacking)
+        self.settings_summaries = []
         self.listener = QScanRunnerListener()
         self.listener.scanProgress.connect(self._scan_progress)
         self.listener.scanDone.connect(self._scan_done)

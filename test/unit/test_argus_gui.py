@@ -95,11 +95,11 @@ class TestArgusGui(unittest.TestCase):
     def test_scan_done_stitch(self):
         ac = self.mw.ac
         self.assertTrue(ac.stitcher_thread.isRunning())
-        imaging = self.mw.mainTab.imaging_widget
+        scan_widget = self.mw.panoramaTab.scan_widget
         calls = []
         orig = ac.stitch_add
         ac.stitch_add = lambda directory, ippj: calls.append((directory, ippj))
-        stitch_gb = imaging.options.stitch_gb
+        stitch_gb = scan_widget.stitch_gb
         was_checked = stitch_gb.isChecked()
         try:
             stitch_gb.setChecked(True)
@@ -125,6 +125,7 @@ class TestArgusGui(unittest.TestCase):
     def test_scan_run(self):
         ac = self.mw.ac
         imaging = self.mw.mainTab.imaging_widget
+        scan_widget = self.mw.panoramaTab.scan_widget
         running = []
         ac.scan.runningChanged.connect(running.append)
         # Tiny scan: corners one FoV apart
@@ -139,7 +140,7 @@ class TestArgusGui(unittest.TestCase):
                 "y": 0.1
             },
         })
-        stitch_gb = imaging.options.stitch_gb
+        stitch_gb = scan_widget.stitch_gb
         was_checked = stitch_gb.isChecked()
         stitch_gb.setChecked(False)
         try:
@@ -147,7 +148,7 @@ class TestArgusGui(unittest.TestCase):
             self.assertIsNotNone(hconfig)
             ac.scan.run([hconfig])
             self.assertEqual(running, [True])
-            self.assertEqual(imaging.go_pause_pb.text(), "Pause")
+            self.assertEqual(scan_widget.go_pause_pb.text(), "Pause")
             self.assertFalse(imaging.snapshot_pb.isEnabled())
             deadline = time.time() + 60
             while ac.scan.is_running() or len(running) < 2:
@@ -158,8 +159,66 @@ class TestArgusGui(unittest.TestCase):
             stitch_gb.setChecked(was_checked)
             ac.scan.runningChanged.disconnect(running.append)
         self.assertEqual(running, [True, False])
-        self.assertEqual(imaging.go_pause_pb.text(), "Scan")
+        self.assertEqual(scan_widget.go_pause_pb.text(), "Scan")
         self.assertTrue(imaging.snapshot_pb.isEnabled())
+
+    def test_cache_roundtrip(self):
+        """Snapshot and scan widgets share cachej["imaging"]"""
+        imaging = self.mw.mainTab.imaging_widget
+        scan_widget = self.mw.panoramaTab.scan_widget
+        imaging.job_name_le.setText("snapname")
+        scan_widget.scan_name_le.setText("scanname")
+        scan_widget.html_cb.setChecked(True)
+        imaging.add_scalebar_cb.setChecked(True)
+        cachej = {}
+        self.mw.mainTab.cache_save(cachej)
+        self.mw.panoramaTab.cache_save(cachej)
+        j = cachej["imaging"]
+        self.assertEqual(j["file_name"], "snapname")
+        self.assertEqual(j["scan_file_name"], "scanname")
+        self.assertTrue(j["html"])
+        self.assertTrue(j["add_scalebar"])
+        imaging.job_name_le.setText("")
+        scan_widget.scan_name_le.setText("")
+        self.mw.mainTab.cache_load(cachej)
+        self.mw.panoramaTab.cache_load(cachej)
+        self.assertEqual(imaging.job_name_le.text(), "snapname")
+        self.assertEqual(scan_widget.scan_name_le.text(), "scanname")
+
+    def test_scan_settings_summary(self):
+        ac = self.mw.ac
+        self.assertIn(self.mw.imagerTab.scan_settings_summary,
+                      ac.scan.settings_summaries)
+        self.assertEqual(self.mw.imagerTab.scan_settings_summary(), [])
+        ippj = ac.scan.post_process_ippj()
+        self.assertIn("cloud_stitch", ippj)
+
+    def test_start_scan_dialog(self):
+        from uscope.gui import imaging as imaging_mod
+        scan_widget = self.mw.panoramaTab.scan_widget
+        self.mw.panoramaTab.planner_widget_tabs.setCurrentWidget(
+            self.mw.panoramaTab.planner_widget_xy2p)
+        texts = []
+
+        def fake_box(_parent, _title, text, *_args):
+            texts.append(text)
+            return imaging_mod.QMessageBox.Cancel
+
+        orig = (imaging_mod.QMessageBox.question,
+                imaging_mod.QMessageBox.warning)
+        imaging_mod.QMessageBox.question = fake_box
+        imaging_mod.QMessageBox.warning = fake_box
+        self.mw.ac.scan.settings_summaries.append(lambda: ["Summary line"])
+        try:
+            scan_widget.go_pause_clicked()
+        finally:
+            (imaging_mod.QMessageBox.question,
+             imaging_mod.QMessageBox.warning) = orig
+            self.mw.ac.scan.settings_summaries.pop()
+        self.assertEqual(len(texts), 1)
+        self.assertIn("Autofocus corners", texts[0])
+        self.assertIn("\nSummary line", texts[0])
+        self.assertFalse(self.mw.ac.scan.is_running())
 
     def test_log(self):
         ac = self.mw.ac

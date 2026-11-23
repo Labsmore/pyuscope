@@ -554,7 +554,7 @@ class PlannerWidget(AWidget):
                  aname=None,
                  parent=None):
         super().__init__(ac=ac, aname=aname, parent=parent)
-        self.imaging_widget = scan_widget
+        self.scan_widget = scan_widget
         self.objective_widget = objective_widget
         self.click_corner.connect(self.click_corner_slot)
         self.go_corner.connect(self.go_corner_slot)
@@ -563,7 +563,7 @@ class PlannerWidget(AWidget):
     # FIXME: abstract these better
 
     def get_out_dir_j(self):
-        j = self.imaging_widget.getNameJ()
+        j = self.scan_widget.getNameJ()
         out_dir = out_dir_config_to_dir(j, self.ac.usc.app("argus").scan_dir())
         if os.path.exists(out_dir):
             self.ac.log("Refusing to create config: dir already exists: %s" %
@@ -1219,29 +1219,43 @@ Set output job name
 """
 
 
-class ImagingOptions:
+class PanoramaScanWidget(AWidget):
     """
-    Snapshot and panorama options
-    Shown directly on the Main tab (snapshot) and Panorama tab (scan)
+    Panorama tab scan controls: output name, scan options, Scan / Pause
+    The scans themselves run in ac.scan
     """
-    def __init__(self, itw):
-        self.itw = itw
-        self.ac = self.itw.ac
-        self.snapshot_widget = self.snapshot_options()
-        self.panorama_widget = self.panorama_options()
+    def __init__(self, ac, panorama, aname=None, parent=None):
+        super().__init__(ac=ac, aname=aname, parent=parent)
+        self.panorama = panorama
+        # Planner widgets may read the name before initUI
+        self.scan_name_le = QLineEdit("unknown")
+        self.go_pause_pb = QPushButton("Scan")
+        self.go_pause_pb.clicked.connect(self.go_pause_clicked)
+        self.go_pause_pb.setIcon(QIcon(config.GUI.icon_files['go']))
+        self.progress_bar = QProgressBar()
+        self.ac.scan.listener.scanProgress.connect(self.scan_progress)
+        self.ac.scan.runningChanged.connect(self.scan_running_changed)
+        self.ac.scan.post_process_enabled = (
+            lambda: self.stitch_gb.isChecked())
+        self.ac.scan.post_process_ippj = self.ippj
 
-    def snapshot_options(self):
-        self.add_scalebar_cb = QCheckBox("Add scalebar")
-        self.add_scalebar_cb.stateChanged.connect(
-            self.itw.update_imaging_config)
-        return self.add_scalebar_cb
+    def _initUI(self):
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        name_layout = QHBoxLayout()
+        name_layout.addWidget(QLabel("File name"))
+        name_layout.addWidget(self.scan_name_le)
+        layout.addLayout(name_layout)
+        layout.addWidget(self.options_gb())
+        layout.addWidget(self.go_pause_pb)
+        layout.addWidget(self.progress_bar)
+        self.setLayout(layout)
 
-    def panorama_options(self):
+    def options_gb(self):
         layout = QVBoxLayout()
 
         self.autofocus_cb = QCheckBox("Autofocus corners")
         self.autofocus_cb.setChecked(self.ac.microscope.has_z())
-        self.autofocus_cb.stateChanged.connect(self.itw.update_imaging_config)
         layout.addWidget(self.autofocus_cb)
 
         def process_gb():
@@ -1257,8 +1271,6 @@ class ImagingOptions:
                 self.ac.log(
                     "CloudStitch: not configured. Contact support@labsmore.com to enable"
                 )
-            self.cloudstitch_cb.stateChanged.connect(
-                self.itw.update_imaging_config)
             layout.addWidget(self.cloudstitch_cb)
 
             self.fiji_stitch_cb = QCheckBox("Fiji stitch (local)")
@@ -1273,35 +1285,25 @@ class ImagingOptions:
                 self.fiji_stitch_cb.setEnabled(False)
                 self.fiji_stitch_cb.setToolTip(
                     "Fiji not found. Install Fiji or set fiji_path")
-            self.fiji_stitch_cb.stateChanged.connect(
-                self.itw.update_imaging_config)
             layout.addWidget(self.fiji_stitch_cb)
 
             self.keep_intermediate_cb = QCheckBox(
                 "Keep intermediate (unstitched) files")
             self.keep_intermediate_cb.setChecked(True)
-            self.keep_intermediate_cb.stateChanged.connect(
-                self.itw.update_imaging_config)
             layout.addWidget(self.keep_intermediate_cb)
 
             self.html_cb = QCheckBox("HTML viewer")
-            self.html_cb.stateChanged.connect(self.itw.update_imaging_config)
             layout.addWidget(self.html_cb)
 
             self.quick_stitch_cb = QCheckBox("Quick stitch")
-            self.quick_stitch_cb.stateChanged.connect(
-                self.itw.update_imaging_config)
             layout.addWidget(self.quick_stitch_cb)
 
             self.snapshot_grid_cb = QCheckBox("Snapshot grid overview")
-            self.snapshot_grid_cb.stateChanged.connect(
-                self.itw.update_imaging_config)
             layout.addWidget(self.snapshot_grid_cb)
 
             self.stitch_gb = QGroupBox("Post-processing")
             self.stitch_gb.setCheckable(True)
             self.stitch_gb.setLayout(layout)
-            self.stitch_gb.toggled.connect(self.itw.update_imaging_config)
 
             return self.stitch_gb
 
@@ -1311,91 +1313,7 @@ class ImagingOptions:
         gb.setLayout(layout)
         return gb
 
-
-# 2023-11-15: combined ScanWidget + SnapshotWidget
-class ImagingTaskWidget(AWidget):
-    snapshotDone = pyqtSignal()
-
-    def __init__(self,
-                 ac,
-                 go_current_pconfig,
-                 setControlsEnabled,
-                 aname=None,
-                 parent=None):
-        super().__init__(ac=ac, aname=aname, parent=parent)
-        # self.pos.connect(self.update_pos)
-        self.imaging_config = None
-        self.go_current_pconfig = go_current_pconfig
-        self.setControlsEnabled = setControlsEnabled
-        self._save_extension = None
-        self.taking_snapshot = False
-        self.ac.register_busy_source(
-            lambda: "Wait for snapshot to complete before CNC'ing"
-            if self.taking_snapshot else None)
-        self.snapshotDone.connect(self.snapshot_done)
-        self.ac.scan.listener.scanProgress.connect(self.scan_progress)
-        self.ac.scan.runningChanged.connect(self.scan_running_changed)
-        self.ac.scan.post_process_enabled = (
-            lambda: self.options.stitch_gb.isChecked())
-        self.capture_mode = "composite"
-        self.video_record_widget = VideoRecordWidget(
-            ac=ac,
-            filename_base=self.video_fn,
-            aname="video_record",
-            parent=self)
-        # Shown in PanoramaTab, but also drive batch runs
-        self.scan_name_le = QLineEdit("unknown")
-        self.go_pause_pb = QPushButton("Scan")
-        self.go_pause_pb.clicked.connect(self.go_pause_clicked)
-        self.go_pause_pb.setIcon(QIcon(config.GUI.icon_files['go']))
-        self.progress_bar = QProgressBar()
-
-    def _initUI(self):
-        def getNameLayout():
-            hl = QHBoxLayout()
-            hl.addWidget(QLabel("File name"))
-
-            self.job_name_le = QLineEdit("unknown")
-            self.snapshot_suffix_cb = QComboBox()
-            self.snapshot_suffix_cb_map = {
-                0: ".jpg",
-                1: ".tif",
-            }
-            self.snapshot_suffix_cb.addItem(".jpg")
-            self.snapshot_suffix_cb.addItem(".tif")
-
-            self.snapshot_suffix_cb.setSizePolicy(
-                QSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum))
-
-            hl.addWidget(self.job_name_le)
-            hl.addWidget(self.snapshot_suffix_cb)
-            self.snapshot_suffix_cb.currentIndexChanged.connect(
-                self.update_save_extension)
-            return hl
-
-        # Panorama options are placed by PanoramaTab
-        self.options = ImagingOptions(self)
-
-        layout = QVBoxLayout()
-
-        layout.addLayout(getNameLayout())
-        layout.addWidget(self.options.snapshot_widget)
-
-        self.snapshot_pb = QPushButton("Snapshot")
-        self.snapshot_pb.setIcon(QIcon(config.GUI.icon_files["camera"]))
-        self.snapshot_pb.clicked.connect(self.take_snapshot)
-        layout.addWidget(self.snapshot_pb)
-        layout.addWidget(self.video_record_widget)
-
-        gb = QGroupBox()
-        gb.setLayout(layout)
-
-        layoutW = QVBoxLayout()
-        layoutW.addWidget(gb)
-        self.setLayout(layoutW)
-
     def getNameJ(self):
-        # return scan_dir_fn(user=str(self.le.text()), parent=parent)
         return {
             "dt_prefix": True,
             "user_basename": str(self.scan_name_le.text()),
@@ -1411,7 +1329,6 @@ class ImagingTaskWidget(AWidget):
 
     def scan_running_changed(self, running):
         self.go_pause_pb.setText("Pause" if running else "Scan")
-        self.setControlsEnabled(not running)
 
     def afgo(self, planner_widget):
         def offload(ac):
@@ -1437,7 +1354,7 @@ class ImagingTaskWidget(AWidget):
                         done.wait()
 
                     se.poll()
-                    self.ac.panoramaTab.emit_go_current_pconfig()
+                    self.panorama.emit_go_current_pconfig()
             except MicroscopeStop:
                 self.ac.log("Autofocus + Go cancelled")
 
@@ -1456,8 +1373,8 @@ class ImagingTaskWidget(AWidget):
                 scan_runner.pause()
         # Go go go!
         else:
-            die_mode = self.ac.panoramaTab.die_mode()
-            if die_mode and not self.ac.panoramaTab.die_setup_widget.corners_ready(
+            die_mode = self.panorama.die_mode()
+            if die_mode and not self.panorama.die_setup_widget.corners_ready(
             ):
                 QMessageBox.warning(
                     self, "Find die first",
@@ -1466,7 +1383,7 @@ class ImagingTaskWidget(AWidget):
                     " or use the XY3P tab")
                 return
             # Find die already focused the corners
-            autofocus = self.options.autofocus_cb.isChecked() and not die_mode
+            autofocus = self.autofocus_cb.isChecked() and not die_mode
             auto_exposure = self.ac.auto_exposure_enabled()
             auto_color = self.ac.auto_color_enabled()
             auto_color = False
@@ -1482,18 +1399,11 @@ class ImagingTaskWidget(AWidget):
                 scan_settings += "\nAutofocus corners: done by Find die"
             else:
                 scan_settings += "\nAutofocus corners: %s" % (autofocus, )
-            if self.ac.imagerTab.image_stacking_enabled():
-                pm_n = self.ac.imagerTab.image_stacking_pm_n()
-                scan_settings += "\nFocus stacking enabled (+/- %u images => %u per stack)" % (
-                    pm_n, pm_n * 2 + 1)
-                if self.ac.imagerTab.stack_drift_correction_enabled():
-                    scan_settings += "\nFocus stacking drift correction enabled"
-            stabilization = self.ac.imagerTab.stabilization_widget
-            if stabilization.image_stablization_enabled():
-                scan_settings += "\nImage stabilization enabled (n=%u)" % (
-                    stabilization.get_image_stablization(), )
+            for summary in self.ac.scan.settings_summaries:
+                for line in summary():
+                    scan_settings += "\n" + line
 
-            if self.options.stitch_gb.isChecked():
+            if self.stitch_gb.isChecked():
                 post_settings = "Post processing (stitching) settings:"
                 ippj = {}
                 self.update_ippj(ippj)
@@ -1518,9 +1428,125 @@ class ImagingTaskWidget(AWidget):
                 return
 
             if autofocus:
-                self.afgo(self.ac.panoramaTab.active_planner_widget())
+                self.afgo(self.panorama.active_planner_widget())
             else:
-                self.go_current_pconfig()
+                self.panorama.go_current_pconfig()
+
+    def ippj(self):
+        ret = {}
+        self.update_ippj(ret)
+        return ret
+
+    def update_ippj(self, ippj):
+        ippj["cloud_stitch"] = self.cloudstitch_cb.isChecked()
+        ippj["fiji_stitch"] = self.fiji_stitch_cb.isChecked()
+        ippj["write_html_viewer"] = self.html_cb.isChecked()
+        ippj["write_quick_pano"] = self.quick_stitch_cb.isChecked()
+        ippj["write_snapshot_grid"] = self.snapshot_grid_cb.isChecked()
+        ippj["keep_intermediates"] = self.keep_intermediate_cb.isChecked()
+
+    def _update_pconfig(self, pconfig):
+        # Serialized into cs_auto.py CLI option
+        self.update_ippj(pconfig.setdefault("ipp", {}))
+
+    def _cache_save(self, cachej):
+        # Shared with ImagingTaskWidget
+        cachej.setdefault("imaging", {}).update({
+            "scan_file_name": str(self.scan_name_le.text()),
+            "stitch": self.stitch_gb.isChecked(),
+            "cloudstitch": self.cloudstitch_cb.isChecked(),
+            "fiji_stitch": self.fiji_stitch_cb.isChecked(),
+            "autofocus": self.autofocus_cb.isChecked(),
+            "keep_intermediate": self.keep_intermediate_cb.isChecked(),
+            "html": self.html_cb.isChecked(),
+            "quick_stitch": self.quick_stitch_cb.isChecked(),
+            "snapshot_grid": self.snapshot_grid_cb.isChecked(),
+        })
+
+    def _cache_load(self, cachej):
+        j = cachej.get("imaging", {})
+        # Snapshots and scans used to share the file name
+        self.scan_name_le.setText(
+            j.get("scan_file_name", j.get("file_name", "unknown")))
+        self.stitch_gb.setChecked(j.get("stitch", True))
+        # Without creds the checkbox is disabled and must stay unchecked
+        if self.cloudstitch_cb.isEnabled():
+            self.cloudstitch_cb.setChecked(j.get("cloudstitch", True))
+        if self.fiji_stitch_cb.isEnabled():
+            self.fiji_stitch_cb.setChecked(j.get("fiji_stitch", False))
+        self.autofocus_cb.setChecked(
+            j.get("autofocus", self.ac.microscope.has_z()))
+        self.keep_intermediate_cb.setChecked(j.get("keep_intermediate", True))
+        self.html_cb.setChecked(j.get("html", False))
+        self.quick_stitch_cb.setChecked(j.get("quick_stitch", False))
+        self.snapshot_grid_cb.setChecked(j.get("snapshot_grid", False))
+
+
+class ImagingTaskWidget(AWidget):
+    """
+    Snapshot / video record controls (shown in the Snapshots tab)
+    Panorama scan controls are PanoramaScanWidget
+    """
+    snapshotDone = pyqtSignal()
+
+    def __init__(self, ac, aname=None, parent=None):
+        super().__init__(ac=ac, aname=aname, parent=parent)
+        self.imaging_config = None
+        self._save_extension = None
+        self.taking_snapshot = False
+        self.ac.register_busy_source(
+            lambda: "Wait for snapshot to complete before CNC'ing"
+            if self.taking_snapshot else None)
+        self.snapshotDone.connect(self.snapshot_done)
+        self.capture_mode = "composite"
+        self.video_record_widget = VideoRecordWidget(
+            ac=ac,
+            filename_base=self.video_fn,
+            aname="video_record",
+            parent=self)
+
+    def _initUI(self):
+        def getNameLayout():
+            hl = QHBoxLayout()
+            hl.addWidget(QLabel("File name"))
+
+            self.job_name_le = QLineEdit("unknown")
+            self.snapshot_suffix_cb = QComboBox()
+            self.snapshot_suffix_cb_map = {
+                0: ".jpg",
+                1: ".tif",
+            }
+            self.snapshot_suffix_cb.addItem(".jpg")
+            self.snapshot_suffix_cb.addItem(".tif")
+
+            self.snapshot_suffix_cb.setSizePolicy(
+                QSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum))
+
+            hl.addWidget(self.job_name_le)
+            hl.addWidget(self.snapshot_suffix_cb)
+            self.snapshot_suffix_cb.currentIndexChanged.connect(
+                self.update_save_extension)
+            return hl
+
+        layout = QVBoxLayout()
+
+        layout.addLayout(getNameLayout())
+        self.add_scalebar_cb = QCheckBox("Add scalebar")
+        self.add_scalebar_cb.stateChanged.connect(self.update_imaging_config)
+        layout.addWidget(self.add_scalebar_cb)
+
+        self.snapshot_pb = QPushButton("Snapshot")
+        self.snapshot_pb.setIcon(QIcon(config.GUI.icon_files["camera"]))
+        self.snapshot_pb.clicked.connect(self.take_snapshot)
+        layout.addWidget(self.snapshot_pb)
+        layout.addWidget(self.video_record_widget)
+
+        gb = QGroupBox()
+        gb.setLayout(layout)
+
+        layoutW = QVBoxLayout()
+        layoutW.addWidget(gb)
+        self.setLayout(layoutW)
 
     def take_snapshot(self):
         # joystick can stack up events
@@ -1607,64 +1633,24 @@ class ImagingTaskWidget(AWidget):
         imagerj = pconfig.setdefault("imager", {})
         imagerj["save_extension"] = self.save_extension()
         imagerj["save_quality"] = self.ac.usc.imager.save_quality()
-        # FIXME: move scan autofocus from Argus to planner
-        # imagerj["autofocus"] = self.options.autofocus_cb.isChecked()
-
-        # Serialized into cs_auto.py CLI option
-        ippj = pconfig.setdefault("ipp", {})
-        self.update_ippj(ippj)
-
-    def update_ippj(self, ippj):
-        ippj["cloud_stitch"] = self.options.cloudstitch_cb.isChecked()
-        ippj["fiji_stitch"] = self.options.fiji_stitch_cb.isChecked()
-        ippj["write_html_viewer"] = self.options.html_cb.isChecked()
-        ippj["write_quick_pano"] = self.options.quick_stitch_cb.isChecked()
-        ippj["write_snapshot_grid"] = self.options.snapshot_grid_cb.isChecked()
-        ippj["keep_intermediates"] = self.options.keep_intermediate_cb.isChecked()
 
     def _cache_save(self, cachej):
-        cachej["imaging"] = {
+        # Shared with PanoramaScanWidget
+        cachej.setdefault("imaging", {}).update({
             "file_name": str(self.job_name_le.text()),
-            "scan_file_name": str(self.scan_name_le.text()),
             "extension": self.snapshot_suffix_cb.currentIndex(),
-            "stitch": self.options.stitch_gb.isChecked(),
-            "cloudstitch": self.options.cloudstitch_cb.isChecked(),
-            "fiji_stitch": self.options.fiji_stitch_cb.isChecked(),
-            "autofocus": self.options.autofocus_cb.isChecked(),
-            "add_scalebar": self.options.add_scalebar_cb.isChecked(),
-            "keep_intermediate": self.options.keep_intermediate_cb.isChecked(),
-            "html": self.options.html_cb.isChecked(),
-            "quick_stitch": self.options.quick_stitch_cb.isChecked(),
-            "snapshot_grid": self.options.snapshot_grid_cb.isChecked(),
-        }
+            "add_scalebar": self.add_scalebar_cb.isChecked(),
+        })
 
     def _cache_load(self, cachej):
         j = cachej.get("imaging", {})
         self.job_name_le.setText(j.get("file_name", "unknown"))
-        # Snapshots and scans used to share the file name
-        self.scan_name_le.setText(
-            j.get("scan_file_name", j.get("file_name", "unknown")))
         self.snapshot_suffix_cb.setCurrentIndex(j.get("extension", 0))
-        self.options.stitch_gb.setChecked(j.get("stitch", True))
-        # Without creds the checkbox is disabled and must stay unchecked
-        if self.options.cloudstitch_cb.isEnabled():
-            self.options.cloudstitch_cb.setChecked(j.get("cloudstitch", True))
-        if self.options.fiji_stitch_cb.isEnabled():
-            self.options.fiji_stitch_cb.setChecked(j.get("fiji_stitch", False))
-        self.options.autofocus_cb.setChecked(
-            j.get("autofocus", self.ac.microscope.has_z()))
-        self.options.add_scalebar_cb.setChecked(j.get("add_scalebar", False))
-        self.options.keep_intermediate_cb.setChecked(
-            j.get("keep_intermediate", True))
-        self.options.html_cb.setChecked(j.get("html", False))
-        self.options.quick_stitch_cb.setChecked(j.get("quick_stitch", False))
-        self.options.snapshot_grid_cb.setChecked(j.get("snapshot_grid", False))
+        self.add_scalebar_cb.setChecked(j.get("add_scalebar", False))
 
     def update_imaging_config(self):
         self.imaging_config = {
-            "stitch": self.options.stitch_gb.isChecked(),
-            "add_scalebar": self.options.add_scalebar_cb.isChecked(),
-            "autofocus": self.options.autofocus_cb.isChecked(),
+            "add_scalebar": self.add_scalebar_cb.isChecked(),
         }
 
 
@@ -1677,13 +1663,11 @@ class MainTab(ArgusTab):
                                                 parent=self)
         self.camera_resolution_widget = CameraResolutionWidget(
             ac=self.ac, aname="camera_resolution", parent=self)
-        self.imaging_widget = ImagingTaskWidget(
-            ac=self.ac,
-            go_current_pconfig=lambda **kwargs: self.ac.panoramaTab.
-            go_current_pconfig(**kwargs),
-            setControlsEnabled=self.setControlsEnabled,
-            aname="imaging",
-            parent=self)
+        self.imaging_widget = ImagingTaskWidget(ac=self.ac,
+                                                aname="imaging",
+                                                parent=self)
+        self.ac.scan.runningChanged.connect(
+            lambda running: self.setControlsEnabled(not running))
 
         self.motion_widget = MotionWidget(ac=self.ac,
                                           log=self.ac.log,
@@ -1727,25 +1711,27 @@ class MainTab(ArgusTab):
 class PanoramaTab(ArgusTab):
     """
     Panoramic (XY tiled) scan setup and run
-    Shares options with the Main tab imaging widget (shown in Snapshots)
     """
     go_current_pconfig_signal = pyqtSignal(tuple)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.imaging_widget = self.ac.mainTab.imaging_widget
+        self.scan_widget = PanoramaScanWidget(ac=self.ac,
+                                              panorama=self,
+                                              aname="scan",
+                                              parent=self)
         objective_widget = self.ac.mainTab.objective_widget
 
         self.planner_widget_tabs = QTabWidget()
         self.planner_widget_xy2p = XYPlanner2PWidget(
             ac=self.ac,
-            scan_widget=self.imaging_widget,
+            scan_widget=self.scan_widget,
             objective_widget=objective_widget,
             aname="XY2P",
             parent=self)
         self.planner_widget_xy3p = XYPlanner3PWidget(
             ac=self.ac,
-            scan_widget=self.imaging_widget,
+            scan_widget=self.scan_widget,
             objective_widget=objective_widget,
             aname="XY3P",
             parent=self)
@@ -1762,13 +1748,7 @@ class PanoramaTab(ArgusTab):
         self.planner_widget_tabs.addTab(self.planner_widget_xy2p, "XY2P")
         self.planner_widget_tabs.addTab(self.die_setup_widget, "Die")
         layout.addWidget(self.planner_widget_tabs)
-        name_layout = QHBoxLayout()
-        name_layout.addWidget(QLabel("File name"))
-        name_layout.addWidget(self.imaging_widget.scan_name_le)
-        layout.addLayout(name_layout)
-        layout.addWidget(self.imaging_widget.options.panorama_widget)
-        layout.addWidget(self.imaging_widget.go_pause_pb)
-        layout.addWidget(self.imaging_widget.progress_bar)
+        layout.addWidget(self.scan_widget)
         layout.addStretch()
         self.setLayout(layout)
 
@@ -1846,6 +1826,7 @@ class ImagerTab(ArgusTab):
         self.ac.register_capture_modifier("stacker", self.stacker_pconfig)
         self.ac.register_capture_modifier("stabilization",
                                           self.image_stabilization_pconfig)
+        self.ac.scan.settings_summaries.append(self.scan_settings_summary)
 
     def _initUI(self):
         # Most of the layout is filled in from the ControlScroll
@@ -1982,6 +1963,21 @@ class ImagerTab(ArgusTab):
             self._update_pconfig({})
         except ValueError:
             pass
+
+    def scan_settings_summary(self):
+        ret = []
+        if self.image_stacking_enabled():
+            pm_n = self.image_stacking_pm_n()
+            ret.append(
+                "Focus stacking enabled (+/- %u images => %u per stack)" %
+                (pm_n, pm_n * 2 + 1))
+            if self.stack_drift_correction_enabled():
+                ret.append("Focus stacking drift correction enabled")
+        stabilization = self.stabilization_widget
+        if stabilization.image_stablization_enabled():
+            ret.append("Image stabilization enabled (n=%u)" %
+                       (stabilization.get_image_stablization(), ))
+        return ret
 
     def hdr_pconfig(self):
         return self._hdr_pconfig

@@ -8,38 +8,16 @@ from uscope.motion import motion_util
 from uscope.microscope import StopEvent, MicroscopeStop
 from uscope.scan_util import out_dir_config_to_dir
 from uscope import fiji_stitch
+from uscope.snapshot import snapshot_fn, snapshot_processing_options, capture_snapshot
 
 from PyQt5.QtGui import *
 from PyQt5.QtCore import *
 from PyQt5.QtWidgets import *
 
 import os.path
-from uscope.util import utcnow, format_when
+from uscope.util import format_when
 from uscope.imager.imager_util import hdr_exposure_sequence, format_exposure_csv
 import threading
-
-
-def snapshot_fn(user, extension, parent):
-    prefix = ''
-    # if self.prefix_date_cb.isChecked():
-    if 1:
-        # 2020-08-12_06-46-21
-        prefix = utcnow().isoformat().replace(
-            'T', '_').replace(':', '-').split('.')[0] + "_"
-
-    mod = None
-    while True:
-        mod_str = ''
-        if mod:
-            mod_str = '_%u' % mod
-        fn_full = os.path.join(parent, prefix + user + mod_str + extension)
-        if os.path.exists(fn_full):
-            if mod is None:
-                mod = 1
-            else:
-                mod += 1
-            continue
-        return fn_full
 
 
 """
@@ -1546,27 +1524,17 @@ class ImagingTaskWidget(AWidget):
         self.snapshot_pb.setEnabled(False)
         self.taking_snapshot = True
 
-        options = {}
-        options["save_filename"] = self.snapshot_fn()
-        extension = self.save_extension()
-        if extension == ".jpg":
-            options["save_quality"] = self.ac.usc.imager.save_quality()
-        options["scale_factor"] = self.ac.usc.imager.scalar()
-
-        plugins = {}
-        if self.imaging_config.get("add_scalebar", False):
-            plugins["annotate-scalebar"] = {}
-        options["plugins"] = plugins
-        qr_regex = config.bc.qr_regex()
-        if qr_regex:
-            options["qr_regex"] = qr_regex
+        options = snapshot_processing_options(
+            self.ac.usc,
+            save_filename=self.snapshot_fn(),
+            add_scalebar=self.imaging_config.get("add_scalebar", False),
+            qr_regex=config.bc.qr_regex())
 
         def offload(ac):
             try:
-                capim = self.ac.microscope.imager_ts().get_by_mode(
-                    mode=self.capture_mode, processing_options=options)
-                filename = capim.meta["save_filename"]
-                self.ac.microscope.log(f"Snapshot: saved to {filename}")
+                capim = capture_snapshot(self.ac.microscope,
+                                         options,
+                                         mode=self.capture_mode)
 
                 data = {
                     "image": capim.image,

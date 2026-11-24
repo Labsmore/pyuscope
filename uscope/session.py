@@ -20,6 +20,7 @@ from uscope.imager.thread import SimpleImagerControlThread
 from uscope.scan_runner import ScanRunner
 from uscope.subsystem import Subsystem
 from uscope.threads import ShutdownPhase
+from uscope import snapshot
 
 import json5
 import os
@@ -41,7 +42,7 @@ class SessionSubsystem(Subsystem):
         return "session"
 
     def system_status_ts(self, root_status, status):
-        root_status["taking_snapshot"] = False
+        root_status["taking_snapshot"] = self.session.is_taking_snapshot()
         root_status["planner"] = self.session.planner_progress_ts()
         root_status["autofocusing"] = bool(
             self.session.image_processing_thread
@@ -85,6 +86,8 @@ class HeadlessSession(SessionGeometry):
         self.scan_runner = ScanRunner(self, scan_dir=self.scan_dir())
         # Last ScriptingPlugin.planner_set_xy3p_corners() (no GUI to show it)
         self.planner_xy3p_corners = None
+        # One snapshot at a time
+        self._snapshot_lock = threading.Lock()
 
         try:
             self._init_threads(imager)
@@ -300,6 +303,31 @@ class HeadlessSession(SessionGeometry):
 
     def scan_dir(self):
         return self.bc.get_scan_dir()
+
+    def snapshot_dir(self):
+        # Shared with Argus
+        ret = self.usc.usj.get("apps", {}).get("argus", {}).get("snapshot_dir")
+        return ret or self.bc.get_snapshot_dir()
+
+    def take_snapshot(self, user="snapshot", extension=None, **kwargs):
+        """
+        Name, capture and save a snapshot into snapshot_dir()
+        extension: default image_save_extension()
+        kwargs: see uscope.snapshot.take_snapshot()
+        Returns the CapturedImage, meta["save_filename"] is the file written
+        """
+        if extension is None:
+            extension = self.image_save_extension()
+        kwargs.setdefault("qr_regex", self.bc.qr_regex())
+        with self._snapshot_lock:
+            return snapshot.take_snapshot(self.microscope,
+                                          user=user,
+                                          extension=extension,
+                                          parent=self.snapshot_dir(),
+                                          **kwargs)
+
+    def is_taking_snapshot(self):
+        return self._snapshot_lock.locked()
 
     def planner_progress_ts(self):
         return self.scan_runner.progress_ts()

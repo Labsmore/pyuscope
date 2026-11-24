@@ -7,6 +7,7 @@
 <style>
 body { font-family: sans-serif; margin: 1em; }
 pre { background: #f4f4f4; padding: 0.5em; max-height: 20em; overflow: auto; }
+#video { max-width: 100%; background: #222; min-height: 4em; }
 </style>
 </head>
 <body>
@@ -16,9 +17,13 @@ pre { background: #f4f4f4; padding: 0.5em; max-height: 20em; overflow: auto; }
 <p>Position: <span id="pos">?</span></p>
 <p>Status: <span id="status">?</span></p>
 <p>API: <a href="docs">docs</a>, <a href="api/v1/state">state</a></p>
+<p>Video: <span id="video-state">stopped</span> <span id="video-info"></span></p>
+<img id="video" alt="live video">
 <h2>Log</h2>
 <pre id="log"></pre>
 <script type="module">
+import { VideoStream } from "./static/video.js";
+
 const $ = (id) => document.getElementById(id);
 
 function fmtPos(pos) {
@@ -59,6 +64,13 @@ function connect() {
 }
 
 connect();
+
+const video = new VideoStream($("video"), {width: 800, fps: 10});
+video.onstate = (state) => { $("video-state").textContent = state; };
+video.oninfo = (info) => {
+    $("video-info").textContent = `${info.width}x${info.height} of ${info.source_width}x${info.source_height}`;
+};
+video.start();
 </script>
 </body>
 </html>

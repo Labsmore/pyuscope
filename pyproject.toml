@@ -16,9 +16,11 @@ dependencies = [
     "bitarray",
     "boto3",
     "distro",
+    "fastapi>=0.124.4",
     "flask>=2.2.2",
     "flask-cors",
     "flask-socketio",
+    "httpx>=0.28.1",
     "imageio",
     "json5",
     "matplotlib",
@@ -37,6 +39,8 @@ dependencies = [
     "pyzbar",
     "requests",
     "scipy",
+    "uvicorn>=0.33.0",
+    "websockets>=13.1",
     "werkzeug",
 ]
 

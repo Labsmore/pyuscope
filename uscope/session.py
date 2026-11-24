@@ -67,6 +67,7 @@ class HeadlessSession(SessionGeometry):
             for this microscope. Read only: never written back
         """
         self._log = log
+        self._log_listeners = []
         self.bc = get_bc()
         self.microscope = Microscope(name=microscope_name,
                                      make_motion=False,
@@ -245,6 +246,20 @@ class HeadlessSession(SessionGeometry):
         scan_runner = getattr(self, "scan_runner", None)
         if scan_runner:
             scan_runner.scan_log_write(msg + "\n")
+        for listener in list(self._log_listeners):
+            try:
+                listener(msg)
+            except Exception:
+                traceback.print_exc()
+
+    def add_log_listener(self, listener):
+        """
+        listener(msg) is called for every log message, from any thread
+        """
+        self._log_listeners.append(listener)
+
+    def remove_log_listener(self, listener):
+        self._log_listeners.remove(listener)
 
     def shutdown(self):
         # Let a running scan stop before the threads it relies on

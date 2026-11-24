@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pyuscope</title>
+<style>
+body { font-family: sans-serif; margin: 1em; }
+pre { background: #f4f4f4; padding: 0.5em; max-height: 20em; overflow: auto; }
+</style>
+</head>
+<body>
+<!-- Placeholder until the real UI (web GUI phases 4-5) -->
+<h1>pyuscope</h1>
+<p>Connection: <span id="conn">connecting</span></p>
+<p>Position: <span id="pos">?</span></p>
+<p>Status: <span id="status">?</span></p>
+<p>API: <a href="docs">docs</a>, <a href="api/v1/state">state</a></p>
+<h2>Log</h2>
+<pre id="log"></pre>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+
+function fmtPos(pos) {
+    return Object.entries(pos).map(([k, v]) => `${k.toUpperCase()} ${v.toFixed(3)}`).join("  ");
+}
+
+function addLog(line) {
+    const log = $("log");
+    log.textContent += line.msg + "\n";
+    log.scrollTop = log.scrollHeight;
+}
+
+function connect() {
+    // Relative + ws / wss by scheme: works behind a reverse proxy
+    const url = new URL("api/v1/events", location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(url);
+    ws.onopen = () => { $("conn").textContent = "connected"; };
+    ws.onclose = () => {
+        $("conn").textContent = "disconnected, retrying";
+        setTimeout(connect, 2000);
+    };
+    ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "hello") {
+            $("pos").textContent = fmtPos(msg.state.position);
+            $("status").textContent = msg.state.status.busy ? "busy" : "idle";
+            $("log").textContent = "";
+            msg.log.forEach(addLog);
+        } else if (msg.type === "position") {
+            $("pos").textContent = fmtPos(msg.pos);
+        } else if (msg.type === "status") {
+            $("status").textContent = msg.status.busy ? "busy" : "idle";
+        } else if (msg.type === "log") {
+            addLog(msg);
+        }
+    };
+}
+
+connect();
+</script>
+</body>
+</html>

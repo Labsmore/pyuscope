@@ -1,0 +1,98 @@
+"""
+Web server: FastAPI app on a session (see uscope/session.py HeadlessSession)
+
+/                browser UI (uscope/web/static/)
+/api/v1/...      REST API + /api/v1/events websocket (see api.py)
+/docs            OpenAPI docs
+/get /set /run   legacy API (see legacy.py)
+"""
+
+from uscope.web import api
+from uscope.web import legacy
+from uscope.web.auth import TokenAuthMiddleware
+from uscope.web.events import EventHub, Jogger
+from uscope.web.scan import ScanTracker
+
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+import os
+import re
+
+DEFAULT_PORT = 8080
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+# Fits in a cookie / URL without escaping
+TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-.~]+$")
+
+
+def check_token(token):
+    if not token or not TOKEN_RE.match(token):
+        raise ValueError("token: use letters, digits and - _ . ~ only")
+
+
+def make_app(session, token=None, api_only=False):
+    """
+    token: required from clients if set (see auth.py)
+    api_only: no browser UI
+    """
+    scans = ScanTracker(session)
+    hub = EventHub(session, scans=scans)
+
+    def jog_stopped(owner, reason):
+        owner.put({"type": "jog", "state": "stopped", "reason": reason})
+
+    jogger = Jogger(session, on_stop=jog_stopped)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        hub.start()
+        jogger.start()
+        try:
+            yield
+        finally:
+            jogger.stop()
+            hub.stop()
+            scans.close()
+
+    app = FastAPI(title="pyuscope", lifespan=lifespan)
+    app.state.web = api.WebContext(session=session,
+                                   hub=hub,
+                                   jogger=jogger,
+                                   scans=scans)
+    app.include_router(api.router, prefix="/api/v1")
+    app.include_router(legacy.router)
+    if not api_only:
+
+        @app.get("/", include_in_schema=False)
+        def index():
+            return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    if token:
+        check_token(token)
+        app.add_middleware(TokenAuthMiddleware, token=token)
+    return app
+
+
+def serve(session,
+          host="127.0.0.1",
+          port=DEFAULT_PORT,
+          token=None,
+          api_only=False,
+          log_level="warning"):
+    """
+    Run until Ctrl+C (blocks)
+    Returns False if the server couldn't start (ex: port in use)
+    """
+    import uvicorn
+
+    app = make_app(session, token=token, api_only=api_only)
+    config = uvicorn.Config(app,
+                            host=host,
+                            port=port,
+                            log_level=log_level,
+                            timeout_graceful_shutdown=2)
+    server = uvicorn.Server(config)
+    server.run()
+    return server.started

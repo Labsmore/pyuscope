@@ -63,6 +63,9 @@ class ScanRunner:
     def add_listener(self, listener):
         self.listeners.append(listener)
 
+    def remove_listener(self, listener):
+        self.listeners.remove(listener)
+
     def _notify(self, method, *args):
         for listener in list(self.listeners):
             try:

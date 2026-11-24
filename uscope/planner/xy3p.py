@@ -198,6 +198,12 @@ class XY3PPlanner:
         with self.lock:
             self.corners.clear()
 
+    def clear_corner(self, corner_name):
+        if corner_name not in CORNER_NAMES:
+            raise ValueError(f"Bad corner {corner_name}")
+        with self.lock:
+            self.corners.pop(corner_name, None)
+
     def move_to_corner(self, corner_name, block=True):
         corners = self.get_corners()
         if corner_name not in corners:

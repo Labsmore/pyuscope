@@ -3,46 +3,40 @@ Control the microscope over HTTP: browser UI + JSON API
 
 Examples:
 ./app/webserver.py
-./app/webserver.py --microscope mock-grbl --port 8081
+./app/webserver.py --microscope mock-grbl --imager mock --port 8081
 ./app/webserver.py --network
 ./app/webserver.py --api-only
 
 Then browse to http://localhost:8080/ or use the API, ex:
-curl 'http://localhost:8080/get/position'; echo
-See uscope/script/webserver_common.py for the full API
+curl 'http://localhost:8080/api/v1/state'; echo
+See http://localhost:8080/docs for the full API (uscope/web/api.py)
 """
 
 from uscope.session import HeadlessSession
-from uscope.scripting import (ScriptRunner, HeadlessScriptHost,
-                              input_defaults, input_find_button)
-from uscope.script import webserver_common
+from uscope.web import server
 from uscope import util
 from uscope import app_log
 from uscope.config import get_bc
 
 import argparse
-import os
+import secrets
 import sys
 import traceback
-
-SCRIPT_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))), "script")
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Control the microscope over HTTP (browser UI + JSON API)")
-    parser.add_argument("--microscope",
-                        help="Which microscope config to use")
+    parser.add_argument("--microscope", help="Which microscope config to use")
     parser.add_argument("--port",
                         type=int,
-                        default=webserver_common.DEFAULT_PORT,
+                        default=server.DEFAULT_PORT,
                         help="Port to listen on (default: %(default)s)")
     parser.add_argument(
         "--network",
         action="store_true",
-        help="Accept connections from other computers (default: localhost only)")
+        help="Accept connections from other computers (default: localhost only)"
+    )
     parser.add_argument("--api-only",
                         action="store_true",
                         help="Serve the JSON API without the browser UI")
@@ -58,47 +52,63 @@ def parse_args():
         action="store_true",
         help=
         "Don't start with the objective / global scalar last saved by Argus")
+    parser.add_argument(
+        "--token",
+        help="Shared token clients must send (?token=, Bearer header). "
+        "Default: none on localhost, random with --network")
+    parser.add_argument("--no-token",
+                        action="store_true",
+                        help="Allow --network without a token")
+    parser.add_argument("--verbose",
+                        action="store_true",
+                        help="Log every HTTP request")
     return parser.parse_args()
 
 
+def get_token(args):
+    if args.token:
+        server.check_token(args.token)
+        return args.token
+    if args.network and not args.no_token:
+        return secrets.token_urlsafe(16)
+    return None
+
+
 def run(args):
+    token = get_token(args)
     session = HeadlessSession(microscope_name=args.microscope,
                               imager="mock" if args.imager == "mock" else None,
                               argus_state=not args.no_argus_state)
     util.register_emergency_stop(session.motion.emergency_stop)
     try:
-        host = HeadlessScriptHost(image_dir=os.path.join(
-            session.bc.get_data_dir(), "script_images"),
-                                  assume_yes=True)
-        runner = ScriptRunner(session=session, host=host)
-        script = "webserver_api.py" if args.api_only else "webserver_page.py"
-        plugin = runner.load(os.path.join(SCRIPT_DIR, script))
-        config = plugin.input_config()
-        values = input_defaults(config)
-        values["port"] = args.port
-        values["button"] = input_find_button(
-            config, "network" if args.network else "localhost")
-
+        host = "0.0.0.0" if args.network else "127.0.0.1"
         where = "<this computer>" if args.network else "localhost"
-        print(f"pyuscope web server: http://{where}:{args.port}/" +
+        url = f"http://{where}:{args.port}/"
+        if token:
+            url += f"?token={token}"
+        print(f"pyuscope web server: {url}" +
               (" (API only)" if args.api_only else ""))
+        if token:
+            print(f"Token: {token}")
         print("Press Ctrl+C to stop")
-        runner.run(values)
         try:
-            while not host.done_event.wait(0.2):
-                pass
+            started = server.serve(
+                session,
+                host=host,
+                port=args.port,
+                token=token,
+                api_only=args.api_only,
+                log_level="info" if args.verbose else "warning")
+        except SystemExit:
+            # uvicorn exits on startup errors (ex: port already in use)
+            started = False
         except KeyboardInterrupt:
+            # uvicorn handled Ctrl+C (clean shutdown) then re-raises it
             print("")
-            print("Stopping web server (^C again to force)")
-            runner.stop()
-            host.done_event.wait()
-            plugin.join(timeout=1.0)
-            return 0
-        plugin.join(timeout=1.0)
-        # Server stopped on its own (ex: port already in use)
-        if not plugin.succeeded():
-            print("Web server stopped: %s" %
-                  (plugin.result_message or "failed to start"))
+            print("Web server stopped")
+            started = True
+        if not started:
+            print("Web server failed to start")
             return 1
         return 0
     finally:

@@ -129,7 +129,7 @@ class TestState(WebTestCase):
     def test_index(self):
         r = self.client.get("/")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("api/v1/events", r.text)
+        self.assertIn("static/app.js", r.text)
 
     def test_log(self):
         self.session.log("test_log marker")
@@ -671,10 +671,10 @@ class TestGstProperties(WebTestCase):
             ws.receive_json()
             self.client.patch(API + "/imager/properties",
                               json={"exposure": 1234})
-            msg = wait_for(
-                ws, lambda m: m["type"] == "properties" and "exposure" in m[
-                    "values"])
-            self.assertEqual(msg["values"]["exposure"], 1234)
+            # An earlier test's change can still be in flight
+            wait_for(
+                ws, lambda m: m["type"] == "properties" and m["values"].get(
+                    "exposure") == 1234)
 
     def test_snapshot(self):
         j = self.assertStatus(self.post("/snapshots", {"name": "gst"}), 201)

@@ -4,73 +4,133 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pyuscope</title>
-<style>
-body { font-family: sans-serif; margin: 1em; }
-pre { background: #f4f4f4; padding: 0.5em; max-height: 20em; overflow: auto; }
-#video { max-width: 100%; background: #222; min-height: 4em; }
-</style>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="static/style.css">
+<script type="module" src="static/app.js"></script>
 </head>
 <body>
-<!-- Placeholder until the real UI (web GUI phases 4-5) -->
-<h1>pyuscope</h1>
-<p>Connection: <span id="conn">connecting</span></p>
-<p>Position: <span id="pos">?</span></p>
-<p>Status: <span id="status">?</span></p>
-<p>API: <a href="docs">docs</a>, <a href="api/v1/state">state</a></p>
-<p>Video: <span id="video-state">stopped</span> <span id="video-info"></span></p>
-<img id="video" alt="live video">
-<h2>Log</h2>
-<pre id="log"></pre>
-<script type="module">
-import { VideoStream } from "./static/video.js";
+<header id="header">
+  <span class="title">pyuscope <span id="model"></span></span>
+  <span id="conn" class="badge" data-state="connecting" title="Event connection">connecting</span>
+  <span id="busy" class="badge" data-state="idle" title="Microscope status">idle</span>
+  <span id="readout-header" class="readout-short"></span>
+  <button id="stop" class="stop" title="Stop all motion, jog, scan and autofocus (Esc)">STOP</button>
+</header>
 
-const $ = (id) => document.getElementById(id);
+<main id="main">
+  <section id="view">
+    <div id="video-box">
+      <img id="video" alt="live video" draggable="false">
+      <div id="video-overlay" class="overlay">no video</div>
+    </div>
+    <div id="video-bar">
+      <span id="video-state">stopped</span>
+      <span id="video-info"></span>
+      <span class="hint">double click / tap the image to center there</span>
+    </div>
+  </section>
 
-function fmtPos(pos) {
-    return Object.entries(pos).map(([k, v]) => `${k.toUpperCase()} ${v.toFixed(3)}`).join("  ");
-}
+  <aside id="side">
+    <details class="panel" id="panel-motion" open>
+      <summary>Motion</summary>
+      <div class="readout" id="readout"></div>
+      <div class="jog">
+        <div class="pad">
+          <button class="dir" data-axis="y" data-dir="1" style="grid-area: up" title="Up (arrow up)">&#9650;</button>
+          <button class="dir" data-axis="x" data-dir="-1" style="grid-area: left" title="Left (arrow left)">&#9664;</button>
+          <button class="dir" data-axis="x" data-dir="1" style="grid-area: right" title="Right (arrow right)">&#9654;</button>
+          <button class="dir" data-axis="y" data-dir="-1" style="grid-area: down" title="Down (arrow down)">&#9660;</button>
+          <span class="pad-center" style="grid-area: center">XY</span>
+        </div>
+        <div class="zpad">
+          <button class="dir" data-axis="z" data-dir="1" data-z="coarse" title="Z up coarse (shift + page up)">Z&#9650;&#9650;</button>
+          <button class="dir" data-axis="z" data-dir="1" data-z="fine" title="Z up fine (page up)">Z&#9650;</button>
+          <button class="dir" data-axis="z" data-dir="-1" data-z="fine" title="Z down fine (page down)">Z&#9660;</button>
+          <button class="dir" data-axis="z" data-dir="-1" data-z="coarse" title="Z down coarse (shift + page down)">Z&#9660;&#9660;</button>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label for="xy-step">XY step</label>
+        <select id="xy-step">
+          <option value="0.1">1/10 view</option>
+          <option value="0.25">1/4 view</option>
+          <option value="0.5" selected>1/2 view</option>
+          <option value="1">1 view</option>
+        </select>
+        <span id="xy-step-mm" class="unit"></span>
+        <label for="z-fine">Z fine</label>
+        <select id="z-fine">
+          <option value="0.001">1 &micro;m</option>
+          <option value="0.002">2 &micro;m</option>
+          <option value="0.005" selected>5 &micro;m</option>
+          <option value="0.01">10 &micro;m</option>
+        </select>
+        <span></span>
+        <label for="z-coarse">Z coarse</label>
+        <select id="z-coarse">
+          <option value="0.02">20 &micro;m</option>
+          <option value="0.05" selected>50 &micro;m</option>
+          <option value="0.1">100 &micro;m</option>
+          <option value="0.5">500 &micro;m</option>
+        </select>
+        <span></span>
+        <label for="jog-speed">Hold speed</label>
+        <select id="jog-speed">
+          <option value="0.05">slow</option>
+          <option value="0.2" selected>medium</option>
+          <option value="1">fast</option>
+        </select>
+        <span></span>
+      </div>
+      <form id="goto" class="goto">
+        <label>X <input type="number" step="any" name="x" inputmode="decimal"></label>
+        <label>Y <input type="number" step="any" name="y" inputmode="decimal"></label>
+        <label>Z <input type="number" step="any" name="z" inputmode="decimal"></label>
+        <button type="submit">Go</button>
+        <button type="button" id="goto-here" title="Fill in the current position">Here</button>
+      </form>
+      <div id="limits" class="small"></div>
+      <div class="small hint">Tap a button to step, hold to jog. Keys: arrows, page up / down (shift: coarse), Esc = stop</div>
+    </details>
 
-function addLog(line) {
-    const log = $("log");
-    log.textContent += line.msg + "\n";
-    log.scrollTop = log.scrollHeight;
-}
+    <details class="panel" id="panel-imaging" open>
+      <summary>Imaging</summary>
+      <div class="form-grid">
+        <label for="objective">Objective</label>
+        <select id="objective"></select>
+        <span id="objective-info" class="unit"></span>
+      </div>
+      <div id="props-main" class="props"></div>
+      <details id="props-more-box">
+        <summary>More</summary>
+        <div id="props-more" class="props"></div>
+      </details>
+      <div id="props-none" class="small hint" hidden>This imager has no adjustable properties</div>
+    </details>
 
-function connect() {
-    // Relative + ws / wss by scheme: works behind a reverse proxy
-    const url = new URL("api/v1/events", location.href);
-    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(url);
-    ws.onopen = () => { $("conn").textContent = "connected"; };
-    ws.onclose = () => {
-        $("conn").textContent = "disconnected, retrying";
-        setTimeout(connect, 2000);
-    };
-    ws.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "hello") {
-            $("pos").textContent = fmtPos(msg.state.position);
-            $("status").textContent = msg.state.status.busy ? "busy" : "idle";
-            $("log").textContent = "";
-            msg.log.forEach(addLog);
-        } else if (msg.type === "position") {
-            $("pos").textContent = fmtPos(msg.pos);
-        } else if (msg.type === "status") {
-            $("status").textContent = msg.status.busy ? "busy" : "idle";
-        } else if (msg.type === "log") {
-            addLog(msg);
-        }
-    };
-}
+    <details class="panel" id="panel-snapshot" open>
+      <summary>Snapshot</summary>
+      <form id="snapshot" class="form-grid">
+        <label for="snapshot-name">Name</label>
+        <input id="snapshot-name" name="name" value="snapshot" autocomplete="off">
+        <span></span>
+        <label for="snapshot-format">Format</label>
+        <select id="snapshot-format" name="format"></select>
+        <label class="check"><input type="checkbox" id="snapshot-scalebar" name="scalebar"> scale bar</label>
+        <span></span>
+        <button type="submit" id="snapshot-take" class="primary">Capture</button>
+        <span></span>
+      </form>
+      <div id="snapshots" class="thumbs"></div>
+    </details>
 
-connect();
-
-const video = new VideoStream($("video"), {width: 800, fps: 10});
-video.onstate = (state) => { $("video-state").textContent = state; };
-video.oninfo = (info) => {
-    $("video-info").textContent = `${info.width}x${info.height} of ${info.source_width}x${info.source_height}`;
-};
-video.start();
-</script>
+    <details class="panel" id="panel-log">
+      <summary>Log</summary>
+      <pre id="log"></pre>
+    </details>
+    <div class="small links"><a href="docs" target="_blank">API docs</a> <span id="version"></span></div>
+  </aside>
+</main>
+<div id="toast" role="status" hidden></div>
 </body>
 </html>

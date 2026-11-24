@@ -24,6 +24,7 @@ app = QApplication.instance() or QApplication([])
 
 from uscope import config as uconfig
 from uscope.app.argus.main import MainWindow
+from uscope.planner import xy3p
 
 MAIN_TABS = [
     "Main",
@@ -269,6 +270,67 @@ class TestArgusGui(unittest.TestCase):
             "ul": (1.0, 3.0),
             "lr": (2.0, 2.0)
         })
+
+    def test_xy3p_hconfig(self):
+        """XY3P scans use the Qt free corner expansion (uscope.planner.xy3p)"""
+        ac = self.mw.ac
+        planner = self.mw.panoramaTab.planner_widget_xy3p
+        corners = {
+            "ll": {"x": 1.0, "y": 2.0, "z": 0.0},
+            "ul": {"x": 1.0, "y": 3.0, "z": 0.0},
+            "lr": {"x": 2.0, "y": 2.0, "z": 0.0},
+        }
+        planner.set_corners(corners)
+        hconfig = planner.get_current_planner_hconfig()
+        pconfig = hconfig["pconfig"]
+        x_view = ac.objective_config()["x_view"]
+        self.assertEqual(pconfig["points-xy3p"]["corners"],
+                         xy3p.planner_corners(ac.usc, corners, x_view))
+        _x_view, y_view = xy3p.view_wh(ac.usc, x_view)
+        self.assertAlmostEqual(pconfig["points-xy3p"]["corners"]["ll"]["y"],
+                               2.0 - y_view / 2)
+        self.assertEqual(pconfig["app"]["app"], "argus")
+        # Main window widgets contributed (ex: Imager tab)
+        self.assertIn("properties", pconfig["imager"])
+
+    def test_afgo(self):
+        """Autofocus corners then go, with autofocus and go stubbed out"""
+        ac = self.mw.ac
+        panorama = self.mw.panoramaTab
+        planner = panorama.planner_widget_xy3p
+        corners = {
+            "ll": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "ul": {"x": 0.0, "y": 0.2, "z": 0.0},
+            "lr": {"x": 0.2, "y": 0.0, "z": 0.0},
+        }
+        planner.set_corners(corners)
+        visited = []
+        went = []
+
+        def auto_focus(objective_config, block):
+            pos = ac.motion_thread.get_pos_cache()
+            visited.append((pos["x"], pos["y"]))
+            ac.motion_thread.move_absolute({"z": 0.01 * len(visited)},
+                                           block=True)
+            ac.motion_thread.command("update_pos_cache", block=True)
+
+        ac.image_processing_thread.auto_focus = auto_focus
+        panorama.emit_go_current_pconfig = lambda: went.append(True)
+        try:
+            panorama.scan_widget.afgo(planner)
+            deadline = time.time() + 30
+            while not went:
+                self.assertLess(time.time(), deadline, "afgo timed out")
+                app.processEvents()
+                time.sleep(0.01)
+        finally:
+            del ac.image_processing_thread.auto_focus
+            del panorama.emit_go_current_pconfig
+        self.assertEqual(visited, [(corners[name]["x"], corners[name]["y"])
+                                   for name in xy3p.AF_CORNER_NAMES])
+        for i, name in enumerate(xy3p.AF_CORNER_NAMES):
+            pos = planner.get_corner_widget_pos(name)
+            self.assertAlmostEqual(pos["z"], 0.01 * (i + 1))
 
     def menu_texts(self, menu):
         return [a.text() for a in menu.actions() if a.text()]

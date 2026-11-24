@@ -5,9 +5,9 @@ from uscope.gui.widgets import AWidget, ArgusTab, StackingWidget, StabilizationW
 from uscope.gui.video_record import VideoRecordWidget
 from uscope.gui.die_setup import DieSetupWidget
 from uscope.motion import motion_util
-from uscope.microscope import StopEvent, MicroscopeStop
 from uscope.scan_util import out_dir_config_to_dir
 from uscope import fiji_stitch
+from uscope.planner import xy3p
 from uscope.snapshot import snapshot_fn, snapshot_processing_options, capture_snapshot
 
 from PyQt5.QtGui import *
@@ -1034,7 +1034,7 @@ class XYPlanner3PWidget(PlannerWidget):
             widgets["z_le"].setText(j2.get("z_le", ""))
 
     def af_corners(self):
-        return ("ul", "ll", "lr")
+        return xy3p.AF_CORNER_NAMES
 
     def moving_z(self):
         return self.track_z_cb.isChecked()
@@ -1062,34 +1062,19 @@ class XYPlanner3PWidget(PlannerWidget):
             self.axis_pos_label[axis].setText(
                 self.ac.usc.motion.format_position(axis, axis_pos))
 
-    def mk_corner_json(self):
+    def get_current_planner_hconfig(self):
         corners = OrderedDict()
         for name in self.corner_widgets.keys():
-            corner = self.get_corner_planner_pos(name)
+            corner = self.get_corner_widget_pos(name)
             if corner is None:
-                return None
+                return
             corners[name] = corner
 
-        return corners
-
-    def get_current_planner_hconfig(self):
-        corner_json = self.mk_corner_json()
-        if not corner_json:
-            return
-
-        objective = self.get_objective_meta_cache()
-        pconfig = microscope_to_planner_config(microscope=self.ac.microscope,
-                                               objective=objective,
-                                               corners=corner_json)
-
-        self.ac.mw.update_pconfig(pconfig)
-
-        # Ignored app specific metadata
-        pconfig["app"] = {
-            "app": "argus",
-            "objective": objective,
-            "microscope": self.ac.microscope.name,
-        }
+        pconfig = xy3p.make_pconfig(microscope=self.ac.microscope,
+                                    objective=self.get_objective_meta_cache(),
+                                    corners=corners,
+                                    update_pconfig=self.ac.mw.update_pconfig,
+                                    app="argus")
 
         out_dir_config = self.get_out_dir_j()
         if not out_dir_config:
@@ -1099,16 +1084,6 @@ class XYPlanner3PWidget(PlannerWidget):
             "pconfig": pconfig,
             "out_dir_config": out_dir_config,
         }
-
-    def x_view(self):
-        # XXX: maybe put better abstraction on this
-        return self.ac.objective_config()["x_view"]
-
-    def get_view(self):
-        x_view = self.x_view()
-        im_w_pix, im_h_pix = self.ac.usc.imager.cropped_wh()
-        y_view = 1.0 * x_view * im_h_pix / im_w_pix
-        return x_view, y_view
 
     def corner_clicked(self, corner_name):
         pos_cur = self.ac.motion_thread.get_pos_cache()
@@ -1150,27 +1125,6 @@ class XYPlanner3PWidget(PlannerWidget):
                 if axis in pos:
                     widgets[axis + "_le"].setText(
                         self.ac.usc.motion.format_position(axis, pos[axis]))
-
-    def get_corner_planner_pos(self, corner_name):
-        assert self.ac.usc.motion.origin(
-        ) == "ll", "fixme: support other origin"
-
-        pos = self.get_corner_widget_pos(corner_name)
-        if pos is None:
-            return pos
-        x_view, y_view = self.get_view()
-        if corner_name == "ll":
-            pos["x"] -= x_view / 2
-            pos["y"] -= y_view / 2
-        elif corner_name == "ul":
-            pos["x"] -= x_view / 2
-            pos["y"] += y_view / 2
-        elif corner_name == "lr":
-            pos["x"] += x_view / 2
-            pos["y"] -= y_view / 2
-        else:
-            assert 0
-        return pos
 
 
 """
@@ -1292,31 +1246,22 @@ class PanoramaScanWidget(AWidget):
 
     def afgo(self, planner_widget):
         def offload(ac):
-            done = threading.Event()
-            try:
-                with StopEvent(self.ac.microscope) as se:
-                    for corner in planner_widget.af_corners():
-                        se.poll()
-                        done.clear()
-                        planner_widget.emit_go_corner(corner_name=corner,
-                                                      done=done)
-                        done.wait()
+            # Corner widgets live in the GUI thread
+            def gui_call(emit, corner_name):
+                done = threading.Event()
+                emit(corner_name=corner_name, done=done)
+                done.wait()
 
-                        se.poll()
-                        self.ac.image_processing_thread.auto_focus(
-                            objective_config=self.ac.objective_config(),
-                            block=True)
-
-                        se.poll()
-                        done.clear()
-                        planner_widget.emit_click_corner(corner_name=corner,
-                                                         done=done)
-                        done.wait()
-
-                    se.poll()
-                    self.panorama.emit_go_current_pconfig()
-            except MicroscopeStop:
-                self.ac.log("Autofocus + Go cancelled")
+            xy3p.autofocus_corners_then(
+                self.ac.microscope,
+                go_corner=lambda corner_name: gui_call(
+                    planner_widget.emit_go_corner, corner_name),
+                autofocus=lambda: self.ac.image_processing_thread.auto_focus(
+                    objective_config=self.ac.objective_config(), block=True),
+                set_corner=lambda corner_name: gui_call(
+                    planner_widget.emit_click_corner, corner_name),
+                then=self.panorama.emit_go_current_pconfig,
+                corner_names=planner_widget.af_corners())
 
         self.ac.task_thread.offload(offload)
 

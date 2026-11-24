@@ -17,6 +17,7 @@ from uscope.imager.imager import MockImager
 from uscope.imager.geometry import SessionGeometry
 from uscope.imager.properties import MockImagerProperties
 from uscope.imager.thread import SimpleImagerControlThread
+from uscope.planner.xy3p import XY3PPlanner
 from uscope.scan_runner import ScanRunner
 from uscope.subsystem import Subsystem
 from uscope.threads import ShutdownPhase
@@ -86,6 +87,7 @@ class HeadlessSession(SessionGeometry):
         self.scan_runner = ScanRunner(self, scan_dir=self.scan_dir())
         # Last ScriptingPlugin.planner_set_xy3p_corners() (no GUI to show it)
         self.planner_xy3p_corners = None
+        self.xy3p = None
         # One snapshot at a time
         self._snapshot_lock = threading.Lock()
 
@@ -104,6 +106,7 @@ class HeadlessSession(SessionGeometry):
         self.apply_crop()
         self.microscope.image_save_extension = self.image_save_extension
         self.microscope.add_subsystem(SessionSubsystem(self))
+        self.xy3p = XY3PPlanner(self)
 
     def load_argus_state(self):
         """
@@ -345,6 +348,7 @@ class HeadlessSession(SessionGeometry):
 
     def set_planner_xy3p_corners(self, corners):
         self.planner_xy3p_corners = dict(corners)
+        self.xy3p.set_corners(corners)
         for name, pos in corners.items():
             self.log("XY3P %s: %s" %
                      (name, self.usc.motion.format_positions(pos)))

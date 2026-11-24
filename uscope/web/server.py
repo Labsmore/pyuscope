@@ -3,12 +3,14 @@ Web server: FastAPI app on a session (see uscope/session.py HeadlessSession)
 
 /                browser UI (uscope/web/static/)
 /api/v1/...      REST API + /api/v1/events websocket (see api.py)
+/api/v1/video    video websocket (see video.py)
 /docs            OpenAPI docs
 /get /set /run   legacy API (see legacy.py)
 """
 
 from uscope.web import api
 from uscope.web import legacy
+from uscope.web import video
 from uscope.web.auth import TokenAuthMiddleware
 from uscope.web.events import EventHub, Jogger
 from uscope.web.scan import ScanTracker
@@ -43,6 +45,7 @@ def make_app(session, token=None, api_only=False):
         owner.put({"type": "jog", "state": "stopped", "reason": reason})
 
     jogger = Jogger(session, on_stop=jog_stopped)
+    videos = video.VideoManager(session)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -51,6 +54,7 @@ def make_app(session, token=None, api_only=False):
         try:
             yield
         finally:
+            videos.close()
             jogger.stop()
             hub.stop()
             scans.close()
@@ -59,8 +63,10 @@ def make_app(session, token=None, api_only=False):
     app.state.web = api.WebContext(session=session,
                                    hub=hub,
                                    jogger=jogger,
-                                   scans=scans)
+                                   scans=scans,
+                                   video=videos)
     app.include_router(api.router, prefix="/api/v1")
+    app.include_router(video.router, prefix="/api/v1")
     app.include_router(legacy.router)
     if not api_only:
 

@@ -38,11 +38,12 @@ class WebContext:
     What the routes share, at app.state.web
     """
 
-    def __init__(self, session, hub, jogger, scans):
+    def __init__(self, session, hub, jogger, scans, video):
         self.session = session
         self.hub = hub
         self.jogger = jogger
         self.scans = scans
+        self.video = video
         # (path, mtime, size) => JPEG bytes
         self.thumbnails = OrderedDict()
         self.thumbnails_lock = threading.Lock()
@@ -147,6 +148,7 @@ def get_state(request: Request):
             "period": ctx.jogger.PERIOD,
             "deadman_timeout": ctx.jogger.DEADMAN_TIMEOUT,
         },
+        "video": ctx.video.settings(),
     })
 
 

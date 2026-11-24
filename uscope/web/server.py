@@ -28,6 +28,17 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-.~]+$")
 
 
+class UIStaticFiles(StaticFiles):
+    """
+    Browsers revalidate (cheap: ETag) so they never run a stale UI after an update
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def check_token(token):
     if not token or not TOKEN_RE.match(token):
         raise ValueError("token: use letters, digits and - _ . ~ only")
@@ -72,9 +83,12 @@ def make_app(session, token=None, api_only=False):
 
         @app.get("/", include_in_schema=False)
         def index():
-            return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+            return FileResponse(os.path.join(STATIC_DIR, "index.html"),
+                                headers={"Cache-Control": "no-cache"})
 
-        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+        app.mount("/static",
+                  UIStaticFiles(directory=STATIC_DIR),
+                  name="static")
     if token:
         check_token(token)
         app.add_middleware(TokenAuthMiddleware, token=token)

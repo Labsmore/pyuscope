@@ -81,6 +81,8 @@ def motion_limits(session):
         "axes": sorted(session.motion.axes()),
         "mins": dict(soft_limits["mins"]),
         "maxs": dict(soft_limits["maxs"]),
+        # Where stage coordinates start. "ll": image up = +y, right = +x
+        "origin": session.microscope.usc.motion.origin(),
     }
 
 

@@ -292,10 +292,18 @@ class TestXY3P(WebTestCase):
         j = self.set_corners()
         self.assertTrue(j["complete"])
         self.assertEqual(j["corners"]["ul"], {"x": 10.0, "y": 10.5, "z": 0.0})
+        self.assertIsNone(j["plan_error"])
+        plan = j["plan"]
+        self.assertGreater(plan["cols"], 1)
+        self.assertGreater(plan["rows"], 1)
+        self.assertEqual(plan["images"], plan["cols"] * plan["rows"])
+        self.assertEqual(self.get("/state").json()["xy3p"]["plan"], plan)
         j = self.assertStatus(
             self.client.delete(API + "/scan/xy3p/corners/ul"), 200)
         self.assertFalse(j["complete"])
         self.assertNotIn("ul", j["corners"])
+        self.assertIsNone(j["plan"])
+        self.assertIn("ul", j["plan_error"])
         j = self.assertStatus(self.client.delete(API + "/scan/xy3p/corners"),
                               200)
         self.assertEqual(j["corners"], {})
@@ -338,7 +346,7 @@ class TestXY3P(WebTestCase):
         self.assertStatus(self.post("/scan", {"name": "a/b"}), 400)
 
     def test_scan(self):
-        self.set_corners()
+        plan = self.set_corners()["plan"]
         j = self.assertStatus(
             self.post("/scan", {
                 "name": "webscan",
@@ -355,8 +363,12 @@ class TestXY3P(WebTestCase):
         scans = self.assertStatus(self.get("/scans"), 200)["scans"]
         self.assertIn(scan_id, [s["id"] for s in scans])
         info = self.assertStatus(self.get(f"/scans/{scan_id}"), 200)
-        self.assertGreater(info["images"], 0)
+        self.assertEqual(info["images"], plan["images"])
         self.assertTrue(info["quick_pano"])
+        self.assertGreater(info["size"], 0)
+        self.assertEqual(info["zip_url"], f"api/v1/scans/{scan_id}.zip")
+        self.assertEqual(info["quick_pano_url"],
+                         f"api/v1/scans/{scan_id}/quick_pano")
 
         r = self.get(f"/scans/{scan_id}/quick_pano")
         self.assertEqual(r.status_code, 200)
@@ -377,6 +389,29 @@ class TestXY3P(WebTestCase):
         self.assertStatus(self.get("/scans/nope"), 404)
         self.assertStatus(self.get("/scans/nope.zip"), 404)
         self.assertStatus(self.get("/scans/nope/quick_pano"), 404)
+
+    def test_quick_pano_on_demand(self):
+        self.set_corners()
+        self.assertStatus(self.post("/scan", {"name": "webnopano"}), 202)
+        self.wait_idle()
+        scan_id = self.get("/scan").json()["last"]["id"]
+        info = self.assertStatus(self.get(f"/scans/{scan_id}"), 200)
+        self.assertFalse(info["quick_pano"])
+        self.assertIsNone(info["quick_pano_url"])
+        self.assertStatus(self.get(f"/scans/{scan_id}/quick_pano"), 404)
+        info = self.assertStatus(self.post(f"/scans/{scan_id}/quick_pano"),
+                                 200)
+        self.assertTrue(info["quick_pano"])
+        r = self.get(f"/scans/{scan_id}/quick_pano")
+        self.assertEqual(r.status_code, 200)
+        Image.open(io.BytesIO(r.content))
+        self.assertStatus(self.post("/scans/nope/quick_pano"), 404)
+
+    def test_quick_pano_bad_scan(self):
+        os.makedirs(os.path.join(self.session.scan_dir(), "notascan"),
+                    exist_ok=True)
+        self.assertStatus(self.post("/scans/notascan/quick_pano"), 422)
+        self.assertFalse(self.get("/scan").json()["postprocessing"])
 
     def test_scan_stop(self):
         # Big enough to still be running when stopped

@@ -164,6 +164,26 @@ class ScanTracker(ScanRunnerListener):
             with self.lock:
                 self.postprocessing -= 1
 
+    def make_quick_pano(self, out_dir):
+        """
+        Write the quick pano of a finished scan. Blocking
+        Raises ScanBusy if it is the running scan, ValueError if it fails
+        """
+        scan_id = os.path.basename(out_dir)
+        with self.lock:
+            if self.current and self.current.get("id") == scan_id:
+                raise ScanBusy(f"Scan {scan_id} is running")
+            self.postprocessing += 1
+        try:
+            self.session.log(f"Quick pano: {out_dir}")
+            write_quick_pano(index_scan_images(out_dir))
+        except Exception as e:
+            self.session.log(f"WARNING: quick pano failed: {e}")
+            raise ValueError(f"Quick pano failed: {e}")
+        finally:
+            with self.lock:
+                self.postprocessing -= 1
+
 
 """
 Results on disk
@@ -196,6 +216,9 @@ def list_scans(scan_dir, limit=None):
 
 
 def scan_info(scan_dir, scan_id, st=None):
+    """
+    URLs are relative to the server root
+    """
     path = os.path.join(scan_dir, scan_id)
     if st is None:
         st = os.stat(path)
@@ -203,11 +226,23 @@ def scan_info(scan_dir, scan_id, st=None):
     for fn in os.listdir(path):
         if os.path.splitext(fn)[1].lower() in IMAGE_EXTENSIONS:
             images += 1
+    size = 0
+    for root, _dirs, files in os.walk(path):
+        for fn in files:
+            try:
+                size += os.path.getsize(os.path.join(root, fn))
+            except OSError:
+                pass
+    quick_pano = os.path.exists(os.path.join(path, QUICK_PANO))
     return {
         "id": scan_id,
         "mtime": st.st_mtime,
         "images": images,
-        "quick_pano": os.path.exists(os.path.join(path, QUICK_PANO)),
+        "size": size,
+        "quick_pano": quick_pano,
+        "zip_url": f"api/v1/scans/{scan_id}.zip",
+        "quick_pano_url":
+        f"api/v1/scans/{scan_id}/quick_pano" if quick_pano else None,
     }
 
 

@@ -8,6 +8,7 @@ planner_corners() extends each by half a view
 """
 
 from uscope.microscope import StopEvent, MicroscopeStop
+from uscope.planner.planner import Planner
 from uscope.planner.planner_util import microscope_to_planner_config
 
 from collections import OrderedDict
@@ -230,6 +231,30 @@ class XY3PPlanner:
         return {
             "pconfig": pconfig,
             "out_dir_config": out_dir_config,
+        }
+
+    def plan(self):
+        """
+        Scan size for the current corners and objective, without moving:
+        {"cols", "rows", "images"}
+        Raises ValueError if the corners aren't set or can't be planned
+        """
+        hconfig = self.make_hconfig()
+        try:
+            planner = Planner(pconfig=hconfig["pconfig"],
+                              motion=self.microscope.motion_ts(),
+                              imager=self.microscope.imager_ts(),
+                              dry=True,
+                              pipeline_names=["points-xy3p"],
+                              microscope=self.microscope,
+                              log=lambda msg="", verbosity=None: None)
+        except Exception as e:
+            raise ValueError(f"Can't plan scan: {e}")
+        points = planner.pipeline["points-xy3p"]
+        return {
+            "cols": points.cols,
+            "rows": points.rows,
+            "images": planner.images_expected(),
         }
 
     def autofocus(self):

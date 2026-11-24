@@ -139,9 +139,7 @@ def get_state(request: Request):
         "imager": imager_properties(session),
         "status": ctx.hub.status(),
         "scan": ctx.scans.status(),
-        "xy3p": {
-            "corners": session.xy3p.get_corners()
-        },
+        "xy3p": xy3p_state(session),
         "snapshot": {
             "formats": [ext[1:] for ext in SNAPSHOT_EXTENSIONS],
             "default_format": session.image_save_extension()[1:],
@@ -450,13 +448,26 @@ class Position(BaseModel):
 
 
 def xy3p_state(session):
+    """
+    plan: scan size ({"cols", "rows", "images"}) once the corners are set
+    plan_error: why it can't be planned
+    """
     corners = session.xy3p.get_corners()
+    complete = False
+    plan = None
+    plan_error = None
     try:
         check_corners(corners)
         complete = True
-    except ValueError:
-        complete = False
-    return {"corners": corners, "complete": complete}
+        plan = session.xy3p.plan()
+    except ValueError as e:
+        plan_error = str(e)
+    return {
+        "corners": corners,
+        "complete": complete,
+        "plan": plan,
+        "plan_error": plan_error,
+    }
 
 
 def check_corner_name(corner):
@@ -577,6 +588,8 @@ def check_scanning(ctx):
 def post_scan_pause(request: Request):
     ctx = get_ctx(request)
     check_scanning(ctx)
+    if ctx.scans.status()["state"] == "autofocusing":
+        raise conflict("Can't pause corner autofocus, stop instead")
     ctx.scans.pause()
     return json_safe(ctx.scans.status())
 
@@ -644,6 +657,22 @@ def get_scan_quick_pano(request: Request, scan_id: str):
     if not os.path.exists(path):
         raise not_found(f"Scan {scan_id} has no quick pano")
     return FileResponse(path)
+
+
+@router.post("/scans/{scan_id}/quick_pano")
+def post_scan_quick_pano(request: Request, scan_id: str):
+    """
+    (Re)make the quick pano of a finished scan. Returns once written
+    """
+    ctx = get_ctx(request)
+    path = get_scan_path(ctx, scan_id)
+    try:
+        ctx.scans.make_quick_pano(path)
+    except web_scan.ScanBusy as e:
+        raise conflict(e)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return json_safe(web_scan.scan_info(ctx.session.scan_dir(), scan_id))
 
 
 """

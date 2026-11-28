@@ -236,7 +236,7 @@ class XY3PPlanner:
     def plan(self):
         """
         Scan size for the current corners and objective, without moving:
-        {"cols", "rows", "images"}
+        {"cols", "rows", "images", "width", "height" (scan area, mm)}
         Raises ValueError if the corners aren't set or can't be planned
         """
         hconfig = self.make_hconfig()
@@ -255,6 +255,8 @@ class XY3PPlanner:
             "cols": points.cols,
             "rows": points.rows,
             "images": planner.images_expected(),
+            "width": points.x.actual_end - points.x.start,
+            "height": points.y.actual_end - points.y.start,
         }
 
     def autofocus(self):

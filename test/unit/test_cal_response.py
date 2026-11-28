@@ -847,7 +847,7 @@ class TestGuiApply(unittest.TestCase):
         page.plugin.cal_session.apply_one.assert_not_called()
 
 
-# As reported by the driver on the lip-vm3 camera
+# As reported by the driver on the lip-vm2 camera
 DRIVER_CONTROLS = {
     "Brightness": 0,
     "Contrast": 32,

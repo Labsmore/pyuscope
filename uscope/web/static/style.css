@@ -414,6 +414,119 @@ button.dir.active {
     border-radius: 3px;
 }
 
+/* Panorama */
+
+.corners {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    gap: 4px 6px;
+    align-items: center;
+    margin: 6px 0;
+}
+
+.corner {
+    display: contents;
+}
+
+.corner-pos {
+    font-family: ui-monospace, monospace;
+    font-size: 12px;
+    color: var(--dim);
+    overflow-wrap: anywhere;
+}
+
+.corner.set .corner-pos {
+    color: var(--fg);
+}
+
+.corner.here .corner-name::after {
+    content: " ●";
+    color: var(--ok);
+}
+
+.plan-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.plan-row .small-button {
+    margin-left: auto;
+}
+
+.small-button {
+    font-size: 12px;
+    min-height: 26px;
+    padding: 2px 8px;
+}
+
+#scan-plan.error, #scan-last[data-result="error"], #scan-last[data-result="exception"] {
+    color: var(--bad);
+}
+
+#scan-last[data-result="stopped"] {
+    color: var(--warn);
+}
+
+#scan-last[data-result="ok"] {
+    color: var(--ok);
+}
+
+#scan-bar {
+    width: 100%;
+    height: 14px;
+    accent-color: var(--accent);
+}
+
+.scan-buttons {
+    display: flex;
+    gap: 6px;
+    margin: 6px 0;
+}
+
+.scan-buttons button {
+    flex: 1;
+}
+
+.subhead {
+    margin-top: 8px;
+    color: var(--dim);
+    font-size: 12px;
+    border-bottom: 1px solid var(--panel2);
+}
+
+.scan-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.scan-item {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+}
+
+.scan-preview img, .scan-preview button {
+    display: block;
+    width: 112px;
+    height: 72px;
+    object-fit: contain;
+    background: #000;
+    border-radius: 3px;
+}
+
+.scan-preview button {
+    font-size: 12px;
+    background: var(--panel2);
+}
+
+.scan-id {
+    overflow-wrap: anywhere;
+}
+
 /* Log */
 
 #log {

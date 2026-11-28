@@ -1,10 +1,5 @@
 /*
 lip-m2 optics with lip-vm1 camera and motion
-
-FIXME: Z axis homing cable not connected
-Homing is disabled until it is. Coordinates are relative to power-on position
-To restore homing delete the "motion" section below
-(and set "$22=1" once on the controller)
 */
 {
     "include": [
@@ -21,30 +16,17 @@ To restore homing delete the "motion" section below
     },
 
     "motion": {
-        //Skip homing: Z limit switch cable missing
-        "limit_switches": false,
-
-        //Stage limits assume a homed machine
-        //Unhomed, power-on position is 0,0,0 => those would trap the stage
-        "soft_limits": null,
-
+        //Z axis upgrade: +16 mm travel vs stock PROVer v2
+        "soft_limits": {
+            "zmin": -48.5,
+        },
         "grbl": {
             "settings": {
-                //Disable homing so controller doesn't power up locked
-                //Also force disables GRBL soft limits
-                "$22": 0,
+                //Controller was previously configured with homing disabled
+                "$22": 1,
+                //Stock 128 + 16 mm * 1.6 scalar
+                "$132": 153.6,
             },
-            "rc_pre_home": [
-                //Clear alarm lock in case homing was previously enabled
-                "$X",
-            ],
-            //Not homed => no "T1" homing hack
-            "rc_post_home": [
-                "G10 L2 P1 X0 Y0 Z+0.000",
-                "G10 L2 P2 X0 Y0 Z0",
-                //Select WCS2
-                "G55",
-            ],
         },
     },
 

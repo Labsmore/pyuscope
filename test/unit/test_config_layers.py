@@ -182,11 +182,15 @@ class RepoConfigsTestCase(unittest.TestCase):
         self.assertEqual(x1["grbl"]["settings"]["$132"], 960.0)
         self.assertEqual(a2["grbl"]["settings"]["$132"], 96.0)
         self.assertEqual(x1["soft_limits"], a2["soft_limits"])
-        vm3 = motion("lip-vm3")
-        self.assertNotIn("soft_limits", vm3)
-        self.assertEqual(vm3["grbl"]["settings"]["$22"], 0)
-        self.assertNotIn("T1", vm3["grbl"]["rc_post_home"])
-        self.assertIn("T1", motion("lip-vm1")["grbl"]["rc_post_home"])
+        vm1 = motion("lip-vm1")
+        vm2 = motion("lip-vm2")
+        self.assertEqual(vm2["grbl"]["settings"]["$22"], 1)
+        self.assertIn("T1", vm2["grbl"]["rc_post_home"])
+        self.assertIn("T1", vm1["grbl"]["rc_post_home"])
+        self.assertEqual(vm2["soft_limits"]["zmin"], -48.5)
+        self.assertEqual(vm2["soft_limits"]["zmax"],
+                         vm1["soft_limits"]["zmax"])
+        self.assertEqual(vm2["grbl"]["settings"]["$132"], 153.6)
 
 
 if __name__ == "__main__":

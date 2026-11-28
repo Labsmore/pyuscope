@@ -8,6 +8,7 @@ import { VideoStream } from "./video.js";
 import { initMotion } from "./motion.js";
 import { initImaging } from "./imaging.js";
 import { initSnapshot } from "./snapshot.js";
+import { initScan } from "./scan.js";
 
 const LOG_MAX = 500;
 
@@ -234,4 +235,5 @@ initVideo(app);
 initMotion(app);
 initImaging(app);
 initSnapshot(app);
+initScan(app);
 app.events.connect();

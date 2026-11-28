@@ -325,7 +325,7 @@ class TestFFScaled(unittest.TestCase):
 
 class TestCalEndToEnd(unittest.TestCase):
     """
-    Real pipeline, asymmetric crop + rotate-180 + scalar like lip-va1 / lip-vm3
+    Real pipeline, asymmetric crop + rotate-180 + scalar like lip-va1 / lip-vm2
     The scene is a gradient and calibrating against it means that correcting it
     gives a uniform image only if table crop, flip and scale all line up
     """

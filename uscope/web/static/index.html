@@ -124,6 +124,41 @@
       <div id="snapshots" class="thumbs"></div>
     </details>
 
+    <details class="panel" id="panel-scan" open>
+      <summary>Panorama</summary>
+      <div class="small hint">Move so that corner of the area is in the same corner of the image, then Set</div>
+      <div id="corners" class="corners"></div>
+      <div class="plan-row">
+        <span id="scan-plan" class="small"></span>
+        <button type="button" id="corners-clear" class="small-button" title="Clear all corners">Clear all</button>
+      </div>
+      <form id="scan-form" class="form-grid">
+        <label for="scan-name">Name</label>
+        <input id="scan-name" name="name" value="scan" autocomplete="off">
+        <span></span>
+        <span></span>
+        <label class="check" title="Autofocus each corner before scanning (updates the corners' Z)"><input type="checkbox" id="scan-autofocus" name="autofocus"> autofocus corners</label>
+        <span></span>
+        <span></span>
+        <label class="check" title="Stitch a quick preview when the scan is done"><input type="checkbox" id="scan-quick-pano" name="quick_pano" checked> quick pano</label>
+        <span></span>
+        <span></span>
+        <button type="submit" id="scan-start" class="primary" disabled>Start scan</button>
+        <span></span>
+      </form>
+      <div id="scan-progress" hidden>
+        <progress id="scan-bar" max="1" value="0"></progress>
+        <div class="small"><span id="scan-progress-text"></span> <span id="scan-eta" class="hint"></span></div>
+      </div>
+      <div class="scan-buttons">
+        <button type="button" id="scan-pause" disabled>Pause</button>
+        <button type="button" id="scan-stop" disabled title="Stop the scan (STOP also does)">Stop scan</button>
+      </div>
+      <div id="scan-last" class="small"></div>
+      <div class="subhead">Results</div>
+      <div id="scans" class="scan-list"></div>
+    </details>
+
     <details class="panel" id="panel-log">
       <summary>Log</summary>
       <pre id="log"></pre>

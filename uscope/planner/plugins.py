@@ -1197,6 +1197,8 @@ class PlannerKinematics(PlannerPlugin):
     def __init__(self, planner):
         super().__init__(planner=planner)
         assert self.microscope
+        # Freeze Argus preferences for the duration of this scan.
+        self.capture_settings = getattr(self.microscope, "capture_settling", None)
         self.kinematics = Kinematics(
             microscope=self.microscope,
             log=self.log,
@@ -1207,6 +1209,8 @@ class PlannerKinematics(PlannerPlugin):
         )
 
     def log_scan_begin(self):
+        if self.capture_settings:
+            self.log("Capture settling: %s" % self.capture_settings)
         self.log("tsettle_motion: %0.3f" % self.kinematics.tsettle_motion)
         self.log("tsettle_hdr: %0.3f" % self.kinematics.tsettle_hdr)
 
@@ -1214,7 +1218,9 @@ class PlannerKinematics(PlannerPlugin):
         # wait for movement + flush image
         if not self.dry:
             tstart = time.time()
-            self.kinematics.wait_imaging_ok()
+            self.kinematics.wait_imaging_ok(
+                capture_settings=self.capture_settings,
+                poll=self.planner.check_yield)
             tend = time.time()
             self.verbose and self.log("FIXME TMP: net kinematics took %0.3f" %
                                       (tend - tstart, ))

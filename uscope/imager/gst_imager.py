@@ -186,6 +186,10 @@ class GstImager(SessionImager):
     # capturesink is downstream of the pipeline's videoflip
     FRAMES_FLIPPED = True
 
+    def settling_frame(self, timeout):
+        # No capture retry sleeps or still-camera mode switches while tracking.
+        return self.next_captured_image(timeout=timeout)
+
     def capture_sink(self):
         return self.session.vidpip.capture_sink
 

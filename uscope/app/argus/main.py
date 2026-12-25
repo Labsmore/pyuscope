@@ -23,6 +23,9 @@ from PyQt5.QtGui import *
 from PyQt5.QtCore import *
 from PyQt5.QtWidgets import *
 
+from dataclasses import asdict
+from uscope.imager.settling import CaptureSettling
+
 import copy
 import traceback
 import threading
@@ -108,6 +111,7 @@ class ArgusOptionsWindow(QWidget):
             return gb
 
         layout.addWidget(motion_gb())
+        layout.addWidget(self.settling_group())
         layout.addWidget(joystick_gb())
         layout.addStretch()
         general = QWidget()
@@ -123,6 +127,74 @@ class ArgusOptionsWindow(QWidget):
         self.setLayout(top)
         self.setWindowTitle("Advanced options")
         self.resize(1100, 700)
+
+    def settling_group(self):
+        group = QGroupBox("Capture settling")
+        form = QFormLayout(group)
+        self.settle_mode = QComboBox()
+        for name in ("Hybrid", "Adaptive", "Fixed"):
+            self.settle_mode.addItem(name, name.lower())
+        form.addRow("Mode", self.settle_mode)
+        self.settle_help = QLabel()
+        self.settle_help.setWordWrap(True)
+        form.addRow(self.settle_help)
+
+        def spin(title, low, high, step, suffix):
+            widget = QDoubleSpinBox()
+            widget.setRange(low, high)
+            widget.setSingleStep(step)
+            widget.setSuffix(suffix)
+            form.addRow(title, widget)
+            return widget
+
+        self.settle_min = spin("Hybrid minimum", 0, 30, 0.1, " s")
+        self.settle_tolerance = spin("Motion tolerance", 0.5, 50, 0.5, " px")
+        self.settle_timeout = spin("Tracking timeout", 1, 60, 0.5, " s")
+        self.settle_action = QComboBox()
+        self.settle_action.addItem("Warn and use fixed delay", "capture")
+        self.settle_action.addItem("Stop capture", "stop")
+        form.addRow("If stability is unconfirmed", self.settle_action)
+        note = QLabel("Applies to scans and snapshots. Autofocus keeps its "
+                      "own fast timing. Changes apply to the next scan.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.load_settling({})
+        for spinbox in (self.settle_min, self.settle_tolerance,
+                        self.settle_timeout):
+            spinbox.valueChanged.connect(self.update_settling)
+        self.settle_mode.currentIndexChanged.connect(self.update_settling)
+        self.settle_action.currentIndexChanged.connect(self.update_settling)
+        return group
+
+    def load_settling(self, saved):
+        default = CaptureSettling()
+        for combo, key in ((self.settle_mode, "mode"),
+                           (self.settle_action, "on_timeout")):
+            combo.setCurrentIndex(max(0, combo.findData(saved.get(key, ""))))
+        self.settle_min.setValue(saved.get("minimum", default.minimum))
+        self.settle_timeout.setValue(saved.get("timeout", default.timeout))
+        self.settle_tolerance.setValue(saved.get("tolerance", default.tolerance))
+        self.update_settling()
+
+    def update_settling(self):
+        mode = self.settle_mode.currentData()
+        self.settle_min.setEnabled(mode == "hybrid")
+        for widget in (self.settle_tolerance, self.settle_timeout,
+                       self.settle_action):
+            widget.setEnabled(mode != "fixed")
+        self.settle_help.setText({
+            "hybrid": "Wait at least the minimum after motion, then check "
+                      "for stable image features over 0.4 seconds.",
+            "adaptive": "Start checking immediately after motion and wait "
+                        "for stable image features over 0.4 seconds.",
+            "fixed": "Use the existing objective delay for scans. Skip "
+                     "image tracking."
+        }[mode])
+        self.ac.microscope.capture_settling = CaptureSettling(
+            mode=mode, minimum=self.settle_min.value(),
+            timeout=self.settle_timeout.value(),
+            tolerance=self.settle_tolerance.value(),
+            on_timeout=self.settle_action.currentData())
 
     def motion_damper_le_return(self, lazy=False):
         s = str(self.motion_damper_le.text()).strip()
@@ -159,6 +231,7 @@ class ArgusOptionsWindow(QWidget):
 
     def cache_load(self, j):
         j = j.get("main_window", {}).get("options", {})
+        self.load_settling(j.get("capture_settling", {}))
         self.motion_damper_le.setText(j.get("motion_damper", ""))
         self.motion_damper_le_return(lazy=True)
         if self.joystick_iw:
@@ -171,6 +244,7 @@ class ArgusOptionsWindow(QWidget):
 
     def cache_save(self, j):
         j = j.setdefault("main_window", {}).setdefault("options", {})
+        j["capture_settling"] = asdict(self.ac.microscope.capture_settling)
         j["motion_damper"] = str(self.motion_damper_le.text())
         if self.joystick_iw:
             values = self.joystick_iw.getValues()

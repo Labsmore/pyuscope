@@ -25,6 +25,7 @@ class Kinematics:
         # assert self.microscope.imager
         # assert self.microscope.motion
         self.last_frame_sync = None
+        self._settled_move = None
 
         if tsettle_motion is None:
             tsettle_motion = self.microscope.usc.kinematics.tsettle_motion_max(
@@ -140,7 +141,38 @@ class Kinematics:
                                   (nframes, tend - tstart))
         self.last_frame_sync = tstart
 
-    def wait_imaging_ok(self, flush_image=True):
+    def wait_capture_motion(self, settings, poll, force=False):
+        """Only final Argus captures opt in. Repeated exposures share a move."""
+        motion = self.microscope.motion
+        if settings is None or settings.mode == "fixed" or motion is None:
+            self.wait_motion()
+            return
+        if poll is None:
+            poll = lambda: None
+        move = getattr(motion, "mv_lastt", None)
+        if not force and move is not None and move == self._settled_move:
+            return
+
+        from uscope.imager.settling import wait_stable
+        if settings.mode == "hybrid":
+            remaining = settings.minimum - motion.since_last_motion()
+            while remaining > 0:
+                poll()
+                self.sleep(min(remaining, 0.1))
+                remaining = settings.minimum - motion.since_last_motion()
+        problem = wait_stable(self.microscope.imager_ts(), settings, poll)
+        poll()
+        if problem:
+            message = "Capture settling: " + problem
+            if settings.on_timeout == "stop":
+                self.log(message + ". Capture stopped.")
+                raise RuntimeError(message + ". Capture stopped.")
+            self.log("WARNING: " + message + ". Using fixed delay fallback.")
+            self.wait_motion()
+        self._settled_move = move
+
+    def wait_imaging_ok(self, flush_image=True, capture_settings=None,
+                        poll=None):
         """
         Return once its safe to image
         Could be due to vibration, exposure settings, frame sync, etc
@@ -150,7 +182,7 @@ class Kinematics:
                       variable="PYUSCOPE_PROFILE_TIMAGE"):
             self.wait_video_pipeline()
         with LogTimer("wait motion", variable="PYUSCOPE_PROFILE_TIMAGE"):
-            self.wait_motion()
+            self.wait_capture_motion(capture_settings, poll)
         with LogTimer("wait hdr", variable="PYUSCOPE_PROFILE_TIMAGE"):
             self.wait_hdr()
 

@@ -5,6 +5,8 @@ from uscope.gui.widgets import SnapshotNameLayout, AWidget, ArgusTab, StackingWi
 from uscope.gui.video_record import VideoRecordWidget
 from uscope.gui.die_setup import DieSetupWidget, WaferSetupWidget
 from uscope.imager.camera_hold import camera_hold
+from uscope.imagep.snapshot import CaptureModifiers
+from uscope.microscope import StopEvent
 from uscope.motion import motion_util
 from uscope.operations import OperationBusy
 from uscope.scan_util import out_dir_config_to_dir
@@ -1699,6 +1701,15 @@ class ImagingTaskWidget(AWidget):
 
         def offload(ac):
             try:
+                # Composite snapshots use PlannerKinematics for each move.
+                scope = self.ac.microscope
+                settings = getattr(scope, "capture_settling", None)
+                if (settings and settings.mode != "fixed"
+                        and not (self.capture_mode == "composite" and
+                                 CaptureModifiers.from_session(ac).composite)):
+                    with StopEvent(scope) as stop:
+                        scope.kinematics.wait_capture_motion(
+                            settings, stop.poll, force=True)
                 capim = capture_snapshot(self.ac.microscope,
                                          options,
                                          mode=self.capture_mode)

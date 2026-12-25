@@ -1575,6 +1575,28 @@ class TestArgusGui(unittest.TestCase):
         ac.log("test_log message")
         self.assertIn("test_log message", ac.log_widget.toPlainText())
 
+    def test_capture_settling_options(self):
+        options = self.mw.argus_options_window
+        scope = self.mw.ac.microscope
+        options.load_settling({})
+        self.assertEqual(scope.capture_settling.mode, "hybrid")
+        self.assertTrue(options.settle_min.isEnabled())
+        try:
+            options.settle_mode.setCurrentText("Adaptive")
+            self.assertFalse(options.settle_min.isEnabled())
+            options.settle_timeout.setValue(9)
+            options.settle_action.setCurrentIndex(1)
+            saved = {}
+            options.cache_save(saved)
+            options.settle_mode.setCurrentText("Fixed")
+            self.assertFalse(options.settle_timeout.isEnabled())
+            options.cache_load(saved)
+            self.assertEqual(scope.capture_settling.mode, "adaptive")
+            self.assertEqual(scope.capture_settling.timeout, 9)
+            self.assertEqual(scope.capture_settling.on_timeout, "stop")
+        finally:
+            options.load_settling({})
+
     def test_options_pages(self):
         tabs = self.mw.argus_options_window.tabs
         names = [tabs.tabText(i) for i in range(tabs.count())]

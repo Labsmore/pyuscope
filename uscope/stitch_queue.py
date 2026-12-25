@@ -2,7 +2,7 @@
 Local (Fiji, xystitch) stitches run in the background so that they don't hold
 up the post-processing of later scans
 
-The queue is a scratch directory (<data dir>/stitch/) with one .json file per
+The queue is a scratch directory (<data dir>/stitch_queue/) with one .json file per
 stitch, oldest first. What became of a stitch is in the scan directory, see
 uscope/stitch.py
 -Scan processing (pprocess) adds a job once the scan's final images are in place
@@ -28,7 +28,7 @@ import threading
 import time
 import traceback
 
-QUEUE_DIR = "stitch"
+QUEUE_DIR = "stitch_queue"
 # Below scan processing (10), which is below capture and the GUI (0)
 NICE = 15
 RERUN_CLI = "utils/stitch_queue.py drain"

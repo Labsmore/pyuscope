@@ -61,7 +61,7 @@ Local xystitch output streams to the terminal and stays in `SCAN/xystitch/log/st
     utils/stitch_queue.py retry SCAN
     utils/stitch_queue.py clear
 
-`list` shows recent scans and engine results. `status` shows queue IDs for `cancel`. `drain` runs the jobs currently queued. `retry` requeues failed work. `clear` removes all waiting jobs and leaves running work alone. Results, logs and `stitch.json` stay in the scan directory. Queue entries live under `<data dir>/stitch/`.
+`list` shows recent scans and engine results. `status` shows queue IDs for `cancel`. `drain` runs the jobs currently queued. `retry` requeues failed work. `clear` removes all waiting jobs and leaves running work alone. Results, logs and `stitch.json` stay in the scan directory. Local xystitch results are in `<scan>/xystitch/out/`. The scratch directory `<data dir>/stitch_queue/` holds queue entries and the worker lock.
 
 ## Write local image viewer
 

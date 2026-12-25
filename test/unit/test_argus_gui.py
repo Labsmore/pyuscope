@@ -744,7 +744,7 @@ class TestArgusGui(unittest.TestCase):
         ac = self.mw.ac
         self.assertTrue(ac.local_stitch_thread.is_alive())
         self.assertEqual(ac.stitcher_thread.stitch_queue_dir,
-                         os.path.join(_TMP, "stitch"))
+                         os.path.join(_TMP, "stitch_queue"))
         label = self.mw.panoramaTab.scan_widget.local_stitch_l
         self.assertTrue(label.isHidden())
         ac.localStitchChanged.emit("Stitching a (Fiji), 0 min")

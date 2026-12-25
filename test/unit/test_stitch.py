@@ -810,7 +810,7 @@ class TestCli(LocalStitchTestCase):
     def test_queue_interrupted(self):
         a = self.make_scan("a", {"xystitch": "local"}, processed=True)
         b = self.make_scan("b", processed=True)
-        queue = os.path.join(self.tmp, "stitch")
+        queue = os.path.join(self.tmp, "stitch_queue")
         fn, other = [stitch_queue.queue_add(queue, stitch_queue.make_job(
             "xystitch-local", d, lazy=False)) for d in (a, b)]
         stitch.record(a, "xystitch-local", "running", job=fn)

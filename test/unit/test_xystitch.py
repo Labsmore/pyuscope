@@ -102,6 +102,28 @@ class TestInputs(XystitchTestCase):
         self.assertEqual(dict(inputs)["uscan.json"],
                          os.path.join(os.path.realpath(scan), "uscan.json"))
 
+    def test_processed_stage_positions(self):
+        scan = os.path.join(self.tmp, "scan")
+        image_dir = write_scan(scan, processed="stabilization")
+        files = {f"c{c:03}_r{r:03}_is{i:02}.jpg":
+                 dict(col=c, row=r, position=dict(x=c * 2, y=r * 3, z=i))
+                 for c in range(2) for r in range(2) for i in range(3)}
+        metadata = dict(files=files, microscope={"name": "test"})
+        path = os.path.join(scan, "uscan.json")
+        xystitch.write_json(path, metadata)
+        job = os.path.join(scan, "xystitch")
+        xystitch.init_job(job, xystitch.scan_inputs(image_dir), "test", {})
+        mapped = xystitch.read_json(os.path.join(job, "in", "uscan.json"))
+        self.assertEqual(xystitch.read_json(path), metadata)
+        self.assertEqual(mapped["microscope"], metadata["microscope"])
+        self.assertEqual(len(mapped["files"]), 4)
+        self.assertEqual(mapped["files"]["c001_r001.jpg"]["position"],
+                         dict(x=2, y=3))
+        tiles = set(mapped["files"])
+        self.assertIsNone(xystitch.processed_metadata(mapped, tiles))
+        files["c000_r000_is01.jpg"]["position"]["x"] = 0.1
+        self.assertIsNone(xystitch.processed_metadata(metadata, tiles))
+
     def test_no_tiles(self):
         os.makedirs(os.path.join(self.tmp, "empty"))
         with self.assertRaisesRegex(xystitch.XystitchError, "no tile"):
@@ -187,6 +209,25 @@ class TestLocal(XystitchTestCase):
         with open(self.xy_job, "w") as f:
             f.write("#!%s\nimport os, signal, sys, time\njob = sys.argv[2]\n%s"
                     % (sys.executable, code))
+
+    def test_rejection_explains_quality_stop(self):
+        self.write_xy_job("""
+import json
+os.mkdir(os.path.join(job, "out"))
+open(os.path.join(job, "out", "xysolve.json"), "w").write("{}")
+json.dump(dict(state="rejected", reasons=["18% > 15%"],
+               solve=dict(pairs_rejected=50, pairs_measured=278,
+                          tiles_predicted_only=2)),
+          open(os.path.join(job, "status.json"), "w"))
+sys.exit(1)
+""")
+        scan = os.path.join(self.tmp, "scan")
+        write_scan(scan)
+        with self.assertRaises(xystitch.StitchRejected) as caught:
+            xystitch.stitch_local(scan, xy_job=self.xy_job, log=self.log, poll=0.01)
+        for text in ("stopped before rendering", "18% > 15%", "50 of 278",
+                     "2 tiles", "xysolve.json"):
+            self.assertIn(text, str(caught.exception))
 
     def test_killed(self):
         self.write_xy_job("""

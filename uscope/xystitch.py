@@ -57,6 +57,10 @@ class XystitchError(Exception):
     pass
 
 
+class StitchRejected(XystitchError, RuntimeError):
+    """The solver completed but the project failed its quality checks."""
+
+
 def _bc():
     try:
         from uscope import config
@@ -183,6 +187,37 @@ def is_local_job(scan_dir):
     return os.path.exists(os.path.join(scan_dir, OUT_DIR, "job.json"))
 
 
+def processed_metadata(scan, tiles):
+    """Map raw stack/HDR/stabilization positions to the final tile names.
+
+    Only use unambiguous XY positions. Do not pick a frame arbitrarily if
+    the stage moved within a stack. Keep the original scan metadata intact.
+    """
+    files = scan.get("files")
+    if not isinstance(files, dict) or not tiles or tiles <= files.keys():
+        return None
+    positions = {}
+    for entry in files.values():
+        try:
+            key = (entry["col"], entry["row"])
+            xy = (entry["position"]["x"], entry["position"]["y"])
+            positions.setdefault(key, set()).add(xy)
+        except (KeyError, TypeError):
+            continue
+    mapped = {}
+    for name in tiles:
+        match = re.fullmatch(r"c(\d+)_r(\d+)\.[^.]+", name, re.I)
+        if not match:
+            return None
+        col, row = map(int, match.groups())
+        choices = positions.get((col, row))
+        if not choices or len(choices) != 1:
+            return None
+        x, y = next(iter(choices))
+        mapped[name] = dict(col=col, row=row, position=dict(x=x, y=y))
+    return dict(scan, files=mapped)
+
+
 def init_job(job_dir, inputs, name, options):
     """
     Same as xy-job init, but only with the files xystitch should see
@@ -190,7 +225,13 @@ def init_job(job_dir, inputs, name, options):
     """
     in_dir = os.path.join(job_dir, "in")
     os.makedirs(in_dir)
+    tiles = {n for n, _ in inputs if TILE_RE.fullmatch(n)}
     for n, fn in inputs:
+        if n == "uscan.json":
+            mapped = processed_metadata(read_json(fn, {}), tiles)
+            if mapped is not None:
+                write_json(os.path.join(in_dir, n), mapped)
+                continue
         os.symlink(os.path.realpath(fn), os.path.join(in_dir, n))
     write_json(
         os.path.join(job_dir, "job.json"), {
@@ -339,6 +380,23 @@ def stitch_local(image_dir,
     if state == "done" and rc == 0:
         log(f"xystitch: wrote {job_dir}/out")
         return status
+    if state == "rejected":
+        solve = status.get("solve") or {}
+        details = []
+        if "pairs_rejected" in solve and "pairs_measured" in solve:
+            details.append(f"{solve['pairs_rejected']} of {solve['pairs_measured']} "
+                           "measured overlaps rejected")
+        if solve.get("tiles_predicted_only"):
+            details.append(f"{solve['tiles_predicted_only']} tiles placed by prediction alone")
+        reason = "; ".join(status.get("reasons") or ["quality checks failed"])
+        details.insert(0, reason)
+        report = os.path.join(job_dir, "out", "xysolve.json")
+        if not os.path.isfile(report):
+            report = os.path.join(job_dir, STATUS_FN)
+        raise StitchRejected("xystitch stopped before rendering: " +
+                             "; ".join(details) +
+                             ". Check rejected overlaps for motion or repeated "
+                             f"patterns before retrying. Report: {report}")
     if state not in FINAL_STATES:
         status = dict(status,
                       state="failed",

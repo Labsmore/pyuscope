@@ -101,7 +101,8 @@ install_gst_plugin_toupcam() {
     git submodule init
     git submodule update --remote
     pushd gst-plugin-toupcam
-    ./install.sh
+    # Keep the plugin's uv run scripts independent of pyuscope's .venv.
+    UV_NO_PROJECT=1 ./install.sh
     popd
 }
 

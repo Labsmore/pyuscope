@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -237,7 +238,10 @@ def debian_architecture():
 
 
 def build_sdk_package(architecture):
+    # Reuse this builder's interpreter. The plugin scripts' uv run shebang
+    # would otherwise discover and sync the enclosing pyuscope project.
     command(
+        sys.executable,
         GST_PLUGIN_ROOT / "build_toupcamsdk_deb.py",
         "--architecture",
         architecture,
@@ -247,6 +251,7 @@ def build_sdk_package(architecture):
 
 def build_gst_package(engine, distribution, rebuild_images):
     args = [
+        sys.executable,
         GST_PLUGIN_ROOT / "build_distribution_debs.py",
         "--engine",
         engine,

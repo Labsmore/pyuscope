@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
@@ -39,14 +40,31 @@ def parse_args():
     return parser.parse_args()
 
 
-def run(*args, cwd=None, env=None):
-    print("+", " ".join(os.fspath(arg) for arg in args), flush=True)
-    subprocess.run(
-        [os.fspath(arg) for arg in args],
-        cwd=cwd,
-        env=env,
-        check=True,
-    )
+def run(*args, cwd=None, env=None, attempts=1):
+    for attempt in range(1, attempts + 1):
+        print("+", " ".join(os.fspath(arg) for arg in args), flush=True)
+        try:
+            subprocess.run(
+                [os.fspath(arg) for arg in args],
+                cwd=cwd,
+                env=env,
+                check=True,
+            )
+            return
+        except subprocess.CalledProcessError:
+            if attempt == attempts:
+                raise
+            # uv sync fetches git dependencies (e.g. pyrav4l2) over the
+            # network; unauthenticated fetches from shared CI runner IPs
+            # are rate-limited (HTTP 403) and other failures are often
+            # transient. Back off and try again.
+            delay = 10 * attempt
+            print(
+                f"Command failed (attempt {attempt}/{attempts}); "
+                f"retrying in {delay}s...",
+                flush=True,
+            )
+            time.sleep(delay)
 
 
 def require_commands(*commands):
@@ -250,6 +268,7 @@ def main():
             "pygame-ce",
             cwd=application_root,
             env=sync_environment,
+            attempts=3,
         )
         run(
             "/usr/bin/python3",

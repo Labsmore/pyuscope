@@ -1,0 +1,146 @@
+name: Build packages
+
+# Pushes to main and pull requests build (and upload artifacts) for every
+# supported distribution. Pushing a v* tag additionally publishes a release
+# containing all .deb packages and release bundles.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TOUPCAM_SDK_VERSION: "20261205"
+  TOUPCAM_SDK_URL: "https://www.touptekphotonics.com/downloads/beta/toupcamsdk.20261205.zip"
+  TOUPCAM_SDK_SHA256: "6288d2c87fe61b013c243df68ef00952bb361f0bb9e8740a912f8b87ffe06240"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Don't cancel a tag build/release in progress
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  sdk:
+    name: Fetch Toupcam SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore Toupcam SDK cache
+        id: sdk-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: gst-plugin-toupcam/toupcamsdk/toupcamsdk_${{ env.TOUPCAM_SDK_VERSION }}.zip
+          key: toupcamsdk-${{ env.TOUPCAM_SDK_VERSION }}-${{ env.TOUPCAM_SDK_SHA256 }}
+
+      - name: Download Toupcam SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p gst-plugin-toupcam/toupcamsdk
+          dest="gst-plugin-toupcam/toupcamsdk/toupcamsdk_${TOUPCAM_SDK_VERSION}.zip"
+          curl -fL --retry 3 -o "$dest.tmp" "$TOUPCAM_SDK_URL"
+          echo "$TOUPCAM_SDK_SHA256  $dest.tmp" | sha256sum -c -
+          python3 -m zipfile -t "$dest.tmp"
+          mv "$dest.tmp" "$dest"
+
+      - name: Save Toupcam SDK cache
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: gst-plugin-toupcam/toupcamsdk/toupcamsdk_${{ env.TOUPCAM_SDK_VERSION }}.zip
+          key: toupcamsdk-${{ env.TOUPCAM_SDK_VERSION }}-${{ env.TOUPCAM_SDK_SHA256 }}
+
+      - name: Verify Toupcam SDK
+        run: ls -lh gst-plugin-toupcam/toupcamsdk/toupcamsdk_${{ env.TOUPCAM_SDK_VERSION }}.zip
+
+  build:
+    name: Build ${{ matrix.distribution }}
+    needs: sdk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution:
+          - ubuntu26.04
+          - ubuntu24.04
+          - ubuntu22.04
+          - debian13
+          - debian12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Restore Toupcam SDK cache
+        uses: actions/cache/restore@v6
+        with:
+          path: gst-plugin-toupcam/toupcamsdk/toupcamsdk_${{ env.TOUPCAM_SDK_VERSION }}.zip
+          key: toupcamsdk-${{ env.TOUPCAM_SDK_VERSION }}-${{ env.TOUPCAM_SDK_SHA256 }}
+
+      - name: Verify tag matches pyproject version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [ "$tag_version" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pyproject version $version"
+            exit 1
+          fi
+
+      - name: Build ${{ matrix.distribution }} packages
+        run: |
+          python3 build_distribution_debs.py \
+            --engine docker \
+            --distribution ${{ matrix.distribution }} \
+            --output-dir dist
+
+      - name: Bundle packages
+        run: |
+          mkdir -p out
+          find dist -type f -name '*.deb' -exec cp -v {} out/ \;
+          find out -type f| sort
+
+      - name: Upload ${{ matrix.distribution }} packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: pyuscope-bundle-${{ matrix.distribution }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download all distribution artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+
+      - name: Flatten artifacts and generate checksums
+        run: |
+          mkdir -p release-assets-flat
+          find release-assets -type f -name '*.deb' \
+            -exec cp -v {} release-assets-flat/ \;
+          (cd release-assets-flat && sha256sum -- *.deb > SHA256SUMS)
+          ls -lh release-assets-flat
+
+      - name: Create release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          files: release-assets-flat/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+

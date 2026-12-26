@@ -1,20 +1,20 @@
-#!/usr/bin/env -S uv run --no-project
+#!/usr/bin/env python3
 """Build pyuscope Debian packages for supported distributions."""
 
 import argparse
-import io
 import os
 import platform
 import re
 import shutil
 import subprocess
-import tarfile
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
 CONTAINERFILE = ROOT / "deb.containerfile"
 GST_PLUGIN_ROOT = ROOT / "gst-plugin-toupcam"
+BUILD_BUNDLE = ROOT / "create_release_bundle.py"
 
 
 def pyuscope_version():
@@ -27,18 +27,6 @@ def pyuscope_version():
         raise SystemExit("Could not determine version from pyproject.toml")
     return match.group(1)
 
-
-def gst_plugin_version():
-    # Same source as gst-plugin-toupcam/build_deb.plugin_version()
-    configure_ac = (GST_PLUGIN_ROOT / "configure.ac").read_text()
-    match = re.search(
-        r"AC_INIT\(\s*\[toupcam\]\s*,\s*\[([^\]]+)\]\s*\)", configure_ac
-    )
-    if not match:
-        raise SystemExit(
-            "Could not determine plugin version from configure.ac"
-        )
-    return match.group(1)
 
 DISTRIBUTIONS = {
     "ubuntu26.04": "ubuntu:26.04",
@@ -176,17 +164,17 @@ def volume(path, container_path, read_only, use_selinux):
     return f"{path}:{container_path}:{options}"
 
 
-def build_distribution(
+def run_container_build(
     engine,
-    distribution,
     image,
-    output_dir,
-    cache_dir,
     container_platform,
+    command_args,
+    output_dir,
+    workdir="/src",
+    env_args=(),
+    extra_volumes=(),
 ):
     use_selinux = selinux_enabled()
-    distribution_cache_dir = cache_dir / distribution
-    distribution_cache_dir.mkdir(parents=True, exist_ok=True)
     args = [
         engine,
         "run",
@@ -195,206 +183,132 @@ def build_distribution(
         container_platform,
         "--env",
         "HOME=/tmp",
-        "--env",
-        "UV_CACHE_DIR=/uv-cache",
-        "--env",
-        "UV_LINK_MODE=copy",
-        "--volume",
-        volume(ROOT, "/src", True, use_selinux),
-        "--volume",
-        volume(output_dir, "/out", False, use_selinux),
-        "--volume",
-        volume(
-            distribution_cache_dir,
-            "/uv-cache",
-            False,
-            use_selinux,
-        ),
-        "--workdir",
-        "/src",
     ]
+    for extra in env_args:
+        args.extend(["--env", extra])
+    args.extend(["--volume", volume(ROOT, "/src", True, use_selinux)])
+    args.extend(["--volume", volume(output_dir, "/out", False, use_selinux)])
+    for host_path, container_path in extra_volumes:
+        args.extend(["--volume", volume(host_path, container_path, False, use_selinux)])
+    args.extend(["--workdir", workdir])
     if engine == "podman":
         args.extend(["--userns", "keep-id"])
     else:
         args.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
-    args.extend(
-        [
-            image,
-            "./build_deb.py",
-            "--distribution-tag",
-            distribution,
-            "--output-dir",
-            "/out",
-        ]
-    )
+    args.append(image)
+    args.extend(command_args)
     command(*args)
 
 
-def debian_architecture():
-    return subprocess.check_output(
-        ["dpkg", "--print-architecture"], text=True
-    ).strip()
-
-
-def build_sdk_package(architecture):
-    command(
-        GST_PLUGIN_ROOT / "build_toupcamsdk_deb.py",
-        "--architecture",
-        architecture,
-        cwd=GST_PLUGIN_ROOT,
+def build_distribution(
+    engine,
+    distribution,
+    image,
+    output_dir,
+    cache_dir,
+    container_platform,
+):
+    distribution_cache_dir = cache_dir / distribution
+    distribution_cache_dir.mkdir(parents=True, exist_ok=True)
+    run_container_build(
+        engine,
+        image,
+        container_platform,
+        ["./build_deb.py", "--distribution-tag", distribution, "--output-dir", "/out"],
+        output_dir,
+        workdir="/src",
+        env_args=("UV_CACHE_DIR=/uv-cache", "UV_LINK_MODE=copy"),
+        extra_volumes=((distribution_cache_dir, "/uv-cache"),),
     )
 
 
-def build_gst_package(engine, distribution, rebuild_images):
+def build_sdk_package(
+    engine,
+    image,
+    container_platform,
+    output_dir,
+    architecture,
+):
+    run_container_build(
+        engine,
+        image,
+        container_platform,
+        [
+            "python3",
+            "build_toupcamsdk_deb.py",
+            "--architecture",
+            architecture,
+            "--output-dir",
+            "/out",
+        ],
+        output_dir,
+        workdir="/src/gst-plugin-toupcam",
+    )
+
+
+def build_gst_package(engine, distribution, rebuild_images, output_dir):
     args = [
+        sys.executable,
         GST_PLUGIN_ROOT / "build_distribution_debs.py",
         "--engine",
         engine,
         "--distribution",
         distribution,
+        "--output-dir",
+        os.fspath(output_dir),
     ]
     if rebuild_images:
         args.append("--rebuild-images")
     command(*args, cwd=GST_PLUGIN_ROOT)
 
 
-def one_package(pattern, description):
-    matches = sorted(pattern.parent.glob(pattern.name))
+def create_release_bundle(
+    engine,
+    image,
+    container_platform,
+    output_dir,
+    distribution,
+    version,
+    architecture,
+):
+    run_container_build(
+        engine,
+        image,
+        container_platform,
+        [
+            "python3",
+            "create_release_bundle.py",
+            "--distribution",
+            distribution,
+            "--architecture",
+            architecture,
+            "--output-dir",
+            "/out",
+        ],
+        output_dir,
+        workdir="/src",
+    )
+    return output_dir / f"pyuscope_{version}+{distribution}_{architecture}.tar.gz"
+
+
+def built_architecture(output_dir, distribution, pyuscope_version_str):
+    """Derive the target architecture from the already-built pyuscope .deb."""
+    matches = sorted(
+        output_dir.glob(f"pyuscope_{pyuscope_version_str}+{distribution}_*.deb")
+    )
     if not matches:
-        raise SystemExit(f"Could not find {description}: {pattern}")
+        raise SystemExit(f"Could not find the built pyuscope package in {output_dir}")
     if len(matches) > 1:
         raise SystemExit(
-            f"Found multiple candidates for {description}: "
+            "Found multiple candidates for the pyuscope package: "
             + ", ".join(os.fspath(match) for match in matches)
         )
-    return matches[0]
-
-
-def package_field(package, field):
-    value = subprocess.check_output(
-        ["dpkg-deb", "--field", package, field],
-        text=True,
-    ).strip()
-    return value or "unknown"
-
-
-def create_release_bundle(output_dir, distribution, architecture):
-    # Match the exact versions just built: dist/ may hold packages from
-    # earlier versions and a wildcard would be ambiguous
-    pyuscope_deb = one_package(
-        output_dir
-        / f"pyuscope_{pyuscope_version()}+{distribution}_{architecture}.deb",
-        "pyuscope package",
-    )
-    gst_version = gst_plugin_version()
-    sdk_directories = sorted(
-        (GST_PLUGIN_ROOT / "dist").glob("toupcamsdk_*")
-    )
-    candidates = []
-    for sdk_directory in sdk_directories:
-        gst_packages = list(
-            sdk_directory.glob(
-                f"gstreamer1.0-toupcam_{gst_version}+{distribution}_{architecture}.deb"
-            )
-        )
-        sdk_packages = list(
-            sdk_directory.glob(f"toupcamsdk_*_{architecture}.deb")
-        )
-        if len(gst_packages) == 1 and len(sdk_packages) == 1:
-            candidates.append((gst_packages[0], sdk_packages[0]))
-    if len(candidates) != 1:
-        raise SystemExit(
-            "Expected exactly one matching GStreamer/SDK package pair for "
-            f"{distribution} {architecture}, found {len(candidates)}"
-        )
-    gst_deb, sdk_deb = candidates[0]
-    git_commit = package_field(pyuscope_deb, "X-Git-Commit")
-    git_tag = package_field(pyuscope_deb, "X-Git-Tag")
-    git_branch = package_field(pyuscope_deb, "X-Git-Branch")
-    git_dirty = package_field(pyuscope_deb, "X-Git-Dirty")
-    sdk_version = package_field(sdk_deb, "Version")
-    build_os = package_field(pyuscope_deb, "X-Build-OS")
-
-    bundle_path = pyuscope_deb.with_suffix(".tar.gz")
-    if bundle_path.exists():
-        bundle_path.unlink()
-    bundle_directory = bundle_path.name[: -len(".tar.gz")]
-    install_script = """#!/usr/bin/env bash
-set -euo pipefail
-
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-
-shopt -s nullglob
-packages=(./*.deb)
-if ((${#packages[@]} == 0)); then
-    echo "No .deb packages found next to install.sh" >&2
-    exit 1
-fi
-
-if ((EUID == 0)); then
-    sudo_command=()
-elif command -v sudo >/dev/null 2>&1; then
-    sudo_command=(sudo)
-else
-    echo "Run this script as root or install sudo" >&2
-    exit 1
-fi
-
-"${sudo_command[@]}" apt-get update
-"${sudo_command[@]}" apt-get install -y --reinstall "${packages[@]}"
-"""
-    readme = f"""# pyuscope {pyuscope_deb.name}
-
-This release bundle contains pyuscope, the Toupcam SDK, and the matching
-GStreamer Toupcam plugin for {distribution} ({architecture}).
-
-## Installation
-
-Extract this archive, enter the extracted directory, and run:
-
-    ./install.sh
-
-Alternatively, install all packages manually with APT:
-
-    sudo apt update
-    sudo apt install --reinstall ./*.deb
-
-APT installs the local packages and downloads their system dependencies.
-Using `dpkg -i` directly is not recommended because dpkg does not resolve
-dependencies.
-
-## Build information
-
-- Git hash: `{git_commit}`
-- Git tag: `{git_tag}`
-- Branch: `{git_branch}`
-- Git dirty: `{git_dirty}`
-- Toupcam SDK version: `{sdk_version}`
-- Architecture: `{architecture}`
-- Build OS: {build_os}
-"""
-    with tarfile.open(bundle_path, "w:gz") as archive:
-        readme_bytes = readme.encode()
-        readme_info = tarfile.TarInfo(f"{bundle_directory}/README.md")
-        readme_info.size = len(readme_bytes)
-        readme_info.mode = 0o644
-        archive.addfile(readme_info, io.BytesIO(readme_bytes))
-        install_bytes = install_script.encode()
-        install_info = tarfile.TarInfo(f"{bundle_directory}/install.sh")
-        install_info.size = len(install_bytes)
-        install_info.mode = 0o755
-        archive.addfile(install_info, io.BytesIO(install_bytes))
-        archive.add(
-            ROOT / "VERSION.md",
-            arcname=f"{bundle_directory}/VERSION.md",
-        )
-        for package in (pyuscope_deb, gst_deb, sdk_deb):
-            archive.add(
-                package,
-                arcname=f"{bundle_directory}/{package.name}",
-            )
-    print(f"Built release bundle {bundle_path}")
-    return bundle_path
+    # pyuscope_<version>+<distribution>_<architecture>.deb
+    try:
+        suffix = matches[0].stem.split("+", 1)[1]
+        return suffix.rsplit("_", 1)[1]
+    except IndexError:
+        raise SystemExit(f"Could not determine architecture from {matches[0]}")
 
 
 def main():
@@ -406,17 +320,17 @@ def main():
     cache_dir = ROOT / ".deb-build-cache" / "uv"
     output_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    architecture = debian_architecture()
 
     print(f"Container engines: {', '.join(engines)}")
     print(f"Container platform: {container_platform}")
     print(f"Output directory: {output_dir}")
-    print("\n=== Building Toupcam SDK package ===", flush=True)
-    build_sdk_package(architecture)
 
     bundles = []
+    sdk_built = False
     for distribution in distributions:
         print(f"\n=== Building {distribution} ===", flush=True)
+        image = None
+        engine = None
         for engine_index, engine in enumerate(engines):
             try:
                 image = build_image(
@@ -443,15 +357,31 @@ def main():
                     f"{engines[engine_index + 1]}",
                     flush=True,
                 )
-        print(
-            f"\n=== Building GStreamer package for {distribution} ===",
-            flush=True,
-        )
-        build_gst_package(args.engine, distribution, args.rebuild_images)
+                image = None
+        if image is None:
+            raise RuntimeError(f"Failed to build image/build for {distribution}")
+
+        architecture = built_architecture(output_dir, distribution, pyuscope_version())
+
+        if not sdk_built:
+            print(
+                "\n=== Building Toupcam SDK package (inside the builder image) ===",
+                flush=True,
+            )
+            build_sdk_package(engine, image, container_platform, output_dir, architecture)
+            sdk_built = True
+
+        print(f"\n=== Building GStreamer package for {distribution} ===", flush=True)
+        build_gst_package(engine, distribution, args.rebuild_images, output_dir)
+
         bundles.append(
             create_release_bundle(
+                engine,
+                image,
+                container_platform,
                 output_dir,
                 distribution,
+                pyuscope_version(),
                 architecture,
             )
         )

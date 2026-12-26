@@ -22,7 +22,12 @@ camera settings, same exposure), then compare the run directories with
 ## Comprehensive 20× test and PDF reports
 
 In **Expert → Objective eval**, enter the installed objective's label, serial,
-magnification and rated NA. Select the matching 20× motion profile. For the
+magnification and rated NA. Use **Run notes** for optional setup details,
+observations or deviations. Review the remembered text before starting.
+Notes are saved in the manifest under objective.notes, printed with each
+run in both PDFs and exported as run_notes in CSV and JSON.
+
+Select the matching 20× motion profile. For the
 **Comprehensive MR400 test (20×)** use the locked slide, nominally aligned
 with the stage, with the small dot toward positive X. Teach the fine division
 and both dot centers on the MR400 panel. Keep the same registration when
@@ -59,7 +64,7 @@ The preset combines these steps in one run directory.
 
 Successful capture returns to the origin at the reference Z. Stop never
 issues a return move. The stationary-only preset remains Z-only. Allow
-extra time at the end for image analysis and PDF creation.
+extra time at the end for image analysis, PDF creation and XZ compression.
 
 ### Outputs
 
@@ -69,6 +74,25 @@ stopped acquisition gets a status page. A successful analysis also writes
 `diagnostics.json`. Check the warnings and frame counts. The CSV uses one
 row per run. Full curves and controls are in JSON. Existing captures stay
 unchanged when regenerating reports. Use `--force` if images were replaced.
+
+Each individual or comparison PDF export also writes a sibling archive
+named `<output-directory>.tar.xz`. It contains the complete output directory
+under its original name. The default individual archive includes all
+acquisitions, including rejected frames. A comparison archive includes the
+comparison outputs only. Source runs remain separate. With `-o`, choose a
+dedicated directory because everything already in it will also be archived.
+Rebuilding replaces the archive only after compression succeeds. Failed and
+stopped runs include their status PDF and any partial data. Allow space for
+roughly another copy of the run because the PNGs are already compressed.
+Use a trailing slash in shell globs to select directories only.
+
+The first comparison page groups field medians, center and repeat results,
+the lowest measured site, available corner median, and NA estimates. For
+each run, check **Measurement conditions** for recorded settings and the
+full warnings. **Resolution** shows the center response and MTF50 through
+focus where available. Response plots use the median of accepted sector
+curves through Nyquist. The numerical MTF50 is the median of the sector
+crossings. The methods appendix describes the calculations and limitations.
 
 ```sh
 # Compare finished directories with the reference first
@@ -86,7 +110,14 @@ figures, `comparison.csv` and `comparison.json`. The comparison table, charts an
 evidence show the complete input set together. Numbers follow input order,
 with 01 as the reference. The key under the table and charts maps numbers
 to objectives. Comparison pages widen as needed. Individual pages stay A4.
-A dash or N/A indicates a missing or rejected measurement. Links in the optional supplements file use the campaign schema
+Each dot report has a **Measurement coverage** page with counts by metric
+and reasons for missing or partial fits. In the comparison, XY means a
+different starting position, REG a setup mismatch, REF insufficient reference
+or paired data, MOT unstable captures, Z inadequate focus coverage and FIT
+a failed fit. A dash or N/A means unavailable. See `field_issues` in the
+CSV and JSON exports for the site details.
+
+Links in the optional supplements file use the campaign schema
 below. Only exact run paths with a matching serial can be linked. An
 unserialized repeat grid must record the same objective label and
 `config.parent_run_id` equal to the source run ID. A
@@ -101,9 +132,17 @@ plain-text and CSV tables.
 - Circular MTF50 uses the selected focus frame at each accepted site.
   Peak MTF50 maximizes over Z as a sensitivity check. A difference may
   indicate focus-selection bias. The latter measurement can favor noise.
+- Red, green and blue circular MTF50 use the same gray-selected frame
+  at each site. Each channel gets its own dot fit. The run summary gives
+  the center and the median across available sites for each channel,
+  excluding the return visit. Missing fits are omitted per channel. The
+  comparison table lists field medians in cycles/pixel. Physical values
+  require a validated scale. Per-site values are in diagnostics.json.
+  These are camera channels with overlapping spectral responses. They
+  are not monochromatic measurements or independently refocused results.
 - Opposing dot arcs measure focus in X and Y using second differences.
-  Each fit must have adequate Z coverage, a bracketed peak and adjacent
-  samples. The independent green-channel result reduces sensitivity to
+  Each fit needs adequate Z coverage and samples on both sides of
+  its peak. The coverage page flags splits based on partial curves. The independent green-channel result reduces sensitivity to
   interchannel registration. Crosshair split is the difference of the
   vertical and horizontal line medians after fitting and removing a plane.
 - Red minus blue shifts come from fitting the first angular harmonic to
@@ -117,8 +156,8 @@ plain-text and CSV tables.
   proxies from matched 3 × 3 field sites. Both proxies must be available.
   NA error equals estimated NA minus rated NA. Percentage error divides
   this difference by the rating and multiplies by 100. Without a rating,
-  both error fields stay blank. The reference sets the scale, so its zero
-  error is by construction. These estimates describe system performance.
+  both error fields stay blank. The reference sets the scale. Its NA error is N/A in the PDF,
+  blank in CSV and null in JSON. These estimates describe system performance.
   They do not directly measure aperture. Effective magnification assumes the
   reference magnification. The camera footprint is not a field number.
   Missing distortion fits stay blank. Directional splits and color shifts
@@ -233,20 +272,34 @@ starts at center and ends with an independent center sweep. Fixed and sweep
 images are taken in triplets. The maximum pairwise displacement of fitted
 centers must be at most **Max motion** (default 5 pixels). A lost dot,
 excess motion or a focus score span above 50% of the triplet median
-triggers one retry after a half-second pause. The median focus frame from a passing
-triplet enters the analysis. All triplet frames are saved, including rejected
+triggers a retry after a half-second pause. **Stability timeout (s)**
+(`stability_timeout_s`, default 30, range 0–300) gives each grid visit
+an extra retry budget after those two attempts. It is shared by the fixed
+frame, all Z levels and any repeat sweep at that site. The return to center
+is a separate visit. Zero restores the original two attempts per capture.
+Extra waits increase from one second to three seconds. The budget counts
+extra waits, capture and saving time. A triplet already underway can finish.
+The stopwatch does not limit the normal acquisition or full sweep retry.
+The median focus frame from a passing triplet enters the analysis. All triplet frames are saved, including rejected
 ones (`step=burst` for unselected frames, `source_step` identifies the visit).
 A failed Z retry omits that sample. A usable sweep needs at least five
 distinct positions, at least 75% of the planned positions (13 of 17 in
-the preset), a bracketed half-height peak and both immediate Z neighbors of
-the sampled maximum.
+the preset) and both immediate Z neighbors of the sampled maximum. Width
+requires both half-height crossings. If a crossing is missing, a strict
+local peak with a fitted vertex between its neighbors can still support
+focus position, MTF, drift and directional split. Width stays blank. Check
+the coverage page and the curves before interpreting partial results.
+Verify Z clearance before widening a sweep. The job never extends travel
+in response to a partial fit.
 
 **Reacquire incomplete sweeps once** is enabled by the dot preset. Reselect
 the preset or check the box when loading an older configuration. If the
-fixed triplet fails twice or the focus curve fails review, the stage returns
-to the starting Z, waits one second and repeats the entire site once at
-the same XY. The first attempt stays on disk (previously selected frames
-become `step=superseded`). Analysis uses only the replacement attempt.
+fixed frame exhausts its retries, the focus peak fails review or its width
+is missing, the stage returns to the starting Z, waits one second and
+repeats the entire site once at the same XY. If the first pass had a usable
+peak and the repeat still lacks a width, the first pass stays selected.
+Frames from the unused pass stay on disk as `step=superseded`. Analysis
+never combines samples across passes.
 The return visit uses `step=center_repeat` and never counts twice in field
 statistics. If either center sweep fails review, the drift estimate is
 omitted. Motion checks can miss blur within an exposure or gradual drift.
@@ -542,11 +595,15 @@ A report with scale warnings cannot supply physical MTF or magnification.
 Field width and height use the two individual ruler scales and the saved
 crop. These describe camera coverage only.
 
-Use matched 3×3 dot acquisitions at the same registered position with locked
-exposure. The campaign checks the microscope, motion settings, imager,
-grid extent and sampling step. Each column reports its own valid-site
-medians. For the NA proxies at least five sites including the center must
-pass in both runs. Multiply the reference NA by the median paired ratio
+Use matched 3×3 dot acquisitions with locked exposure. The campaign
+checks the microscope, motion settings, imager, target, grid extent and
+sampling step. Different starting XY coordinates are permitted for NA
+only when both MR400 runs have a measured 70 µm dot check, a center and
+a successful XY probe. A shifted start still withholds the provisional
+parfocal delta. Each column reports its own valid-site medians. Each NA
+proxy independently requires five shared measurements including center.
+The MTF proxy requires both ruler scales. The combined estimate and
+error require both proxies. Multiply the reference NA by the median paired ratio
 of physical MTF50, or by the median square root of the reference/test
 focus-width ratio. Optical transfer, motion and processing all affect these
 estimates. They are diagnostic and never written to the objective database.

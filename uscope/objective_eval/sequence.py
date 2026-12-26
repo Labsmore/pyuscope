@@ -28,6 +28,7 @@ DEFAULT_CONFIG = {
     "flat_grid": False,
     "motion_limit_px": 5.0,
     "retry_sweeps": False,
+    "stability_timeout_s": 30,
     # Slide feature the grid / center / clear steps are built around
     "primary": "div_0p01mm",
     "center_n": 3,
@@ -75,6 +76,9 @@ def normalize_config(config):
     dx, dy = ret["clear_offset_mm"]
     ret["clear_offset_mm"] = [float(dx), float(dy)]
     ret["motion_limit_px"] = float(ret["motion_limit_px"])
+    ret["stability_timeout_s"] = int(ret["stability_timeout_s"])
+    if not 0 <= ret["stability_timeout_s"] <= 300:
+        raise ValueError("Stability timeout must be between 0 and 300 seconds")
     ret["stationary_attempts"] = int(
         ret.get("stationary_attempts", 4 if ret["comprehensive"] else 2))
     if not 1 <= ret["stationary_attempts"] <= 5:

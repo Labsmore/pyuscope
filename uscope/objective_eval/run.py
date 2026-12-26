@@ -50,7 +50,7 @@ def _output_path(root, label):
     base = "%s_%s" % (datetime_file_str(), label)
     path = Path(root) / base
     i = 1
-    while path.exists():
+    while path.exists() or path.with_name(path.name + '.tar.xz').exists():
         i += 1
         path = Path(root) / ("%s_%u" % (base, i))
     return path

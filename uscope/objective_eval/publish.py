@@ -8,11 +8,14 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from PIL import Image
 from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4
+from reportlab.lib.textsplit import wordSplit
 from reportlab.lib.utils import ImageReader, simpleSplit
 from reportlab.pdfgen import canvas
 
 from uscope.objective_eval import plots, results
+from uscope.objective_eval.archive import archive_directory
 from uscope.objective_eval.run import comparison_path
+from uscope.objective_eval.diagnostics import MTF_CHANNELS
 
 W, H = A4
 INK = '#153147'
@@ -29,6 +32,36 @@ def fmt(value, digits=2):
     if value is None: return '—'
     if isinstance(value, str): return value
     return f'{value:.{digits}f}'
+
+
+def missing_code(q, key):
+    """Give a short reason in narrow comparison cells when known."""
+    if key in ('na_error', 'na_error_pct') and q.code == '01':
+        return 'N/A'
+    if key == 'parfocal_um' and q.row.get('registration_match') is False:
+        return 'XY'
+    if key in ('estimated_na', 'na_error', 'na_error_pct',
+               'na_mtf_proxy', 'na_width_proxy'):
+        if q.row.get('paired_sites') is None:
+            return 'REG'
+        if key in ('na_error', 'na_error_pct') and not q.row.get('rated_na'):
+            return '—'
+        return 'REF'
+    problems = getattr(q, 'problems', {})
+    if key == 'green_split_um':
+        reason = next((v for k, v in problems.items() if k.endswith(' green')), '')
+    elif key in ('center_mtf50', 'width_um', 'return_mtf50', 'drift_um', 'parfocal_um'):
+        n = getattr(q, 'cfg', {}).get('grid_n', 3) // 2
+        reason = problems.get(f'x{n}y{n}', '')
+        if key in ('return_mtf50', 'drift_um', 'parfocal_um'):
+            reason = problems.get('return') or reason
+    else:
+        return '—'
+    if not reason or reason == 'missing sweep':
+        return '—'
+    if 'stable' in reason:
+        return 'MOT'
+    return 'FIT' if 'fit failed' in reason else 'Z'
 
 
 def title(item):
@@ -83,6 +116,9 @@ class Book:
     def start(self, section, heading, sub, width=BODY):
         if self.page: self.c.showPage()
         self.page += 1
+        bookmark = f'page{self.page}'
+        self.c.bookmarkPage(bookmark)
+        self.c.addOutlineEntry(f'{section}  /  {heading}', bookmark)
         self.body = width
         self.c.setPageSize((width + 2 * M, H))
         self.box(M, 26, 22, 4, TEAL)
@@ -141,9 +177,8 @@ class Book:
         dot = q.cfg.get('dot_mode')
         stack = q.a.get('stationary')
         stats = [('RATED NA', fmt(r['rated_na'])),
-                 ('MTF50   /   CY/PX',
-                  fmt(r['mtf50_cy_px'] or r['center_mtf50'] or r['edge_mtf50'],
-                      3)), ('FOCUS WIDTH   /   µm', fmt(r['width_um']))]
+                 ('FIELD MEDIAN MTF50   /   CY/PX', fmt(r['mtf50_cy_px'], 3)),
+                 ('FOCUS FWHM   /   µm', fmt(r['width_um']))]
         if stack and not dot:
             stats = [('RATED NA', fmt(r['rated_na'])),
                      ('GRID RMS   /   µm', fmt(r['grid_rms_um'])),
@@ -172,16 +207,21 @@ class Book:
             ('Ruler scale (µm/px)', fmt(r['scale_um_px'], 5)),
             ('Field of view (µm)', fmt(r['field_width_um'], 1) + ' × ' +
              fmt(r['field_height_um'], 1)),
-            ('Circular MTF50 (lp/mm)', fmt(r['mtf50_lp_mm'], 0)),
-            ('Green MTF50 (cy/px)', fmt(r['green_mtf50'], 3)),
+            ('Field median MTF50 (lp/mm)', fmt(r['mtf50_lp_mm'], 0)),
+            ('Field MTF50 R / G / B (cy/px)',
+             ' / '.join(fmt(r[ch + '_mtf50'], 3) for ch in MTF_CHANNELS)),
+            ('Field MTF50 R / G / B (lp/mm)',
+             ' / '.join(fmt(r[ch + '_mtf50_lp_mm'], 0) for ch in MTF_CHANNELS)),
+            ('Center MTF50 R / G / B (cy/px)',
+             ' / '.join(fmt(r['center_' + ch + '_mtf50'], 3) for ch in MTF_CHANNELS)),
             ('Center drift (µm)', fmt(r['drift_um'])),
-            ('Crosshair split (µm)', fmt(r['grid_split_um'])),
+            ('Crosshair V - H focus (µm)', fmt(r['grid_split_um'])),
             ('Vertical red - blue (px)', fmt(r['rb_vertical_px'])),
             ('Accepted field sites',
              fmt(r['accepted_sites'], 0) + ' / ' + fmt(r['planned_sites'], 0))
         ]
         for i, (name, value) in enumerate(rows):
-            y = 193 + 20 * i
+            y = 193 + 17 * i
             self.text(251, y, name, 9.5, GRAY)
             self.text(W - M, y, value, 10, INK, True, right=True)
             self.box(251, y + 5, W - M - 251, .6)
@@ -198,7 +238,7 @@ class Book:
                 ('Accepted crosshair levels', fmt(r['grid_accepted'], 0))
             ]
             self.table(416, ['Measurement', 'Result'], generic, 24)
-        self.text(M, 616, 'Acquisition quality', 14, INK, True)
+        self.text(M, 604, 'Findings and acquisition checks', 13, INK, True)
         facts = [
             '%s   /   %s × %s px before crop   /   Z step %s µm   /   sweep ±%s µm'
             % (im.get('source', 'Camera'), im.get('width', '—'),
@@ -212,15 +252,38 @@ class Book:
                 (fmt(r['rejected_bursts'], 0), fmt(r['max_motion_px']),
                  fmt(q.cfg.get('motion_limit_px')), fmt(r['field_range_um'])))
         for i, line in enumerate(facts):
-            self.text(M, 637 + i * 17, line, 9.5, GRAY, width=BODY)
-        self.para(
-            678, ' '.join(q.notes) or
-            'No acquisition warnings from the recorded checks. This is an imaging-system measurement.',
-            9.5, RUST if q.notes else GRAY, 5)
+            self.text(M, 620 + i * 13, line, 9.5, GRAY, width=BODY)
+        notes = []
+        for paragraph in r['run_notes'].splitlines():
+            for line in simpleSplit(paragraph, 'Helvetica', 9.5, BODY - 58) or ['']:
+                if line:
+                    notes.extend(part for _, part in wordSplit(
+                        line, BODY - 58, 'Helvetica', 9.5))
+                else:
+                    notes.append('')
+        if notes:
+            self.text(M, 650, 'Run notes', 9.5, TEAL, True)
+            self.text(M + 58, 650, notes[0], 9.5)
+            if len(notes) == 2:
+                self.text(M + 58, 663, notes[1], 9.5)
+            elif len(notes) > 2:
+                self.text(M + 58, 663, 'Full notes on the next page.', 9, TEAL)
+        findings = []
+        if r.get('na_error_pct') is not None and getattr(q, 'code', '') != '01':
+            findings.append('Estimated NA %s, signed error %+.1f%% relative to rating.' %
+                            (fmt(r['estimated_na'], 3), r['na_error_pct']))
+        if r.get('worst_mtf50') is not None:
+            findings.append('Lowest site MTF50 %s cy/px across %d usable sites.' %
+                            (fmt(r['worst_mtf50'], 3), r['mtf_sites']))
+        self.para(682, ' '.join(findings), 9.5, INK, 2)
+        actions = [note for note in q.notes if 'Check ' in note or 'Confirm ' in note]
+        self.para(712, ' '.join(actions[:2] or q.notes[:1])
+                  if q.notes else 'No warnings from the recorded checks.', 9.5,
+                  RUST if q.notes else GRAY, 2)
         self.text(
             M,
             750,
-            'Peak MTF50 across Z   %s cy/px     /     Axial R-B   %s µm     /     Distortion k1   %s'
+            'Median peak MTF50 across Z   %s cy/px     /     Axial R-B   %s µm     /     Distortion k1   %s'
             % (fmt(r['peak_mtf50'], 3), fmt(
                 r['axial_rb_um']), fmt(r['distortion_k1'], 4)),
             9,
@@ -229,8 +292,178 @@ class Book:
         self.text(M, 764, 'RUN    ' + r['run_id'], 8, GRAY, width=BODY)
         self.text(
             M, 777,
-            'Reported NA is the entered rating. Camera coverage does not determine objective field number.',
+            'See Measurement conditions for all checks. Rated NA comes from the run record.',
             9, GRAY)
+
+        if len(notes) > 2:
+            for offset in range(0, len(notes), 48):
+                self.start('Run notes', run_title(q), r['run_id'])
+                for i, line in enumerate(notes[offset:offset + 48]):
+                    self.text(M, 119 + 14 * i, line, 9.5)
+
+    def conditions(self, q):
+        m, r = q.m, q.row
+        im = m.get('imager') or {}
+        props = im.get('properties') or {}
+        crop = im.get('crop') or {}
+        cfg = q.cfg
+        self.start('Measurement conditions', run_title(q),
+                   'Recorded at acquisition    /    Camera controls use device units unless labeled.')
+
+        def value(v):
+            return '—' if v is None else str(v)
+
+        def pair(a, b):
+            return f'{a} × {b}' if a and b else '—'
+
+        def controls(*names):
+            return ' / '.join(value(props.get(k)) for k in names)
+
+        size = next((rec for rec in q.run.captures()
+                     if rec['step'] in ('center', 'reference', 'grid', 'clear')
+                     and not rec.get('crop_origin')), None)
+        actual = '—'
+        if size:
+            with Image.open(q.run.abspath(size)) as frame:
+                actual = pair(*frame.size)
+        rows = [
+            ('Microscope / serial', ' / '.join(value((m.get('microscope') or {}).get(k))
+                                               for k in ('model', 'serial'))),
+            ('Target / feature', ' / '.join([value((m.get('slide') or {}).get('target')),
+                                             value(cfg.get('primary'))])),
+            ('Camera source / format', ' / '.join(value(im.get(k)) for k in ('source', 'pixel_format'))),
+            ('Native / selected size (px)', pair(im.get('native_width'), im.get('native_height'))
+             + ' / ' + pair(im.get('width'), im.get('height'))),
+            ('Crop L / R / T / B (px)', ' / '.join(value(crop.get(k)) for k in ('left', 'right', 'top', 'bottom'))),
+            ('Stored full frame (px)', actual),
+            ('Exposure / automatic', value(im.get('exposure')) + ' / ' + value(im.get('auto_exposure'))),
+            ('Camera gain / software gain', controls('Gain') + ' / ' + value(im.get('software_gain'))),
+            ('Gamma / sharpness / contrast', controls('Gamma', 'Sharpness', 'Contrast')),
+            ('White balance temperature / auto', controls('White Balance Temperature', 'Auto White Balance Temperature')),
+            ('Software white balance gains', value(im.get('white_balance_gains'))),
+            ('Grid / actual half-field fraction', pair(cfg.get('grid_n'), cfg.get('grid_n')) +
+             ' / ' + fmt((m.get('field') or {}).get('grid_extent')) if 'grid' in cfg.get('steps', []) else '—'),
+            ('Z step / sweep half-range (µm)', fmt(cfg.get('z_step_um'), 3) + ' / ' + fmt(cfg.get('z_range_um'))),
+            ('Stage Z increment (µm)', fmt((((m.get('motion') or {}).get('epsilon') or {}).get('z') or 0) * 1000 or None, 3)),
+            ('Settling (s) / motion limit (px)', value(m.get('tracking_settle_s')) + ' / ' + value(cfg.get('motion_limit_px'))),
+            ('Acquisition duration (s)', fmt(m.get('seconds'), 1)),
+            ('Acquisition software', value((m.get('pyuscope') or {}).get('description'))),
+            ('Analysis / diagnostic versions', value(q.a.get('analysis_version')) + ' / ' +
+             value(q.d.get('stamp', {}).get('version')))]
+        y = self.table(107, ['Setting', 'Recorded value'], rows, 19, first=205)
+        self.text(M, y + 25, 'Interpreting this run', 13, INK, True)
+        y = self.para(y + 45, 'A dash indicates an unavailable setting. Processing can alter edge contrast. '
+                      'These records do not establish which corrections ran on each frame.', 9.5)
+        if r.get('run_notes'):
+            self.text(M, y + 15, 'Operator notes are on the run summary.', 9.5, TEAL)
+            y += 16
+        self.text(M, y + 24, 'Acquisition and analysis checks', 12, INK, True)
+        y += 44
+        for note in q.notes or ['No warnings from the recorded checks.']:
+            for line in simpleSplit(note, 'Helvetica', 9.5, BODY):
+                if y > 778:
+                    self.start('Measurement conditions', run_title(q), 'Checks continued')
+                    y = 116
+                self.text(M, y, line, 9.5, GRAY)
+                y += 14
+
+    def methods(self):
+        self.start('Methods', 'How to read the measurements',
+                   'Interpretation guide    /    Applies to the measurements available in this report.')
+        entries = [
+            ('Measured sharpness', 'MTF50 is the frequency where normalized contrast transfer falls to half. '
+             'The circular method fits a bright dot and measures its edge in 16 sectors. At least eight must pass. '
+             'The site result is the median of their 50% crossings. The system includes the camera, lighting and target.'),
+            ('Field and color', 'Each site uses the captured image with the highest accepted grayscale focus score. '
+             'Red, green and blue use this same frame. Field medians exclude the return visit. Corner medians and minima '
+             'use available sites only. These summaries describe local focus across the sampled region.'),
+            ('Derived scale and magnification', 'Ruler spacing gives object scale in µm per output pixel. '
+             'Multiply cycles/pixel by 1,000 and divide by that scale for line pairs/mm. Reference-scaled magnification '
+             'uses the nominal magnification of run 01 times the ratio of reference scale to test scale.'),
+            ('Focus and repeatability', 'FWHM is the full width of the focus score at half its height above baseline. '
+             'A supported peak can survive without a width. The center repeat checks drift. Field Z range includes '
+             'stage tilt and drift. Crosshair focus compares vertical and horizontal arms after removing a plane.'),
+            ('Estimated and rated NA', 'Rated NA comes from the run record. MTF-equivalent NA scales the reference rating '
+             'by the median matched physical MTF50 ratio. Width-equivalent NA uses the square root of the inverse width '
+             'ratio at each matched site. Each requires five shared sites including the center on the 3 × 3 grid.'),
+            ('Comparison limits', 'The combined estimate averages both estimates. Signed error is estimate minus rating. '
+             'NA error is N/A for run 01 because it sets the reference scale. Aberrations, processing or pupil fill can '
+             'lower the estimates. They do not independently measure the physical aperture.'),
+            ('Provisional parfocal offset', 'The offset is the test minus reference mean center Z, using first and repeat '
+             'visits. Changed starting XY suppresses it. Verify that the stage datum and target mounting remained stable. '
+             'A single run cannot establish absolute parfocal distance.'),
+            ('Quality checks', 'Read coverage alongside any summary. Burst rejection indicates instability during capture. '
+             'An unusual focus split or color offset merits a repeat after checking seating and alignment. Flat spread '
+             'compares shading before and after a trial correction. No calibration is installed by the test.')]
+        y = 117
+        for heading, body in entries:
+            self.text(M, y, heading, 12, TEAL, True)
+            y = self.para(y + 18, body, 10, INK, 6) + 20
+
+    def transfer(self, q):
+        r = q.row
+        self.start('Resolution', run_title(q),
+                   'Camera channels at the same selected focus    /    Spatial frequencies in cycles per output pixel')
+        self.chart(plots.transfer, q, 'transfer', 112)
+        self.para(316, 'Curves show the median response across accepted sectors at each frequency. '
+                  'The reported MTF50 takes the median of individual crossings. The two need not coincide. '
+                  'Through-focus points show measurements at captured Z levels.', 9.5)
+        rows = [('Combined', fmt(r['center_mtf50'], 4), fmt(r['mtf50_cy_px'], 4),
+                 fmt(r['mtf50_lp_mm'], 1), str(r['mtf_sites']))]
+        for ch in MTF_CHANNELS:
+            key = ch + '_mtf50'
+            rows.append((ch.capitalize(), fmt(r['center_' + key], 4), fmt(r[key], 4),
+                         fmt(r[key + '_lp_mm'], 1), str(r[key + '_sites'])))
+        self.table(374, ['Signal', 'Center (cy/px)', 'Field (cy/px)', 'Field (lp/mm)', 'Sites'],
+                   rows, 22, first=120)
+        self.text(M, 518, 'Field variation', 13, INK, True)
+        self.table(534, ['Combined signal', 'MTF50 (cy/px)'], [
+            ('Lowest accepted site', fmt(r['worst_mtf50'], 4)),
+            ('Median of available corners', fmt(r['corner_mtf50'], 4)),
+            ('Center repeat', fmt(r['return_mtf50'], 4)),
+            ('Median of through-focus maxima', fmt(r['peak_mtf50'], 4))], 21)
+        self.para(666, 'The maximum through focus selects the largest MTF50 in each sweep and can favor noise. '
+                  'Field results instead select focus by the grayscale focus score. A missing center fit can leave '
+                  'the initial center median as a fallback in the combined row.', 10)
+        self.para(729, 'Use the field maps to locate weak regions. A color difference can arise from focus, '
+                  'lighting, sensor sampling or processing. The channels have overlapping spectral responses.', 10)
+
+    def coverage(self, q):
+        r = q.row
+        self.start('Measurement coverage', run_title(q),
+                   'Each count excludes the separate center return.')
+        planned = r['planned_sites']
+        fields = [('Best focus', 'accepted_sites'), ('Focus width', 'width_sites'),
+                  ('Circular MTF50', 'mtf_sites'), ('Red MTF50', 'red_mtf50_sites'),
+                  ('Green MTF50', 'green_mtf50_sites'), ('Blue MTF50', 'blue_mtf50_sites'),
+                  ('Green directional split', 'green_split_sites')]
+        y = self.table(110, ['Measurement', 'Usable sites'],
+                       [(label, f'{r[key]} / {planned}') for label, key in fields])
+        if 'stability_timeout_s' in q.cfg:
+            self.text(M, y + 19, 'Extra stability retry budget per visit    /    %s s' %
+                      q.cfg['stability_timeout_s'], 10, GRAY)
+            y += 25
+        if r.get('paired_mtf_sites') is not None:
+            self.text(M, y + 20,
+                      'Shared with reference    /    MTF %d    /    Width %d' %
+                      (r['paired_mtf_sites'], r['paired_width_sites']), 10, TEAL)
+            y += 30
+        if q.problems:
+            self.text(M, y + 28, 'Missing or partial measurements', 13, INK, True)
+            y += 40
+            problems = list(q.problems.items())
+            while problems:
+                count = int((706 - y) / 18) - 1
+                if count < 1:
+                    self.start('Measurement coverage', run_title(q), 'Continued')
+                    y = 110
+                    continue
+                y = self.table(y, ['Site', 'Reason'], problems[:count], 18, first=115)
+                problems = problems[count:]
+            self.para(y + 18, 'Peak-only fits can support MTF or focus position without a full width. '
+                      'Check vibration and missing Z steps. For a peak near a limit, verify clearance '
+                      'before extending the sweep.', 9)
+        self.para(770, 'The return visit measures drift. Only registered runs with matching starting XY qualify for a provisional parfocal delta.', 9)
 
     def optical(self, q):
         self.start(
@@ -263,7 +496,7 @@ class Book:
             rows[:10], 16)
         self.para(
             746,
-            'Signed splits use independently bracketed peaks. Red minus blue uses a fit to half-height contours. A split that persists in green warrants a crosshair or rotation check. Dashes indicate missing or rejected results.',
+            'Splits use independently located peaks. Red minus blue uses a fit to half-height contours. Check partial peak coverage before interpreting a split. Dashes indicate missing or rejected results.',
             9.5)
 
     def auxiliary(self, q):
@@ -430,38 +663,50 @@ class Book:
             10)
 
     def compare(self, group):
-        width = max(BODY, 139 + 48 * len(group))
+        width = max(BODY, 155 + 46 * len(group))
         sub = f'{len(group)} runs    /    Reference 01    /    {title(group[0])}'
         self.start('Comparison', 'Objective comparison', sub, width)
-        sections = [('Resolution and sampling',
-                     [('MTF50 (cycles/px)', 'mtf50_cy_px', 3),
-                      ('MTF50 (lp/mm)', 'mtf50_lp_mm', 0),
-                      ('Center MTF50 (cy/px)', 'center_mtf50', 3),
-                      ('Return MTF50 (cy/px)', 'return_mtf50', 3),
-                      ('Green MTF50 (cy/px)', 'green_mtf50', 3),
-                      ('Focus width (µm)', 'width_um', 2),
-                      ('Scale (µm/px)', 'scale_um_px', 5),
-                      ('Relative magnification (×)', 'relative_mag', 2),
-                      ('NA proxy from MTF', 'na_mtf_proxy', 3),
-                      ('NA proxy from width', 'na_width_proxy', 3),
-                      ('Estimated NA', 'estimated_na', 3),
-                      ('Rated NA', 'rated_na', 2),
-                      ('NA error', 'na_error', 3),
-                      ('NA error (%)', 'na_error_pct', 1)]),
-                    ('Focus and color',
-                     [('Provisional Z delta (µm)', 'parfocal_um', 2),
-                      ('Center drift (µm)', 'drift_um', 2),
-                      ('Field Z range (µm)', 'field_range_um', 2),
-                      ('Crosshair split (µm)', 'grid_split_um', 2),
-                      ('Green dot split (µm)', 'green_split_um', 2),
-                      ('Red - blue vertical (px)', 'rb_vertical_px', 2),
-                      ('Red - blue horizontal (px)', 'rb_horizontal_px', 2)]),
-                    ('Coverage and illumination',
-                     [('Accepted field sites', 'accepted_sites', 0),
-                      ('Crosshair levels', 'grid_accepted', 0),
-                      ('Rejected bursts', 'rejected_bursts', 0),
-                      ('Flat spread before (%)', 'flat_before_pct', 2),
-                      ('Flat spread after (%)', 'flat_after_pct', 2)])]
+        sections = [
+            ('Objective and sampling', [
+                ('Nominal magnification (×)', 'nominal_mag', 1),
+                ('Reference-scaled mag. (×)', 'relative_mag', 2),
+                ('Object scale (µm/px)', 'scale_um_px', 5)]),
+            ('Numerical aperture', [
+                ('MTF-equivalent NA', 'na_mtf_proxy', 3),
+                ('Focus-width-equivalent NA', 'na_width_proxy', 3),
+                ('Combined estimated NA', 'estimated_na', 3),
+                ('Rated NA', 'rated_na', 2),
+                ('NA error', 'na_error', 3),
+                ('NA error (%)', 'na_error_pct', 1)]),
+            ('Sharpness at local focus', [
+                ('Field median MTF50 (lp/mm)', 'mtf50_lp_mm', 0),
+                ('Field median MTF50 (cy/px)', 'mtf50_cy_px', 3),
+                ('Center MTF50 (cy/px)', 'center_mtf50', 3),
+                ('Center repeat MTF50 (cy/px)', 'return_mtf50', 3),
+                ('Corner median MTF50 (cy/px)', 'corner_mtf50', 3),
+                ('Lowest site MTF50 (cy/px)', 'worst_mtf50', 3)]),
+            ('Color at common focus', [
+                ('Red field MTF50 (cy/px)', 'red_mtf50', 3),
+                ('Green field MTF50 (cy/px)', 'green_mtf50', 3),
+                ('Blue field MTF50 (cy/px)', 'blue_mtf50', 3),
+                ('Red - blue vertical (px)', 'rb_vertical_px', 2),
+                ('Red - blue horizontal (px)', 'rb_horizontal_px', 2)]),
+            ('Focus and alignment', [
+                ('Focus width FWHM (µm)', 'width_um', 2),
+                ('Parfocal offset* (µm)', 'parfocal_um', 2),
+                ('Field Z range (µm)', 'field_range_um', 2),
+                ('Crosshair V - H focus (µm)', 'grid_split_um', 2),
+                ('Green dot X - Y focus (µm)', 'green_split_um', 2),
+                ('Red - blue focus (µm)', 'axial_rb_um', 2)]),
+            ('Illumination', [
+                ('Flat spread before (%)', 'flat_before_pct', 2),
+                ('Flat spread after (%)', 'flat_after_pct', 2)]),
+            ('Measurement quality', [
+                ('Center drift (µm)', 'drift_um', 2),
+                ('Accepted focus sites', 'accepted_sites', 0),
+                ('Usable MTF sites', 'mtf_sites', 0),
+                ('Crosshair levels', 'grid_accepted', 0),
+                ('Rejected bursts', 'rejected_bursts', 0)])]
         y = 106
         for heading, fields in sections:
             rows = []
@@ -469,6 +714,8 @@ class Book:
                 values = []
                 for q in group:
                     v = fmt(q.row.get(key), digits)
+                    if q.row.get(key) is None:
+                        v = missing_code(q, key)
                     if key in ('na_error', 'na_error_pct') and q.row.get(key) is not None:
                         if float(v) > 0:
                             v = '+' + v
@@ -476,6 +723,7 @@ class Book:
                             v = fmt(0, digits)
                     total = {
                         'accepted_sites': 'planned_sites',
+                        'mtf_sites': 'planned_sites',
                         'grid_accepted': 'grid_planned'
                     }.get(key)
                     if total and q.row.get(total):
@@ -484,12 +732,12 @@ class Book:
                 rows.append([label] + values)
             y = self.table(
                 y, [heading] + [q.code
-                                for q in group], rows, 17, first=139) + 7
+                                for q in group], rows, 13.1, first=155) + 4
         self.text(M, y + 14, 'Objective key', 13, INK, True)
         y = self.key(group, y + 25)
         self.para(
             y + 16,
-            'Estimated NA averages the MTF and width proxies. NA error is the estimate minus the rating, also shown as a percentage of the rating. The reference sets the scale. Its zero error is by definition. Dashes mark unavailable results. Check drift before interpreting field range.',
+            '* Provisional offset from run 01. Color values are field medians. XY = shifted start, REG = setup mismatch, REF = insufficient reference or paired data, MOT = unstable, Z = focus coverage, FIT = fit failed, dash = unavailable. See coverage and methods for details.',
             9.5)
         self.start('Comparison', 'Optical performance', sub, width)
         self.chart(plots.performance, group, 'performance', 101)
@@ -500,6 +748,17 @@ class Book:
             'Dots show individual samples. Dark bars mark medians. N/A indicates missing or rejected data. Focus curves are normalized to their own range and aligned at the fitted center peak.',
             9)
         self.key(group, 712)
+        if any(q.row.get('estimated_na') is not None for q in group):
+            self.start('Comparison', 'Numerical aperture estimates', sub, width)
+            self.chart(plots.estimates, group, 'na', 122, 230)
+            self.para(382, 'Open circles show ratings. Colored diamonds show combined estimates. '
+                      'Signed error is relative to the rating. Run 01 sets the scale, so its error is N/A.', 11)
+            self.text(M, 458, 'What a difference means', 14, INK, True)
+            self.para(483, 'These are equivalent performance estimates. A low estimate can reflect aberrations, '
+                      'misalignment or lighting. Confirm the setup and repeat measurements before attributing a '
+                      'difference to the physical aperture.', 10.5)
+            self.text(M, 589, 'Objective key', 13, INK, True)
+            self.key(group, 605)
 
 
 def publish(paths,
@@ -507,7 +766,8 @@ def publish(paths,
             individual=False,
             spec=None,
             force=False,
-            flavor=None):
+            flavor=None,
+            log=None):
     if not paths or (individual and len(paths) != 1):
         raise ValueError("Provide one run for an individual report")
     links = results.supplements(spec)
@@ -539,10 +799,16 @@ def publish(paths,
                 book.evidence(items)
         for item in items:
             book.overview(item)
-            if item.d['sites']: book.optical(item)
+            if item.d['sites']:
+                book.transfer(item)
+                book.optical(item)
+            if item.cfg.get('dot_mode') and item.row['planned_sites']:
+                book.coverage(item)
             if item.d['crosshairs'] or item.d.get('scale') or item.d.get(
                     'flat') or item.d.get('controls'):
                 book.auxiliary(item)
+            book.conditions(item)
+        book.methods()
         book.c.save()
         with (out / (name + '.csv')).open('w', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -569,7 +835,10 @@ def publish(paths,
             os.replace(folder / fn, graph_dir / fn)
         index.write_text(json.dumps(files, indent=2))
         os.replace(tmp, dest)
-        return dest
     finally:
         staging.cleanup()
         if tmp.exists(): tmp.unlink()
+    if log:
+        log("Packaging report directory %s.tar.xz" % out)
+    archive_directory(out)
+    return dest

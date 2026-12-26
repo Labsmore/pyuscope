@@ -124,11 +124,15 @@ class ObjectiveEvalTab(ArgusTab):
             "moves and its um / pixel scales the results. Recorded in the "
             "manifest")
         layout.addWidget(self.objective_l, 2, 3)
-        layout.addWidget(QLabel("Notes"), 3, 0)
+        layout.addWidget(QLabel("Run notes"), 3, 0)
         self.notes_te = QTextEdit()
+        self.notes_te.setAcceptRichText(False)
         self.notes_te.setMaximumHeight(60)
+        self.notes_te.setToolTip(
+            "Optional notes included in individual and comparison reports. "
+            "Review before each run. Argus remembers the last entry.")
         self.notes_te.setPlaceholderText(
-            "Condition, illumination, anything else to remember")
+            "Optional setup details, observations or changes since the last run")
         layout.addWidget(self.notes_te, 3, 1, 1, 3)
         self.fill_pb = QPushButton("Fill from Argus objective")
         self.fill_pb.setToolTip(
@@ -255,7 +259,7 @@ class ObjectiveEvalTab(ArgusTab):
         layout.addWidget(self.dot_preset_pb, row, 0)
         self.dot_cb = QCheckBox("Track dot + repeat center")
         self.dot_cb.setToolTip(
-            "Use current Z and saved XY. Retry moving triplets once.")
+            "Use current Z and saved XY. Retry unstable triplets within the site budget.")
         layout.addWidget(self.dot_cb, row, 1)
         self.motion_sb = spin(
             "Max motion (px)",
@@ -270,7 +274,12 @@ class ObjectiveEvalTab(ArgusTab):
         self.retry_cb.setToolTip(
             "Repeat the full sweep at the same XY after a pause if the dot or peak is lost or too many samples are missing."
         )
-        layout.addWidget(self.retry_cb, row, 0, 1, 4)
+        layout.addWidget(self.retry_cb, row, 0, 1, 2)
+        self.stability_sb = spin(
+            "Stability timeout (s)",
+            "Extra retry time shared by all dot captures at one site, including "
+            "a repeat sweep. Zero keeps just the original two attempts.",
+            0, 300, 5, col=2)
         row += 1
         self.center_n_sb = spin("Center frames", "Frames at the center", 1, 20,
                                 1)
@@ -518,6 +527,7 @@ class ObjectiveEvalTab(ArgusTab):
             self.stationary_cb.isChecked(),
             "dot_mode":
             self.dot_cb.isChecked(),
+            "stability_timeout_s": self.stability_sb.value(),
             "retry_sweeps":
             self.retry_cb.isChecked(),
             "motion_limit_px":
@@ -552,6 +562,7 @@ class ObjectiveEvalTab(ArgusTab):
         self.flat_grid_cb.setChecked(config["flat_grid"])
         self.stationary_cb.setChecked(config["stationary"])
         self.dot_cb.setChecked(config["dot_mode"])
+        self.stability_sb.setValue(config["stability_timeout_s"])
         self.retry_cb.setChecked(config["retry_sweeps"])
         self.motion_sb.setValue(config["motion_limit_px"])
         idx = self.primary_cb.findData(config["primary"])
@@ -629,6 +640,7 @@ class ObjectiveEvalTab(ArgusTab):
             self.flat_center_cb.setChecked(False)
         self.motion_sb.setEnabled(self.dot_cb.isChecked()
                                   or self.stationary_cb.isChecked())
+        self.stability_sb.setEnabled(self.dot_cb.isChecked() and not self.running())
         self.retry_cb.setEnabled(self.dot_cb.isChecked()
                                  and not self.running())
         try:
@@ -809,6 +821,7 @@ class ObjectiveEvalTab(ArgusTab):
             self.job.shutdown()
 
     def _set_running(self, running):
+        self.stability_sb.setEnabled(not running and self.dot_cb.isChecked())
         self.retry_cb.setEnabled(not running and self.dot_cb.isChecked())
         self.start_pb.setEnabled(not running)
         self.stop_pb.setEnabled(running)

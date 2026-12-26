@@ -76,13 +76,14 @@ def focus(group, path):
             _line(ax,
                   np.asarray(ret['sweep_dz_um']) - p['best_dz_um'],
                   ret['sweep_scores'], RUST, 'Return')
-        for i, (key, (_, value)) in enumerate(sorted(item.pairs.items())):
-            bx.scatter(x + (i - (len(item.pairs) - 1) / 2) * .045,
+        values = [v for _, (_, v) in sorted(item.pairs.items()) if v is not None]
+        for i, value in enumerate(values):
+            bx.scatter(x + (i - (len(values) - 1) / 2) * .045,
                        value,
                        color=c,
                        s=30,
                        alpha=.75)
-        if item.pairs:
+        if values:
             bx.plot([x - .22, x + .22], [item.row['mtf50_cy_px']] * 2,
                     color=INK,
                     lw=2.5)
@@ -284,4 +285,63 @@ def performance(group, path):
                xticks=range(len(group)),
                xticklabels=[_label(q, i, group) for i, q in enumerate(group)],
                xlim=(-.5, len(group) - .5))
+    return save(fig, path)
+
+
+def transfer(item, path):
+    """Center response and MTF50 at each usable Z, in output pixel units."""
+    fig, (ax, bx) = _panels()
+    n = item.cfg['grid_n'] // 2
+    site = item.d['sites'].get(f'x{n}y{n}', {})
+    for name, c in [('combined', INK), ('red', '#b03632'),
+                    ('green', TEAL), ('blue', '#3967c1')]:
+        fit = site.get('responses', {}).get(name)
+        if fit:
+            y = fit['response']
+            ax.plot(np.arange(len(y)) / 256, y, label=name.capitalize(),
+                    color=c, lw=2 if name == 'combined' else 1.45)
+    if ax.lines:
+        ax.legend(frameon=False, fontsize=9)
+    else:
+        ax.text(.5, .5, 'No valid center response', ha='center', transform=ax.transAxes)
+    ax.axhline(.5, color=INK, lw=.8, ls=':')
+    ax.set(title='Center response at selected focus', xlim=(0, .5),
+           ylim=(0, max(1.08, ax.get_ylim()[1])), xlabel='Cycles / pixel',
+           ylabel='Normalized response')
+    for series, label, c in [(site.get('direction'), 'Center', TEAL),
+                             (item.d.get('return'), 'Repeat', RUST)]:
+        if series and any(series.get('mtf50_by_z', [])):
+            bx.plot(series['z'], series['mtf50_by_z'], '.-', color=c, label=label)
+    if bx.lines:
+        bx.legend(frameon=False, fontsize=9)
+    else:
+        bx.text(.5, .5, 'No usable sweep', ha='center', transform=bx.transAxes)
+    bx.set(title='Combined MTF50 through focus', xlabel='Z from start (µm)',
+           ylabel='Cycles / pixel', ylim=(0, max(.2, bx.get_ylim()[1])))
+    return save(fig, path)
+
+
+def estimates(group, path):
+    fig, (ax, bx) = _panels(len(group))
+    for i, item in enumerate(group):
+        r = item.row
+        for key, marker, c, name in [('rated_na', 'o', INK, 'Rated'),
+                                      ('estimated_na', 'D', color(i), 'Estimated')]:
+            if r.get(key) is not None:
+                ax.scatter(i, r[key], facecolor='none' if marker == 'o' else c,
+                           edgecolor=c, s=92 if marker == 'o' else 25, marker=marker,
+                           label=name if i == 0 else None)
+        if r.get('estimated_na') is None:
+            _missing(ax, i)
+        if r.get('na_error_pct') is None:
+            _missing(bx, i)
+        else:
+            bx.bar(i, r['na_error_pct'], color=color(i), width=.6)
+    ax.set(title='Rated and estimated NA', ylabel='Numerical aperture')
+    ax.set_ylim(bottom=0)
+    bx.axhline(0, color=INK, lw=.7)
+    bx.set(title='Estimate relative to rating', ylabel='Signed error (%)')
+    for axis in (ax, bx):
+        axis.set(xticks=range(len(group)), xticklabels=[q.code for q in group],
+                 xlim=(-.5, len(group) - .5))
     return save(fig, path)

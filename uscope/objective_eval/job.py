@@ -644,64 +644,85 @@ class ObjectiveEvalJob(ScriptJob):
     def _dot_burst(self, name, step, roi, **tags):
         """Save each triplet. Only a stable representative enters analysis."""
         self.sleep(TRACK_SETTLE_S)
-        for attempt in range(2):
-            frames = []
-            dots = []
-            scores = []
-            pos = self._xyz()
-            for i in range(3):
-                self.check_running()
-                cap, arr = self._frame()
-                dot = fiducial.locate(arr)
-                if roi is not None and dot:
-                    x, y, w, h = roi
-                    r = dot["diameter_px"] / 2
-                    if min(dot["x"] - x, x + w - dot["x"], dot["y"] - y,
-                           y + h - dot["y"]) < r + 2:
-                        dot = None
-                dots.append(dot)
-                raw, norm = analysis.focus_score(arr, roi)
-                scores.append(norm)
-                frames.append((cap, arr, raw))
-            quality = fiducial.select(dots, scores,
-                                      self.config["motion_limit_px"])
-            chosen = None
-            for i, (cap, arr, raw) in enumerate(frames):
-                selected = i == quality["index"]
-                dot = dots[i]
-                save = dict(captured=cap)
-                if roi and self.config["sweep_crop"] < 1:
-                    save = dict(array=analysis.crop(arr, roi),
-                                crop_origin=list(roi[:2]))
-                rec = self.eval_run.add_capture(
-                    "%s_a%d_f%d" % (name, attempt, i),
-                    **save,
-                    step=step if selected else "burst",
-                    source_step=step,
-                    attempt=attempt,
-                    burst_i=i,
-                    quality=quality,
-                    pos=pos,
-                    dz=pos["z"] - self.z0,
-                    exposure=self._exposure(),
-                    roi=list(roi) if roi else None,
-                    focus_score=raw,
-                    focus_score_norm=scores[i],
-                    dot=dot,
-                    feature_px=[dot["x"], dot["y"]] if dot else None,
-                    **tags)
-                if selected:
-                    chosen = rec
-                self._frames_done += 1
+        attempt = 0
+        while True:
+            self.check_running()
+            delay = min(3., .5 * attempt)
+            if attempt >= 2:
+                if self._stability_left <= delay:
+                    for failed in self.eval_run.manifest["captures"][-3:]:
+                        failed["exhausted"] = True
+                    self.eval_run.save()
+                    self.log_main("%s: stability retries exhausted" % name)
+                    return None
+                self._progress("%s: waiting for stability (%.1f s left)" %
+                               (name, self._stability_left))
+            start = time.monotonic()
+            if attempt:
+                self.sleep(delay)
+                self._frames_total += 3
+            chosen = self._dot_triplet(name, step, roi, attempt, tags)
+            if attempt >= 2:
+                # Charge extra waits, imaging and disk writes to this visit.
+                elapsed = max(delay, time.monotonic() - start)
+                self._stability_left = max(0., self._stability_left - elapsed)
             if chosen:
                 return chosen
-            self.log("WARNING: %s %s (%s)" %
-                     (name, quality["reason"],
-                      "retrying" if not attempt else "excluded"))
-            if not attempt:
-                self._frames_total += 3
-                self.sleep(.5)
-        return None
+            attempt += 1
+
+    def _dot_triplet(self, name, step, roi, attempt, tags):
+        frames = []
+        dots = []
+        scores = []
+        pos = self._xyz()
+        for i in range(3):
+            self.check_running()
+            cap, arr = self._frame()
+            dot = fiducial.locate(arr)
+            if roi is not None and dot:
+                x, y, w, h = roi
+                r = dot["diameter_px"] / 2
+                if min(dot["x"] - x, x + w - dot["x"], dot["y"] - y,
+                       y + h - dot["y"]) < r + 2:
+                    dot = None
+            dots.append(dot)
+            raw, norm = analysis.focus_score(arr, roi)
+            scores.append(norm)
+            frames.append((cap, arr, raw))
+        quality = fiducial.select(dots, scores,
+                                  self.config["motion_limit_px"])
+        chosen = None
+        for i, (cap, arr, raw) in enumerate(frames):
+            selected = i == quality["index"]
+            dot = dots[i]
+            save = dict(captured=cap)
+            if roi and self.config["sweep_crop"] < 1:
+                save = dict(array=analysis.crop(arr, roi),
+                            crop_origin=list(roi[:2]))
+            rec = self.eval_run.add_capture(
+                "%s_a%d_f%d" % (name, attempt, i),
+                **save,
+                step=step if selected else "burst",
+                source_step=step,
+                attempt=attempt,
+                exhausted=False,
+                burst_i=i,
+                quality=quality,
+                pos=pos,
+                dz=pos["z"] - self.z0,
+                exposure=self._exposure(),
+                roi=list(roi) if roi else None,
+                focus_score=raw,
+                focus_score_norm=scores[i],
+                dot=dot,
+                feature_px=[dot["x"], dot["y"]] if dot else None,
+                **tags)
+            if selected:
+                chosen = rec
+            self._frames_done += 1
+        if not chosen:
+            self.log("WARNING: %s %s" % (name, quality["reason"]))
+        return chosen
 
     def _grid_site(self, key, step, site, offset, zs):
         """One fixed exposure and one ascending sweep at the current XY."""
@@ -811,9 +832,12 @@ class ObjectiveEvalJob(ScriptJob):
         }
         result["excluded"] = len(zs) - len(scores)
         if tracked:
-            issue = fiducial.sweep_issue(curve, dzs, scores, indices, len(zs))
-            if issue:
-                result.update(issue=issue, best_dz_um=None, width_um=None)
+            fiducial.check_sweep(curve, dzs, scores, indices, len(zs))
+            if curve.get("issue"):
+                result.update(issue=curve["issue"], best_dz_um=None, width_um=None)
+            elif curve.get("width_issue"):
+                result["width_issue"] = curve["width_issue"]
+                self.log_main("%s: focus retained without width. Check Z range and stability." % key)
         return result
 
     def _step_grid(self, objcfg):
@@ -854,23 +878,33 @@ class ObjectiveEvalJob(ScriptJob):
             site = (ix, iy, fx, fy)
             offset = [sx * dx, sy * dy]
             first = len(self.eval_run.manifest["captures"])
+            self._stability_left = config["stability_timeout_s"]
             result = self._grid_site(key, step, site, offset, zs)
-            if result.get("issue") and config["retry_sweeps"]:
+            reason = result.get("issue") or result.get("width_issue")
+            if reason and config["retry_sweeps"]:
                 self.log_main("%s: %s. Settling and reacquiring once" %
-                              (key, result["issue"]))
-                retries[key] = result
-                # Retain the original frames for inspection. Never pool Z
-                # samples across passes, as the reference focus can drift.
-                for rec in self.eval_run.manifest["captures"][first:]:
-                    if rec["step"] == step:
-                        rec["step"] = "superseded"
-                self.eval_run.set_result("sweep_retries", retries)
+                              (key, reason))
+                captures = self.eval_run.manifest["captures"]
+                boundary = len(captures)
                 self._frames_total += 3 * (1 + len(zs))
                 self.move_absolute({"z": self.z0})
                 self.sleep(1.)
-                result = self._grid_site(key + "_retry", step, site, offset,
-                                         zs)
-                result["reacquired"] = True
+                retry = self._grid_site(key + "_retry", step, site, offset, zs)
+                # Never pool samples across passes. Prefer the first supported
+                # peak unless a repeat also supplies the missing width.
+                if result.get("width_issue") and retry.get("width_um") is None:
+                    discard = captures[boundary:]
+                    retries[key] = retry
+                    result["retained_first"] = True
+                else:
+                    discard = captures[first:boundary]
+                    retries[key] = result
+                    result = retry
+                    result["reacquired"] = True
+                for rec in discard:
+                    if rec["step"] == step:
+                        rec["step"] = "superseded"
+                self.eval_run.set_result("sweep_retries", retries)
             if result.get("issue"):
                 self.log_main("WARNING: %s excluded: %s" %
                               (key, result["issue"]))

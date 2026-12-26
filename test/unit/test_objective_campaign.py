@@ -32,6 +32,21 @@ class Checks(unittest.TestCase):
         del b["x1y1"]
         self.assertIsNone(c.paired(a, b, .2, .25, .42)["na_width_proxy"])
 
+    def test_separate_proxy_coverage(self):
+        ref = {f"x{i}y{j}": (6, .16) for i in range(3) for j in range(3)}
+        test = dict(ref, x1y1=(None, .14), x0y0=(5, None))
+        row = c.paired(ref, test, .2, .2, .4)
+        self.assertEqual(row['paired_sites'], 7)
+        self.assertEqual(row['paired_mtf_sites'], 8)
+        self.assertEqual(row['paired_width_sites'], 8)
+        self.assertIsNone(row['na_width_proxy'])
+        self.assertAlmostEqual(row['na_mtf_proxy'], .4)
+        self.assertIsNone(row['estimated_na'])
+        test['x1y1'] = (6, None)
+        row = c.paired(ref, test, .2, .2, .4)
+        self.assertIsNone(row['na_mtf_proxy'])
+        self.assertAlmostEqual(row['na_width_proxy'], .4)
+
     def test_estimated_na(self):
         ref = {f"x{i}y{j}": (6, .16) for i in range(3) for j in range(3)}
         test = dict.fromkeys(ref, (24, .16))

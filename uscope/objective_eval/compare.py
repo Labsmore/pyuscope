@@ -15,7 +15,7 @@ from uscope.objective_eval.job import PITCH_MM
 from uscope.objective_eval.run import EvalRun, read_run_json
 from uscope.util import writej
 
-ANALYSIS_VERSION = 8
+ANALYSIS_VERSION = 9
 ANALYSIS_FN = "analysis.json"
 # Channel offsets beyond this (px) aren't chromatic aberration: a missed
 # feature or a wrong correlation peak
@@ -96,9 +96,7 @@ def _sweep_curves(run, recs):
         if config.get("dot_mode"):
             planned = len(
                 sequence.z_list(0, config["z_range_um"], config["z_step_um"]))
-            issue = fiducial.sweep_issue(curve, dzs, scores, indices, planned)
-            if issue:
-                curve.update(issue=issue, best_z=None, width=None)
+            fiducial.check_sweep(curve, dzs, scores, indices, planned)
         curves[c] = curve
     gray = chans["gray"]
     return dzs, gray, curves
@@ -215,10 +213,10 @@ def analyze_grid(run, upp):
             out["repeat"] = dict(sweep_dz_um=dzs,
                                  sweep_scores=gray,
                                  curve=curves["gray"])
-            if center and center.get("best_dz_um") is not None and curves[
-                    "gray"]["best_z"] is not None:
-                out["drift_um"] = curves["gray"]["best_z"] - center[
-                    "best_dz_um"]
+            if curves["gray"]["best_z"] is not None:
+                if center and center.get("best_dz_um") is not None:
+                    out["drift_um"] = curves["gray"]["best_z"] - center[
+                        "best_dz_um"]
                 peak = max(repeat, key=lambda r: r["focus_score_norm"])
                 out["repeat"]["circular_mtf"] = fiducial.circular_mtf(
                     _load(run, peak))
@@ -229,7 +227,10 @@ def analyze_grid(run, upp):
         out["sweep_retries"] = len(
             run.manifest.get("results", {}).get("sweep_retries", {}))
         out["rejected_bursts"] = len(rejected)
-        out["excluded_bursts"] = sum(r["attempt"] == 1 for r in rejected)
+        # Older runs allowed only two attempts. New captures explicitly
+        # mark the last failed triplet, irrespective of the retry budget.
+        out["excluded_bursts"] = sum(
+            r.get("exhausted", r["attempt"] == 1) for r in rejected)
         out["max_motion_px"] = max(
             (r["quality"]["span_px"] for r in run.captures()
              if (r.get("quality") or {}).get("span_px") is not None),

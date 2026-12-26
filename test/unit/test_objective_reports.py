@@ -1,7 +1,9 @@
 """Offline diagnostics and publishing, including negative controls."""
+import csv
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -11,10 +13,62 @@ import numpy as np
 
 from uscope.objective_eval import diagnostics, sequence, suite, results
 from uscope.objective_eval.publish import publish
+from uscope.objective_eval.archive import ArchiveError, archive_directory
 from uscope.objective_eval.run import EvalRun, comparison_path, run_root
 
 
 class TestSuite(unittest.TestCase):
+
+    def assert_archive(self, directory):
+        root = Path(directory)
+        with tarfile.open(str(root) + '.tar.xz', 'r:xz') as tar:
+            expected = {p.relative_to(root.parent).as_posix()
+                        for p in root.rglob('*')} | {root.name}
+            self.assertEqual(set(tar.getnames()), expected)
+            for member in tar:
+                if member.isfile():
+                    self.assertEqual(tar.extractfile(member).read(),
+                                     (root.parent / member.name).read_bytes())
+
+    def test_archive_refresh_and_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'run.20x'
+            root.mkdir()
+            pdf = root / 'report.pdf'
+            pdf.write_bytes(b'first')
+            archive = archive_directory(root)
+            before = archive.read_bytes()
+            pdf.write_bytes(b'new')
+            with patch.object(tarfile.TarFile, 'add', side_effect=OSError('disk full')):
+                with self.assertRaises(ArchiveError):
+                    archive_directory(root)
+            self.assertEqual(archive.read_bytes(), before)
+            self.assertEqual(set(Path(folder).iterdir()), {root, archive})
+            archive_directory(root)
+            self.assert_archive(root)
+
+    def test_archive_failure_preserves_successful_report(self):
+        from uscope.objective_eval.report import finish_report
+        with tempfile.TemporaryDirectory() as folder:
+            run = EvalRun.create(folder, 'Lens', dict(config=sequence.default_config()))
+            run.finish('ok')
+            log = Mock()
+            with patch('uscope.objective_eval.publish.archive_directory',
+                       side_effect=ArchiveError('archive failed')), patch(
+                           'uscope.objective_eval.report.status_page') as fallback:
+                finish_report(run, log)
+            fallback.assert_not_called()
+            self.assertTrue(Path(run.path, 'report.pdf').is_file())
+            log.assert_called_with('WARNING: archive failed')
+
+    def test_status_archive(self):
+        from uscope.objective_eval.report import finish_report
+        with tempfile.TemporaryDirectory() as folder:
+            run = EvalRun.create(folder, 'stopped')
+            run.finish('aborted')
+            finish_report(run, Mock())
+            self.assertTrue(Path(run.path, 'report.pdf').exists())
+            self.assert_archive(run.path)
 
     def test_output_layout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +157,45 @@ class TestSuite(unittest.TestCase):
         self.assertAlmostEqual(
             diagnostics.ruler_shift(np.tile(waves, (40, 1, 1)), 'x', 40), 3)
 
+    def test_channel_mtf(self):
+        disk = np.zeros((256, 256), np.uint8)
+        cv2.circle(disk, (128, 128), 70, 200, -1)
+        rgb = np.stack([cv2.GaussianBlur(disk, (0, 0), sigma)
+                        for sigma in (1, 1.5, 2)], axis=2)
+        fit = diagnostics.fiducial.circular_mtf(rgb, response=True)
+        self.assertEqual(len(fit['response']), 129)
+        self.assertAlmostEqual(fit['response'][0], 1)
+        self.assertEqual(fit['mtf50'], diagnostics.fiducial.circular_mtf(rgb)['mtf50'])
+        values = diagnostics.channel_mtf(rgb)
+        self.assertGreater(values['red_mtf50'], values['green_mtf50'])
+        self.assertGreater(values['green_mtf50'], values['blue_mtf50'])
+        self.assertEqual(diagnostics.channel_mtf(disk), {})
+        rgb[:, :, 2] = 0
+        self.assertEqual(diagnostics.channel_mtf(rgb),
+                         dict(values, blue_mtf50=None))
+
+    def test_channel_summary(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = EvalRun.create(root, "RGB", dict(config=dict(grid_n=3)))
+            run.finish('ok')
+            d = dict(crosshairs={}, sites={
+                'x1y1': dict(direction={}, red_mtf50=.2, green_mtf50=.15,
+                             blue_mtf50=None),
+                'x0y0': dict(direction={}, red_mtf50=.1, green_mtf50=.13,
+                             blue_mtf50=.12)})
+            with patch.object(results, 'analyze_run', return_value={}), patch.object(
+                    results, 'cached', return_value=d):
+                row = results.load(run.path).row
+                self.assertAlmostEqual(row['red_mtf50'], .15)
+                self.assertEqual(row['center_red_mtf50'], .2)
+                self.assertIsNone(row['center_blue_mtf50'])
+                self.assertEqual(row['blue_mtf50'], .12)
+                self.assertIsNone(row['green_mtf50_lp_mm'])
+                d['scale'] = dict(checked_um_per_pixel=.25,
+                                  ruler_um_per_pixel=[.25, .25])
+                self.assertAlmostEqual(
+                    results.load(run.path).row['green_mtf50_lp_mm'], 560)
+
     def test_combined_crosshair(self):
         from uscope.objective_eval.compare import analyze_stationary
         with tempfile.TemporaryDirectory() as root:
@@ -163,6 +256,49 @@ class TestSuite(unittest.TestCase):
         self.assertEqual(
             diagnostics.grid_stats(dict(arms=arms))['split_um'], 6)
 
+    def test_shifted_registration(self):
+        def run(x):
+            config = sequence.comprehensive_preset(.42)
+            m = dict(microscope=dict(serial="M"), motion=dict(step=1),
+                     imager=dict(auto_exposure=False), slide=dict(target='MR400'),
+                     start=dict(x=x, y=1), config=config,
+                     results=dict(dot_check=dict(expected_px=300, measured_px=310)),
+                     field=dict(center=dict(x=x, y=1),
+                                probe_um_per_pixel=dict(x=.22, y=.22)))
+            pairs = {f"x{i}y{j}": (6, .16) for i in range(3) for j in range(3)}
+            return SimpleNamespace(m=m, cfg=config, a=dict(grid_extent=.55),
+                                   row=dict(scale_um_px=.22, rated_na=.42,
+                                            nominal_mag=20, center_z_mm=3),
+                                   pairs=pairs, notes=[])
+
+        from uscope.objective_eval.publish import missing_code
+        ref = run(1)
+        ref.code = '01'
+        results.match(ref, ref)
+        self.assertAlmostEqual(ref.row['estimated_na'], .42)
+        for key in ('na_error', 'na_error_pct'):
+            self.assertIsNone(ref.row[key])
+            self.assertEqual(missing_code(ref, key), 'N/A')
+        shifted = run(1.175)
+        results.match(ref, shifted)
+        self.assertAlmostEqual(shifted.row['estimated_na'], .42)
+        self.assertAlmostEqual(shifted.row['na_error'], 0)
+        self.assertIsNone(shifted.row['parfocal_um'])
+        self.assertFalse(shifted.row['registration_match'])
+        shifted.m['field'].pop('probe_um_per_pixel')
+        results.match(ref, shifted)
+        self.assertIsNone(shifted.row['estimated_na'])
+        for change in ('grid_extent', 'camera', 'target'):
+            item = run(2)
+            if change == 'grid_extent':
+                item.a['grid_extent'] = .6
+            elif change == 'camera':
+                item.m['imager']['exposure'] = 12
+            else:
+                item.cfg['primary'] = 'fiducial_0p15mm'
+            results.match(ref, item)
+            self.assertIsNone(item.row['estimated_na'])
+
     def test_large_comparison(self):
         from uscope.objective_eval import plots
         from uscope.objective_eval.publish import Book
@@ -204,6 +340,28 @@ class TestSuite(unittest.TestCase):
                     self.assertEqual(call.args[1], group)
             book.c.save()
 
+    def test_run_notes(self):
+        from uscope.objective_eval.publish import Book
+        notes = "Setup A, <test>\n" + "a" * 250 + "\nrepeat\n" * 50 + "Final line"
+        with tempfile.TemporaryDirectory() as root:
+            run = EvalRun.create(root, 'Lens',
+                                 dict(config=sequence.default_config(),
+                                      objective=dict(label='Lens', notes=notes)))
+            run.finish('ok')
+            item = results.load(run.path)
+            book = Book(Path(root) / 'notes.pdf', Path(root))
+            with patch.object(book, 'text', wraps=book.text) as output:
+                book.overview(item)
+            book.c.save()
+            self.assertGreater(book.page, 2)
+            self.assertIn('Final line', [call.args[2] for call in output.call_args_list])
+            pdf = publish([run.path], individual=True)
+            self.assert_archive(run.path)
+            with pdf.with_suffix('.csv').open(newline='') as f:
+                self.assertEqual(next(csv.DictReader(f))['run_notes'], notes)
+            data = json.loads(pdf.with_suffix('.json').read_text())
+            self.assertEqual(data[0]['metrics']['run_notes'], notes)
+
     def test_publish(self):
         with tempfile.TemporaryDirectory() as root:
             for i in range(2):
@@ -219,6 +377,7 @@ class TestSuite(unittest.TestCase):
                 if not i: first = run
             output = Path(root) / 'compare'
             pdf = publish([first.path, run.path], output)
+            self.assert_archive(output)
             self.assertTrue(pdf.read_bytes().startswith(b'%PDF'))
             self.assertTrue(list((output / 'comparison-graphs').glob('*.png')))
             rows = json.loads((output / 'comparison.json').read_text())

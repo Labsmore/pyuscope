@@ -32,6 +32,9 @@ def main():
                         action="store_true",
                         help="Recompute analysis from images")
     args = parser.parse_args()
+    # A shell glob can include both the run directories and their archives.
+    siblings = {p.with_name(p.name + ".tar.xz") for p in args.runs if p.is_dir() and p.name}
+    args.runs = [p for p in args.runs if p not in siblings or p.is_dir()]
     if args.individual and args.flavor:
         parser.error("--flavor is for comparisons only")
     try:

@@ -11,6 +11,19 @@ from uscope.cal.analysis.illumination import stack_median
 from uscope.objective_eval import analysis, fiducial, scale, sequence
 
 
+MTF_CHANNELS = ('red', 'green', 'blue')
+
+
+def channel_mtf(image):
+    """Fit each RGB edge independently on the same gray-selected Z frame."""
+    if image.ndim != 3 or image.shape[2] != 3:
+        return {}
+    return {
+        name + '_mtf50': (fiducial.circular_mtf(image[:, :, i]) or {}).get('mtf50')
+        for i, name in enumerate(MTF_CHANNELS)
+    }
+
+
 def med(values):
     good = [float(v) for v in values if v is not None and math.isfinite(v)]
     return median(good) if good else None
@@ -87,12 +100,13 @@ def directional(run, recs):
         if a.ndim == 3: row.extend(arc_scores(a[:, :, 1], dot))
         series.append(row)
         edge = fiducial.circular_mtf(a)
-        if edge: mtf.append(edge['mtf50'])
+        mtf.append(edge['mtf50'] if edge else None)
     result = {}
     if not series: return result
     z, indices, *scores = np.array(series).T
     result['z'] = z.tolist()
-    result['peak_mtf50'] = max(mtf, default=None)
+    result['mtf50_by_z'] = mtf
+    result['peak_mtf50'] = max((v for v in mtf if v is not None), default=None)
     for label, (x, y) in zip(('gray', 'green'), zip(scores[::2],
                                                     scores[1::2])):
         curves = [analysis.focus_curve(z, v) for v in (x, y)]
@@ -104,6 +118,7 @@ def directional(run, recs):
             x=x.tolist(),
             y=y.tolist(),
             issues=issues,
+            missing_width=[c['width'] is None for c in curves],
             split_um=None if any(issues) else curves[0]['best_z'] -
             curves[1]['best_z'])
     return result
@@ -243,9 +258,15 @@ def measure(run, a):
         row = dict(file=best['fn'], direction=directional(run, recs))
         if dot:
             row['color'] = color_shift(im, dot)
-            if im.ndim == 3:
-                row['green_mtf50'] = (fiducial.circular_mtf(im[:, :, 1])
-                                      or {}).get('mtf50')
+            row.update(channel_mtf(im))
+            if p.get('field') == [0, 0]:
+                signals = {'combined': im}
+                if im.ndim == 3:
+                    signals.update({ch: im[:, :, i] for i, ch in enumerate(MTF_CHANNELS)})
+                row['responses'] = {
+                    name: fiducial.circular_mtf(signal, response=True)
+                    for name, signal in signals.items()
+                }
         extra['sites'][key] = row
     extra['texture'] = target_texture(run, extra['sites'])
     if grid.get("drift_um") is not None:
@@ -260,7 +281,7 @@ def cached(run, a, force=False):
     from uscope.objective_eval.run import read_run_json
     from uscope.util import writej
     path = Path(run.path) / 'diagnostics.json'
-    stamp = dict(version=2,
+    stamp = dict(version=5,
                  analysis=a['analysis_version'],
                  frames=len(run.captures()),
                  run=run.manifest['run_id'],

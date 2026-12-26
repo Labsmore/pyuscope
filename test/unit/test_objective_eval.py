@@ -275,6 +275,81 @@ class TestDot(unittest.TestCase):
         self.assertEqual(issue([i for i in range(17) if i != 9]),
                          "gap beside focus peak")
 
+    def test_peak_without_width(self):
+        z = list(range(7))
+        for scores, issue in (([1, 2, 4, 7, 10, 9, 8], None),
+                              ([1, 2, 4, 7, 10, 10, 8], "uncertain focus peak"),
+                              ([1, 2, 4, 7, 8, 9, 10], "peak at Z limit")):
+            curve = fiducial.check_sweep(analysis.focus_curve(z, scores), z,
+                                         scores, z, len(z))
+            self.assertIsNone(curve['width'])
+            self.assertEqual(curve.get('issue'), issue)
+            if issue:
+                self.assertIsNone(curve['best_z'])
+            else:
+                self.assertIsNotNone(curve['best_z'])
+                self.assertIn('width_issue', curve)
+
+    def test_retry_budget(self):
+        from unittest.mock import Mock, patch
+        from uscope.objective_eval.job import ObjectiveEvalJob
+        job = Mock()
+        job._frames_total = 3
+        job.eval_run = EvalRun.create(_TMP_ROOT, "timing")
+        job._stability_left = 3
+        clock = [0.]
+
+        def wait(delay):
+            clock[0] += delay
+
+        def capture(name, step, roi, attempt, tags):
+            job.eval_run.manifest['captures'].extend({} for _ in range(3))
+            clock[0] += .6
+            return dict(ok=True) if attempt == 2 else None
+
+        job.sleep.side_effect = wait
+        job._dot_triplet.side_effect = capture
+        with patch('uscope.objective_eval.job.time.monotonic',
+                   side_effect=lambda: clock[0]):
+            self.assertTrue(ObjectiveEvalJob._dot_burst(job, 'a', 'grid', None))
+            self.assertAlmostEqual(job._stability_left, 1.4)
+            job._dot_triplet.side_effect = lambda *args: None
+            self.assertIsNone(ObjectiveEvalJob._dot_burst(job, 'b', 'grid', None))
+            self.assertAlmostEqual(job._stability_left, .4)
+            self.assertEqual(job._dot_triplet.call_count, 6)
+            self.assertTrue(job.eval_run.manifest['captures'][-1]['exhausted'])
+        with self.assertRaises(ValueError):
+            sequence.normalize_config(dict(stability_timeout_s=-1))
+
+    def test_keep_supported_first_pass(self):
+        from unittest.mock import Mock
+        from uscope.objective_eval.job import ObjectiveEvalJob
+        from uscope.scripting import HeadlessScriptHost
+        cfg = dict(sequence.dot_preset(.42), grid_n=1)
+        job = ObjectiveEvalJob(None, host=HeadlessScriptHost(log_fn=lambda msg: None),
+                               config=cfg, positions={cfg['primary']: dict(x=1, y=2)})
+        job.z0 = 0
+        job.eval_run = EvalRun.create(_TMP_ROOT, 'partial', dict(config=cfg))
+        job.move_absolute = job.sleep = job.log_main = Mock()
+        job.check_running = Mock()
+
+        def capture(key, step, site, offset, zs):
+            job.eval_run.manifest['captures'].append(dict(step=step, fn=key))
+            if key.endswith('_retry'):
+                return dict(issue='no stable fixed frame', best_dz_um=None)
+            result = dict(field=[0, 0], best_dz_um=1., width_um=5., clipped=False)
+            if step == 'grid':
+                result.update(width_um=None, width_issue='missing half-height crossing')
+            return result
+
+        job._grid_site = capture
+        job._step_grid(dict(x_view=.2, y_view=.2))
+        self.assertEqual(job.eval_run.captures(step='grid')[0]['fn'], 'x0y0')
+        self.assertEqual(job.eval_run.captures(step='superseded')[0]['fn'], 'x0y0_retry')
+        results = job.eval_run.manifest['results']
+        self.assertTrue(results['grid']['x0y0']['retained_first'])
+        self.assertEqual(results['grid_summary']['drift_um'], 0)
+
     def test_preset(self):
         c = sequence.dot_preset(.42, 1.25)
         self.assertEqual(c["z_step_um"], 1.25)
@@ -301,6 +376,7 @@ class TestDot(unittest.TestCase):
         from uscope.microscope import StopEvent
         from uscope.scripting import HeadlessScriptHost
         cfg = dict(sequence.dot_preset(.42),
+                   stability_timeout_s=0,
                    grid_extent=.4,
                    z_step_um=1,
                    z_range_um=3)

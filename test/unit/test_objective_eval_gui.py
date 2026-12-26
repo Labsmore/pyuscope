@@ -100,7 +100,7 @@ class TestObjectiveEvalGui(unittest.TestCase):
             "label": "Mitutoyo 5x",
             "na": 0.14,
             "magnification": 5,
-            "notes": "n"
+            "notes": "Setup A\nSecond line"
         })
         ident = self.tab.identity()
         self.assertEqual(ident["label"], "Mitutoyo 5x")
@@ -115,6 +115,7 @@ class TestObjectiveEvalGui(unittest.TestCase):
         self.tab.set_identity({})
         self.tab.cache_load(cachej)
         self.assertEqual(self.tab.identity()["label"], "Mitutoyo 5x")
+        self.assertEqual(self.tab.identity()["notes"], "Setup A\nSecond line")
         self.tab.clear_pos = {"x": 1.0, "y": 2.0}
         snj = {}
         self.tab.cache_sn_save(snj)
@@ -173,6 +174,9 @@ class TestObjectiveEvalGui(unittest.TestCase):
         self.assertFalse(tab.autofocus_cb.isEnabled())
         self.assertFalse(tab.config()["autofocus"])
         self.assertFalse(tab.config()["flat_grid"])
+        self.assertEqual(tab.config()["stability_timeout_s"], 30)
+        self.assertTrue(tab.stability_sb.isEnabled())
+        tab.stability_sb.setValue(55)
         tab.flat_grid_cb.click()
         config = tab.config()
         self.assertTrue(config["flat_grid"])

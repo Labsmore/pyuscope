@@ -3,9 +3,10 @@ from pathlib import Path
 import json
 from types import SimpleNamespace
 
-from uscope.objective_eval.campaign import paired, _midpoint, _delta
+from uscope.objective_eval.campaign import (paired, _midpoint, _delta,
+                                             registered_dot, same_start, site_metrics)
 from uscope.objective_eval.compare import analyze_run
-from uscope.objective_eval.diagnostics import cached, med, grid_stats
+from uscope.objective_eval.diagnostics import MTF_CHANNELS, cached, med, grid_stats
 from uscope.objective_eval.run import EvalRun
 
 
@@ -25,6 +26,47 @@ def supplements(spec):
                              for k in ('grid', 'scale') if entry.get(k)
                          })
     return out
+
+
+def field_quality(m, grid, sites):
+    """Replay failures take precedence over first-pass acquisition status."""
+    recorded = m.get('results') or {}
+    positions = grid.get('positions', {})
+    problems = {}
+    for key in sorted(set(positions) | set(recorded.get('grid', {}))):
+        p = positions.get(key, {})
+        reason = p.get('issue')
+        if p.get('best_dz_um') is None:
+            reason = reason or recorded.get('grid', {}).get(key, {}).get('issue') or 'missing sweep'
+        if reason:
+            problems[key] = reason
+            continue
+        missing = []
+        if p.get('width_um') is None:
+            missing.append('missing half-height crossing')
+        if not p.get('circular_mtf'):
+            missing.append('circular MTF fit failed')
+        if missing:
+            problems[key] = ', '.join(missing)
+    repeat = grid.get('repeat') or {}
+    curve = repeat.get('curve') or {}
+    if curve.get('issue') or curve.get('width_issue'):
+        problems['return'] = curve.get('issue') or curve['width_issue']
+    elif not repeat:
+        problems['return'] = recorded.get('center_repeat', {}).get('issue') or 'missing sweep'
+    if repeat and not curve.get('issue') and not repeat.get('circular_mtf'):
+        problems['return'] = (problems.get('return', '') + ' circular MTF fit failed').strip()
+    for key, site in sites.items():
+        missing = [ch for ch in MTF_CHANNELS if ch + '_mtf50' in site
+                   and site[ch + '_mtf50'] is None]
+        if missing:
+            problems[key + ' MTF'] = 'fit failed for ' + ', '.join(missing)
+        green = site['direction'].get('green', {})
+        if any(green.get('issues', [])):
+            problems[key + ' green'] = ', '.join(filter(None, green['issues']))
+        elif any(green.get('missing_width', [])):
+            problems[key + ' green'] = 'split from peaks only'
+    return problems
 
 
 def load(path, links=None, force=False):
@@ -124,22 +166,20 @@ def load(path, links=None, force=False):
     w = (im.get('width') or 0) - crop.get('left', 0) - crop.get('right', 0)
     h = (im.get('height') or 0) - crop.get('top', 0) - crop.get('bottom', 0)
     positions = grid.get('positions', {})
-    valid = {
-        k: p
-        for k, p in positions.items()
-        if p.get('best_dz_um') is not None and not p.get('issue')
-    }
-    pairs = {
-        k: (p['width_um'], p['circular_mtf']['mtf50'])
-        for k, p in valid.items() if (p.get('width_um') or 0) > 0 and (
-            (p.get('circular_mtf') or {}).get('mtf50') or 0) > 0
-    }
-    mtf = med(t[1] for t in pairs.values())
+    pairs = site_metrics(positions)
+    edges = {k: v for k, (_, v) in pairs.items() if v is not None}
+    mtf = med(edges.values())
+    last = cfg.get('grid_n', 1) - 1
+    corners = [edges.get(f'x{x}y{y}') for x in (0, last) for y in (0, last)] if last else []
     mid = _midpoint(m, grid) if m.get('z0') is not None else None
     if stack.get('reason'):
         notes.append('Crosshair scan rejected: ' + stack['reason'] + '.')
+    problems = field_quality(m, grid, color) if grid and cfg.get('dot_mode') else {}
     if grid.get('invalid_sites'):
-        notes.append('%d field sites rejected.' % grid['invalid_sites'])
+        notes.append('%d field site(s) rejected.' % grid['invalid_sites'])
+    if any('half-height' in reason or 'Z limit' in reason or 'peaks only' in reason
+           for reason in problems.values()):
+        notes.append('Partial focus curves. Check stability and Z clearance before widening the sweep.')
     if grid.get('rejected_bursts'):
         notes.append('%d bursts rejected before fitting.' %
                      grid['rejected_bursts'])
@@ -158,6 +198,7 @@ def load(path, links=None, force=False):
     clear = a.get('clear') or {}
     row = dict(
         label=run.label(),
+        run_notes=obj.get('notes') or '',
         serial=serial or '',
         run_id=m['run_id'],
         rated_na=rating,
@@ -168,23 +209,29 @@ def load(path, links=None, force=False):
         field_width_um=w * axes[0] if w and scale else None,
         field_height_um=h * axes[1] if h and scale else None,
         mtf50_cy_px=mtf,
+        worst_mtf50=min(edges.values(), default=None),
+        corner_mtf50=med(corners),
         mtf50_lp_mm=mtf * 1000 / scale if scale and mtf else None,
         peak_mtf50=med(v['direction'].get('peak_mtf50')
                        for v in color.values()),
         target_texture=(d.get('texture') or {}).get('aligned'),
         displaced_texture=(d.get('texture') or {}).get('displaced'),
-        green_mtf50=med(v.get('green_mtf50') for v in color.values()),
         center_mtf50=grid.get('best_center_mtf50')
         or (center.get('circular_mtf') or {}).get('median'),
         edge_mtf50=center.get('mtf50_cycles_px'),
         return_mtf50=((grid.get('repeat') or {}).get('circular_mtf')
                       or {}).get('mtf50'),
-        width_um=med(p.get('width_um') for p in valid.values()),
+        width_um=med(w for w, _ in pairs.values()),
         center_z_mm=mid,
         drift_um=grid.get('drift_um'),
         field_range_um=grid.get('field_curvature_um'),
-        accepted_sites=len(valid) if positions else None,
-        planned_sites=cfg.get('grid_n', 0)**2 if positions else None,
+        accepted_sites=len(pairs) if grid else None,
+        green_split_sites=sum(v['direction'].get('green', {}).get('split_um') is not None
+                              for v in color.values()),
+        field_issues=' | '.join(f'{k}: {v}' for k, v in problems.items()),
+        mtf_sites=sum(v is not None for _, v in pairs.values()),
+        width_sites=sum(w is not None for w, _ in pairs.values()),
+        planned_sites=cfg.get('grid_n', 0)**2 if grid else None,
         rejected_bursts=grid.get('rejected_bursts'),
         max_motion_px=grid.get('max_motion_px'),
         rb_vertical_px=vertical,
@@ -204,6 +251,15 @@ def load(path, links=None, force=False):
         flat_before_pct=flat.get('before_pct'),
         flat_after_pct=flat.get('after_pct'),
         distortion_k1=(grid.get('distortion') or {}).get('k1'))
+    n = cfg.get('grid_n', 1) // 2
+    center_site = color.get(f'x{n}y{n}', {})
+    for channel in MTF_CHANNELS:
+        key = channel + '_mtf50'
+        value = med(v.get(key) for v in color.values())
+        row[key] = value
+        row[key + '_sites'] = sum(v.get(key) is not None for v in color.values())
+        row['center_' + key] = center_site.get(key)
+        row[key + '_lp_mm'] = value * 1000 / scale if scale and value else None
     for key, sample in sc.get('samples', {}).items():
         if sample.get('endpoint'):
             notes.append(key + ' sharpest at sweep boundary.')
@@ -227,6 +283,7 @@ def load(path, links=None, force=False):
                            notes=notes,
                            cfg=cfg,
                            pairs=pairs,
+                           problems=problems,
                            links=link,
                            short=serial or run.label())
 
@@ -242,7 +299,10 @@ def match(ref, item):
              estimated_na=None,
              na_error=None,
              na_error_pct=None,
-             paired_sites=None)
+             registration_match=None,
+             paired_sites=None,
+             paired_mtf_sites=None,
+             paired_width_sites=None)
     same = (all(
         a.get(k) and a.get(k) == b.get(k)
         for k in ('microscope', 'imager', 'motion'))
@@ -258,13 +318,17 @@ def match(ref, item):
         y['relative_mag'] = x['nominal_mag'] * x['scale_um_px'] / y[
             'scale_um_px']
     if not (ref.cfg.get('dot_mode') and item.cfg.get('dot_mode')
-            and ref.cfg['primary'] == item.cfg['primary'] and all(
-                (a.get('start') or {}).get(k) is not None and a['start'][k] ==
-                (b.get('start') or {}).get(k) for k in 'xy')):
-        item.notes.append(
-            'No matching dot registration. Focus and NA comparison withheld.')
+            and ref.cfg['primary'] == item.cfg['primary']):
+        item.notes.append('Different dot targets. Focus and NA comparison withheld.')
         return
-    y['parfocal_um'] = _delta(y['center_z_mm'], x['center_z_mm'])
+    y["registration_match"] = same_start(a, b)
+    if y["registration_match"]:
+        y['parfocal_um'] = _delta(y['center_z_mm'], x['center_z_mm'])
+    else:
+        item.notes.append('Changed XY registration. Parfocal delta withheld.')
+        if not (registered_dot(a) and registered_dot(b)):
+            item.notes.append('Missing dot check or XY probe. NA comparison withheld.')
+            return
     if (ref.cfg.get('grid_n') != 3 or item.cfg.get('grid_n') != 3
             or ref.a['grid_extent'] != item.a['grid_extent'] or any(
                 ref.cfg.get(k) != item.cfg.get(k)
@@ -273,9 +337,9 @@ def match(ref, item):
         return
     y.update(
         paired(ref.pairs, item.pairs, x['scale_um_px'], y['scale_um_px'],
-               x['rated_na'], y['rated_na']))
+               x['rated_na'], y['rated_na'], is_reference=item is ref))
     if ref.cfg.get('z_range_um') != item.cfg.get('z_range_um'):
         item.notes.append('Different Z spans affect the width estimate.')
-    if not y['na_width_proxy']:
+    if not y['na_width_proxy'] or not y['na_mtf_proxy']:
         item.notes.append(
-            'Need reference NA and five shared sites including center.')
+            'Need reference NA, five shared sites including center per proxy and checked scales for MTF.')

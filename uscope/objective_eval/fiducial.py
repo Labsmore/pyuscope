@@ -63,7 +63,7 @@ def select(dots, scores, limit):
     return quality
 
 
-def circular_mtf(arr, dot=None):
+def circular_mtf(arr, dot=None, *, response=False):
     """MTF50 from local arcs. Bin native samples by signed radial distance.
 
     Correct small ellipticity before pooling. Separate sectors limit the
@@ -91,6 +91,7 @@ def circular_mtf(arr, dot=None):
                8).astype(int) % 16
     samples = tile[band]
     values = []
+    curves = []
     for i in range(16):
         use = sectors == i
         counts = np.bincount(bins[use], minlength=96)
@@ -109,23 +110,45 @@ def circular_mtf(arr, dot=None):
         mtf /= mtf[0]
         cross = np.flatnonzero(mtf[:129] <= .5)
         if len(cross):
+            if response:
+                curves.append(mtf[:129])
             j = cross[0]
             values.append(
                 float((j - (.5 - mtf[j]) / (mtf[j - 1] - mtf[j])) / 256))
     if len(values) < 8:
         return None
-    return dict(mtf50=float(np.median(values)),
-                sectors=len(values),
-                diameter_px=dot["diameter_px"])
+    result = dict(mtf50=float(np.median(values)),
+                  sectors=len(values),
+                  diameter_px=dot["diameter_px"])
+    if response:
+        # Four bins/pixel and a 1024-point FFT give 1/256 cycle/pixel.
+        result['response'] = np.median(curves, axis=0).tolist()
+    return result
 
 
 def sweep_issue(curve, dzs, scores, indices, planned):
-    """Shared live/offline checks. A quadratic fit can bridge a missing peak."""
+    """Check location of the peak independently of half-height coverage."""
     if len(set(dzs)) < max(5, math.ceil(.75 * planned)):
         return "insufficient Z coverage"
-    if curve["clipped"] or curve["width"] is None:
-        return "unbracketed focus peak"
+    if curve["clipped"]:
+        return "peak at Z limit"
     i = int(np.argmax(scores))
     if (indices[i] - 1 not in indices or indices[i] + 1 not in indices):
         return "gap beside focus peak"
+    if curve["width"] is None:
+        # For a partial curve require a strict local maximum and keep the
+        # fitted vertex inside the two supporting samples.
+        if not (scores[i] > max(scores[i - 1], scores[i + 1])
+                and dzs[i - 1] < curve["best_z"] < dzs[i + 1]):
+            return "uncertain focus peak"
     return None
+
+
+def check_sweep(curve, dzs, scores, indices, planned):
+    """Share the same acceptance rules between acquisition and replay."""
+    issue = sweep_issue(curve, dzs, scores, indices, planned)
+    if issue:
+        curve.update(issue=issue, best_z=None, width=None)
+    elif curve["width"] is None:
+        curve["width_issue"] = "missing half-height crossing"
+    return curve

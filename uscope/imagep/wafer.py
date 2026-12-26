@@ -110,10 +110,15 @@ def find_wafer(capture, start, x_view, side="Left", diameter=None, flat="None",
         raise WaferError("Check the starting side and center the rim.")
     ends = [first, first]
     points = [p0]
+    # Limit tangent prediction error (roughly stride**2 / (2 * radius))
+    # even on the smallest preset. Alternate which end goes first so the
+    # stage only crosses the starting view once per pair.
+    stride = min(1.8 * step, math.sqrt(.35 * step * 12.7))
     for i in range(1, 25):
-        for j, sign in enumerate((-1, 1)):
+        for j in ((0, 1) if i % 2 else (1, 0)):
+            sign = 2 * j - 1
             point, direction = ends[j]
-            obs = observe(point + sign * .85 * step * direction)
+            obs = observe(point + sign * stride * direction)
             found = edge(obs, side_for([direction[1], -direction[0]]))
             if found is None or found[1] @ direction < .75:
                 raise WaferError("Lost the curved edge. Start nearer the middle of the left side.")
@@ -144,24 +149,46 @@ def find_wafer(capture, start, x_view, side="Left", diameter=None, flat="None",
             offset += step * (.6 if obs.die_fraction() > .5 else -.6)
         raise WaferError("Could not verify the wafer rim. Check diameter and edge contrast.")
 
-    # Long baselines make the fit insensitive to small errors in local
-    # curvature. Stay away from both poles where a horizontal flat may be.
-    directions = [(-1, 0), (-.8, .6), (.8, .6), (1, 0), (.8, -.6), (-.8, -.6)]
-    # Follow the perimeter from the last view to avoid repeated crossings.
-    last = ends[1][0] - center
+    # Stay clear of both the primary flat and secondary orientation flats.
+    # The starting arc and four diagonal views give long baselines even
+    # when the edge directly opposite the start is straight.
+    directions = [(-.8, .6), (.8, .6), (.8, -.6), (-.8, -.6)]
+    last = points[-1] - center
     index = np.argmax(np.asarray(directions) @ last)
-    samples = [probe(d, 9) for d in directions[index:] + directions[:index]]
-    center, radius = fit_circle(samples, diameter / 2 if diameter else None)
+    samples = [p0]
+    for d in directions[index:] + directions[:index]:
+        samples.append(probe(d, 9))
+        if len(samples) == 3:
+            # Only refine from well separated views. The starting view can
+            # coincide with one of the two diagonals.
+            a, b = np.asarray(samples[1:]) - p0
+            if abs(a[0]*b[1] - a[1]*b[0]) > .25 * radius**2:
+                refined, r = fit_circle(samples)
+                if np.linalg.norm(refined - center) + abs(r - radius) < 6 * step:
+                    center, radius = refined, r
+                    log("Refined diameter %.3f mm. Verifying remaining rim." %
+                        (2 * radius))
+    # A nominal diameter is a search hint. Use measured dimensions for
+    # coverage, but never silently accept the wrong size.
+    center, radius = fit_circle(samples)
+    if diameter and abs(2 * radius - diameter) > .02 * diameter:
+        raise WaferError("Measured diameter %.3f mm disagrees with %.3f mm. "
+                         "Check the size or try Auto." % (2 * radius, diameter))
     errors = np.abs(np.linalg.norm(np.vstack((points, samples)) - center,
                                    axis=1) - radius)
-    if max(errors) > .12 * step:
-        raise WaferError("Rim does not match the circle. Check size or try Auto.")
-    wafer = dict(x=float(center[0]), y=float(center[1]), radius=radius)
+    # A small stage skew is visible on long baselines. Include the measured
+    # residual in coverage so accepting it cannot eat into the user's border.
+    if max(errors) > max(.12 * step, .003 * radius):
+        raise WaferError("Rim deviates from the circle by %.3f mm. Check for "
+                         "movement, a flat or an incorrect objective." % max(errors))
+    wafer = dict(x=float(center[0]), y=float(center[1]), radius=radius,
+                 max_error=float(max(errors)))
     if flat != "None":
         p = probe(SIDES[flat], 3 + math.ceil(.15 * radius / (.6 * step)))
-        if abs(p[1] - center[1]) < .85 * radius:
+        axis = 0 if flat in ("Left", "Right") else 1
+        if (p - center) @ SIDES[flat] < .85 * radius:
             raise WaferError("Flat is too far from the fitted rim.")
-        wafer[flat.lower()] = float(p[1])
+        wafer[flat.lower()] = float(p[axis])
     return wafer
 
 
@@ -169,13 +196,14 @@ def bounds(wafer, view_wh, z=None):
     """XY3P view centers enclosing the disk with margin, trimmed at a flat."""
     x, y, r = wafer["x"], wafer["y"], wafer["radius"]
     margin = wafer["margin"]
-    dx = r + margin - view_wh[0] / 2
+    left = wafer.get("left", x - r) - margin + view_wh[0] / 2
+    right = wafer.get("right", x + r) + margin - view_wh[0] / 2
     bottom = wafer.get("bottom", y - r) - margin + view_wh[1] / 2
     top = wafer.get("top", y + r) + margin - view_wh[1] / 2
-    if dx <= 0 or top <= bottom:
+    if right <= left or top <= bottom:
         raise WaferError("Wafer is too small for this field of view.")
-    corners = {"ll": dict(x=x-dx, y=bottom), "lr": dict(x=x+dx, y=bottom),
-               "ul": dict(x=x-dx, y=top)}
+    corners = {"ll": dict(x=left, y=bottom), "lr": dict(x=right, y=bottom),
+               "ul": dict(x=left, y=top)}
     if z is not None:
         for pos in corners.values():
             pos["z"] = z

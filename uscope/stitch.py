@@ -426,6 +426,31 @@ class XystitchRemoteEngine(XystitchEngine):
                                log=log)
 
 
+class PushbroomEngine(Engine):
+    name = "pushbroom"
+    title = "Pushbroom stitch (local BigTIFF)"
+
+    def can_stitch(self, scan_dir):
+        scan = read_uscan(scan_dir)
+        if scan.get("status") != "complete" or "pushbroom" not in (
+                scan.get("pconfig") or {}):
+            return "requires a complete pushbroom panorama"
+
+    def output_dir(self, scan_dir):
+        return os.path.join(scan_dir, "pushbroom")
+
+    def output(self, scan_dir):
+        path = os.path.join(self.output_dir(scan_dir), "panorama.tif")
+        return path if os.path.isfile(path) else None
+
+    def start(self, image_dir, scan_dir, name, lazy=True, log=print, **kwargs):
+        from uscope.imagep.pushbroom_stitch import read_grid, stitch_grid
+        if lazy and self.output(scan_dir):
+            return self.output(scan_dir)
+        grid = read_grid(read_uscan(scan_dir), image_dir)
+        return stitch_grid(*grid, self.output_dir(scan_dir), log)
+
+
 # name => Engine, in display order
 ENGINES = OrderedDict()
 
@@ -445,6 +470,7 @@ for _engine in (
         FijiEngine(),
         XystitchLocalEngine(),
         XystitchRemoteEngine(),
+        PushbroomEngine(),
 ):
     register_engine(_engine)
 BUILTIN_ENGINES = tuple(ENGINES)

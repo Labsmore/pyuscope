@@ -1,9 +1,9 @@
 """
 Pushbroom imaging: sweep rows grabbing frames as fast as the camera delivers
 and place them by image shifts fused with stage status
-Map resolution only (see uscope/minimap.py): frames are a little blurred
+Moving frames can blur fine detail, especially at long exposures.
 
-Used by the minimap tab (explore) and die setup (rough die mosaic)
+Used by minimap, die setup and full resolution panorama sweeps.
 session: ArgusCommon or HeadlessSession
 """
 

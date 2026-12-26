@@ -434,6 +434,10 @@ class PointGenerator2P(PlannerPlugin):
             self.log("  ROI exclusions active")
 
     def iterate(self, state):
+        if "pushbroom" in self.pc.j and not self.dry:
+            from uscope.planner.pushbroom import PanoramaSweeper
+            yield from PanoramaSweeper(self.planner).iterate(self)
+            return
         # columns
         for (pos, _ll, (ul_col, ul_row)) in self.gen_pos_ll_ul():
             self.itered_xy_points += 1
@@ -832,6 +836,10 @@ class PointGenerator3P(PlannerPlugin):
         self.motion.move_absolute(pos)
 
     def iterate(self, state):
+        if "pushbroom" in self.pc.j and not self.dry:
+            from uscope.planner.pushbroom import PanoramaSweeper
+            yield from PanoramaSweeper(self.planner).iterate(self)
+            return
         for (pos, _ll, (ul_col, ul_row)) in self.gen_pos_ll_ul():
             self.log('')
             self.itered_xy_points += 1
@@ -1257,7 +1265,9 @@ class PlannerCaptureImage(PlannerPlugin):
                 self.planner.imager.take()
             else:
                 tstart = time.time()
-                capim = self.planner.imager.get_by_mode(mode=self.get_mode)
+                capim = state.get("sweep_image")
+                if capim is None:
+                    capim = self.planner.imager.get_by_mode(mode=self.get_mode)
                 im = capim.image
                 self.update_corrections(capim)
                 tend = time.time()
@@ -1349,7 +1359,7 @@ class PlannerSaveImage(PlannerPlugin):
                     os.remove(fn_tmp)
                 raise
             meta = {
-                "position": self.motion.pos(),
+                "position": state.get("sweep_position") or self.motion.pos(),
             }
             # FIXME: move this to modifiers so its more automatic per plugin
             if "col" in state:

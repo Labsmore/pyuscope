@@ -331,6 +331,9 @@ class ScanRunner:
                 self.log("Run aborted: directory already exists")
                 ret["result"] = "init_failure"
                 return ret
+            if "pushbroom" in pconfig:
+                from uscope.planner.pushbroom import validate
+                validate(pconfig, self.session.imager)
             finder = None
             if "auto_setup" in hconfig:
                 from uscope.auto_scan import prepare, FindFailed

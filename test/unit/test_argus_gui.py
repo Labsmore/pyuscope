@@ -128,6 +128,8 @@ class TestArgusGui(unittest.TestCase):
                                  page not in ("Die", "Wafer"))
                 self.assertEqual(scan_widget.controls_w.isVisible(),
                                  page not in ("Die", "Wafer"))
+                self.assertEqual(scan_widget.pushbroom_cb.isVisible(),
+                                 page != "Die")
                 self.assertEqual(panorama.die_mode(), page == "Die")
             # Scan button above the fold: only as tall as the shown page
             for widget in panorama.planner_pages.values():
@@ -1303,6 +1305,34 @@ class TestArgusGui(unittest.TestCase):
         self.assertEqual(self.mw.imagerTab.scan_settings_summary(), [])
         ippj = ac.scan.post_process_ippj()
         self.assertIn("fiji_stitch", ippj)
+
+    def test_pushbroom_options(self):
+        widget = self.mw.panoramaTab.scan_widget
+        cache = {}
+        widget._cache_save(cache)
+        try:
+            widget.pushbroom_cb.setChecked(True)
+            widget.stitch_engine_cbs["pushbroom"].setChecked(True)
+            self.assertFalse(widget.autofocus_cb.isEnabled())
+            self.assertFalse(widget.scan_autofocus(False))
+            widget.sweep_speed.setCurrentIndex(1)
+            pc = {}
+            self.mw.ac.mw.update_pconfig(pc)
+            self.assertEqual(pc["pushbroom"], {"fovs": .25})
+            self.assertIn("pushbroom", pc["ipp"]["stitch_engines"])
+            with patch.object(self.mw.ac, "capture_modifier_pconfig",
+                              return_value={"n": 2}), patch.object(
+                                  QMessageBox, "warning") as warn:
+                self.assertFalse(widget.confirm_scan(False))
+                warn.assert_called_once()
+            widget.pushbroom_cb.setChecked(False)
+            self.assertFalse(widget.sweep_speed.isEnabled())
+            pc = {}
+            widget._update_pconfig(pc)
+            self.assertNotIn("pushbroom", pc)
+            self.assertNotIn("pushbroom", pc["ipp"]["stitch_engines"])
+        finally:
+            widget._cache_load(cache)
 
     def test_start_scan_dialog(self):
         from uscope.gui import imaging as imaging_mod

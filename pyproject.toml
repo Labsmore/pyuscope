@@ -43,6 +43,8 @@ dependencies = [
     "websockets>=13.1",
     "werkzeug",
     "reportlab>=4.4.3",
+    "tifffile>=2023.7.10",
+    "imagecodecs>=2023.3.16",
 ]
 
 [project.urls]

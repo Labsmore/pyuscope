@@ -345,5 +345,135 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(pushbroom.sweep_velocity(motion, 1.0, None), 10.0)
 
 
+class TestPanorama(unittest.TestCase):
+    def test_retile(self):
+        from uscope.planner.pushbroom import render
+        from uscope.imager.image_sequence import CapturedImage
+        world = np.random.default_rng(42).integers(0, 256, (32, 210, 3),
+                                                  dtype=np.uint8)
+        for direction in (1, -1):
+            offsets = list(range(0, 111, 10))[::direction]
+            frames = [(i, CapturedImage(Image.fromarray(world[:, i:i+100])))
+                      for i in offsets]
+            xs = [i / 100 for i in offsets]
+            row = dict(start=xs[0], end=xs[-1])
+            tiles = [(dict(x=i / 100), None, None) for i in (0, 55, 110)]
+            images = list(render(frames, xs, row, tiles, 1))
+            self.assertEqual(len(images), 3)
+            for n, cap in enumerate(images):
+                np.testing.assert_array_equal(np.asarray(cap.image),
+                                              world[:, n*55:n*55+100])
+        with self.assertRaisesRegex(ValueError, "Gap"):
+            list(render(frames[::11], xs[::11], row, tiles, 1))
+
+    def test_optical_check(self):
+        from uscope.planner.pushbroom import optical_positions
+        world = np.random.default_rng(12).integers(0, 256, (80, 300, 3),
+                                                   dtype=np.uint8)
+        for start, end in ((0., 1.), (1., 0.)):
+            row = dict(start=start, end=end)
+            xs = np.linspace(start, end, 6)
+            frames = [(x, world[:, int(round(x*100)):int(round(x*100))+100])
+                      for x in xs]
+            np.testing.assert_allclose(optical_positions(frames, row, 1),
+                                       xs, atol=.01)
+            self.assertIsNone(optical_positions(frames[:-1], row, 1))
+            self.assertIsNone(optical_positions([(0, world[:, :100] * 0)] * 3,
+                                                 row, 1))
+
+    def test_conflicts(self):
+        from uscope.planner.pushbroom import validate
+        pc = {"imager": {}, "pushbroom": {}}
+        validate(pc)
+        for fmt in ("ARGB64", "GRAY8", "GRAY16_LE"):
+            camera = types.SimpleNamespace(remote=lambda: False,
+                                           get_capture_format=lambda: fmt)
+            with self.assertRaisesRegex(ValueError, "8-bit"):
+                validate(pc, camera)
+        for bad in [{"imager": {"hdr": {}}}, {"points-stacker": {}},
+                    {"image-stabilization": {}}, {"stacker-drift": {}},
+                    {"pushbroom": {"fovs": 0}},
+                    {"points-xy3p": {"refocus": True}},
+                    {"points-xy3p": {"corners": {"ll": {"z": 2},
+                                                 "lr": {"z": 1}}}}]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate({**pc, **bad})
+
+    def test_retry(self):
+        from uscope.planner.pushbroom import PanoramaSweeper, PlacementError
+        sweeper = PanoramaSweeper.__new__(PanoramaSweeper)
+        sweeper.log = lambda msg: None
+        sweeper.args = {"velocity": 2}
+        sweeper.interval = .1
+        calls = []
+
+        def fail(tiles):
+            calls.append((sweeper.args["velocity"], sweeper.interval))
+            raise PlacementError("gap")
+
+        sweeper.capture_once = fail
+        with self.assertRaises(PlacementError):
+            list(sweeper.capture([]))
+        self.assertEqual(calls, [(2, .1), (1, .2)])
+        self.assertEqual(sweeper.args["velocity"], 2)
+        self.assertEqual(sweeper.interval, .1)
+
+        sweeper.planner = types.SimpleNamespace(pc=types.SimpleNamespace(
+            j={"points-xy3p": {"wafer": {"radius": 50}}}))
+
+        def section(tiles):
+            if len(tiles) > 1:
+                raise PlacementError("gap")
+            yield tiles[0]
+
+        sweeper.capture_once = section
+        self.assertEqual(list(sweeper.capture([1, 2, 3])), [1, 2, 3])
+        self.assertEqual(sweeper.args["velocity"], 2)
+
+    def test_continuous(self):
+        from uscope.planner.pushbroom import PanoramaSweeper
+        from uscope.imager.image_sequence import CapturedImage
+        obj = types.SimpleNamespace
+        world = np.random.default_rng(2).integers(0, 256, (500, 700, 3),
+                                                  dtype=np.uint8)
+        mt = FakeMotionThread(.1, dict(x=3., y=2.))
+        raw = FakeImager(mt, world)
+
+        def grab(**kwargs):
+            cap = raw.get()
+            return CapturedImage(cap.image, t_arrival=cap.t_arrival)
+
+        imager = obj(wh=lambda: (W, H), get_processed=grab)
+        imager.session = obj(motion_thread=mt, imager=imager,
+                             usc=obj(imager=obj(frame_latency=lambda: 0)))
+        planner = obj(imager=imager, microscope=imager.session, log=lambda msg: None,
+                      pc=obj(j={"imager": {"x_view": 1.28},
+                                "pushbroom": {"fovs": 2}}),
+                      motion=obj(move_absolute=lambda p: mt.move(p, None), pos=mt.pos),
+                      se=FakeStopEvent(), check_yield=lambda: None,
+                      check_running=lambda: None)
+        tiles = [(dict(x=x, y=2.), None, (i, 0))
+                 for i, x in enumerate((1.4, 2.2, 3.))]
+        points = obj(gen_pos_ll_ul=lambda: iter(tiles), itered_xy_points=0,
+                     filename_part=lambda c, r: str(c))
+        out = list(PanoramaSweeper(planner).iterate(points))
+        self.assertEqual([s["col"] for _, s in out], [2, 1, 0])
+        np.testing.assert_array_equal(
+            np.asarray(out[0][1]["sweep_image"].image)[:, :48],
+            np.asarray(out[1][1]["sweep_image"].image)[:, -48:])
+        self.assertEqual(mt.motion.status_cbs, [])
+
+        # Stop during motion, before the next tile can be produced.
+        def cancel():
+            if mt.current is not None:
+                raise MicroscopeStop()
+
+        planner.se.poll = cancel
+        with self.assertRaises(MicroscopeStop):
+            list(PanoramaSweeper(planner).iterate(points))
+        self.assertGreater(mt.pos()["x"], 1.4)
+        self.assertEqual(mt.motion.status_cbs, [])
+
+
 if __name__ == "__main__":
     unittest.main()

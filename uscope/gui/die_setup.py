@@ -317,15 +317,19 @@ class WaferSetupWidget(DieSetupWidget):
     kind = "wafer"
     help_text = (
         "Center a curved edge in focus, preferably on the left with bare stage "
-        "to the left and wafer to the right. Orient a flat at the top or bottom. "
-        "Use the correct objective and set exposure first. Find walks the rim "
+        "to the left and wafer to the right. Select a flat to trim that side. "
+        "Diameter is a hint. Set the objective and exposure first. Find follows the rim "
         "and checks distant edges at the same Z. Check clearance across the wafer. "
-        "Scan here for circular coverage. XY3P shows the enclosing rectangle.")
+        "Leave extra border for drift on long scans. Scan here for circular "
+        "coverage. XY3P shows the enclosing rectangle.")
 
     def result_text(self, summary):
         w = summary["wafer"]
-        return "Diameter %.3f mm, center X %.3f Y %.3f mm" % (
+        text = "Diameter %.3f mm, center X %.3f Y %.3f mm" % (
             2 * w["radius"], w["x"], w["y"])
+        if "max_error" in w:
+            text += ", max rim error %.0f µm" % (1000 * w["max_error"])
+        return text
 
     def confirm_found(self):
         if self.scan_widget.confirm_scan(die_mode=True, wafer=True):

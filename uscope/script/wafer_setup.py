@@ -17,9 +17,11 @@ class Plugin(DiePlugin):
         return {
             "Diameter": choice("diameter", DIAMETERS),
             "Starting edge": choice("side", SIDES),
-            "Flat": choice("flat", ["None", "Top", "Bottom"]),
+            "Flat": choice("flat", ["None", "Top", "Bottom", "Left", "Right"]),
+            # Long sweeps can shift the apparent center by almost a field
+            # even when the local rim fit is excellent.
             "Border (fraction of view)": dict(widget="QLineEdit", key="border",
-                                               type=float, default="0.2"),
+                                               type=float, default="0.9"),
             "Autofocus at start": choice("autofocus_start", ["No", "Yes"]),
         }
 
@@ -54,14 +56,14 @@ class Plugin(DiePlugin):
             wafer = find_wafer(capture, (start["x"], start["y"]), view[0],
                                side=vals["side"], flat=vals["flat"],
                                diameter=DIAMETERS[vals["diameter"]], log=self.log)
-            wafer["margin"] = min(view) * vals["border"]
+            wafer["margin"] = min(view) * vals["border"] + wafer["max_error"]
             corners = bounds(wafer, view, start.get("z"))
             for pos in corners.values():
                 self.session.motion.check_valid_position(pos)
         except (WaferError, AxisExceeded) as exc:
-            self.move_absolute(start)
+            self.move_absolute(dict(x=start["x"], y=start["y"]))
             self.fail(str(exc))
-        self.move_absolute(start)
+        self.move_absolute(dict(x=start["x"], y=start["y"]))
         self.summary = {"wafer": wafer}
         self.log("Wafer center X %.3f Y %.3f, diameter %.3f mm" %
                  (wafer["x"], wafer["y"], 2 * wafer["radius"]))

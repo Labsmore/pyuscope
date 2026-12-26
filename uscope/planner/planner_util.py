@@ -134,6 +134,11 @@ def get_planner(microscope,
 
     imager = microscope.imager_ts()
     motion = microscope.motion_ts()
+    if "pushbroom" in pconfig:
+        from uscope.planner.pushbroom import validate
+        validate(pconfig, imager)
+        if not any(k in pconfig for k in ("points-xy2p", "points-xy3p")):
+            raise ValueError("Pushbroom requires a local XY panorama")
     if "points-xy2p" in pconfig:
         pipeline_names.append("points-xy2p")
     if "points-xy3p" in pconfig:
@@ -146,7 +151,7 @@ def get_planner(microscope,
     if "image-stabilization" in pconfig:
         pipeline_names.append("image-stabilization")
     # FIXME: might eventually want to support this, but frame sync needs fixing
-    if not imager.remote():
+    if not imager.remote() and "pushbroom" not in pconfig:
         pipeline_names.append("kinematics")
     pipeline_names.append("image-capture")
     if not imager.remote():

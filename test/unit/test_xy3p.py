@@ -16,6 +16,7 @@ os.environ.setdefault("PYUSCOPE_MOCK_LATENCY", "0")
 
 import unittest
 
+from uscope.microscope import MicroscopeStop
 from uscope.planner import xy3p
 from uscope.session import HeadlessSession
 
@@ -232,6 +233,21 @@ class TestXY3PScan(SessionTestCase):
                                          scan_dirs[0]))
         self.assertTrue([fn for fn in images if fn.endswith(".jpg")], images)
 
+    def test_pushbroom_scan(self):
+        self.planner.set_corners(self.small_corners())
+        ret, results = self.go(user_basename="sweep",
+                               update_pconfig=lambda pc: pc.update(pushbroom={}))
+        self.assertTrue(ret)
+        self.assertEqual(results[0]["result"], "ok", results)
+        meta = results[0]["meta"]
+        self.assertEqual(meta["status"], "complete")
+        self.assertEqual(len(meta["files"]), 4)
+        for name, entry in meta["files"].items():
+            self.assertEqual(name, "c%03d_r%03d.jpg" %
+                             (entry["col"], entry["row"]))
+            self.assertAlmostEqual(entry["position"]["x"],
+                                   entry["col"] * self.session.objective_config()["x_view"] / 2)
+
     def test_go_not_ready(self):
         with self.assertRaises(ValueError):
             self.planner.go(autofocus=True)
@@ -272,11 +288,16 @@ class TestXY3PScan(SessionTestCase):
         self.assertFalse(ret)
         self.assertFalse(self.session.is_planner_running())
         self.assertEqual(results, [])
-        # Stop is processed asynchronously and fails whatever is queued
-        deadline = time.time() + 5
-        while self.session.motion_thread._stop_requested:
-            self.assertLess(time.time(), deadline)
-            time.sleep(0.01)
+        # The worker clears _stop_requested before draining its queue.
+        # Wait for a read to succeed before the next scan uses this session.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                self.session.motion_thread.pos()
+                break
+            except MicroscopeStop:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,24 @@ class TestWafer(unittest.TestCase):
         with self.assertRaises(WaferError):
             find_wafer(camera, [-50, 0], 2, diameter=150)
 
+    def test_secondary_flat_and_nominal_hint(self):
+        # The opposite pole is inset by almost a field. It is not part of
+        # the circular rim, even when the user only specifies a bottom flat.
+        camera = self.camera(lambda x, y: ((x*x + y*y < 49.5**2)
+                                           & (x < 48.5) & (y > -47)))
+        for diameter, flat in ((None, "None"), (100, "Right"), (100, "Bottom")):
+            with self.subTest(flat=flat):
+                wafer = find_wafer(camera, [-49.5, 0], 2, diameter=diameter,
+                                   flat=flat)
+                self.assertAlmostEqual(wafer["radius"], 49.5, delta=.06)
+                self.assertLess(wafer["max_error"], .06)
+                wafer["margin"] = .25
+                corners = bounds(wafer, (2, 2))
+                if flat == "Right":
+                    self.assertAlmostEqual(corners["lr"]["x"], 47.75, delta=.06)
+                if flat == "Bottom":
+                    self.assertAlmostEqual(corners["ll"]["y"], -46.25, delta=.06)
+
     def test_no_curvature(self):
         for camera in (self.camera(lambda x, y: x > 0),
                        self.camera(lambda x, y: x == x)):

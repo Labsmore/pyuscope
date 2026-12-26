@@ -379,6 +379,13 @@ class LocalStitchTab(ArgusTab):
     def open_result_clicked(self):
         job = self.selected_job()
         if job and job.get("output"):
+            if job.get("engine") == "pushbroom":
+                from uscope.gui.panorama_viewer import PanoramaViewer
+                try:
+                    PanoramaViewer(job["output"], self).show()
+                except Exception as exc:
+                    QMessageBox.warning(self, "Cannot open panorama", str(exc))
+                return
             QDesktopServices.openUrl(QUrl.fromLocalFile(job["output"]))
 
     def stitch_clicked(self):

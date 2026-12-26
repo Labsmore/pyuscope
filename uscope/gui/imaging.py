@@ -1209,7 +1209,8 @@ class PanoramaScanWidget(AWidget):
         self.controls_w = QWidget()
         controls_layout = QVBoxLayout()
         controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.addWidget(self.options_gb())
+        self.scan_options = self.options_gb()
+        layout.addWidget(self.scan_options)
         controls_layout.addWidget(self.go_pause_pb)
         progress_layout = QHBoxLayout()
         progress_layout.addWidget(self.progress_bar, 1)
@@ -1251,6 +1252,23 @@ class PanoramaScanWidget(AWidget):
         self.autofocus_cb = QCheckBox("Autofocus corners")
         self.autofocus_cb.setChecked(self.ac.microscope.has_z())
         layout.addWidget(self.autofocus_cb)
+        sweep = QHBoxLayout()
+        self.pushbroom_cb = QCheckBox("Pushbroom")
+        self.pushbroom_cb.setToolTip(
+            "Sweep horizontal rows at the selected resolution. Use short "
+            "exposures to limit blur. Requires equal left and right Y and Z, "
+            "without HDR, stacking or image stabilization.")
+        sweep.addWidget(self.pushbroom_cb)
+        self.sweep_speed = QComboBox()
+        for speed in (0.1, 0.25, 0.5, 1, 2):
+            self.sweep_speed.addItem("%g fields/s" % speed, speed)
+        self.sweep_speed.setCurrentIndex(2)
+        self.sweep_speed.setEnabled(False)
+        self.pushbroom_cb.toggled.connect(self.sweep_speed.setEnabled)
+        self.pushbroom_cb.toggled.connect(self.autofocus_cb.setDisabled)
+        sweep.addWidget(self.sweep_speed)
+        sweep.addStretch()
+        layout.addLayout(sweep)
 
         def process_gb():
             layout = QVBoxLayout()
@@ -1274,9 +1292,14 @@ class PanoramaScanWidget(AWidget):
             # Engine name => check box, see uscope/stitch.py
             self.stitch_engine_cbs = {}
             for name, engine in stitch.ENGINES.items():
-                if name in stitch.BUILTIN_ENGINES:
+                if name in stitch.BUILTIN_ENGINES and name != "pushbroom":
                     continue
                 cb = QCheckBox(engine.title)
+                if name == "pushbroom":
+                    cb.setVisible(self.pushbroom_cb.isChecked())
+                    self.pushbroom_cb.toggled.connect(cb.setVisible)
+                    cb.setToolTip("Save a full-resolution tiled pyramid and "
+                                  "a smaller overview in the scan directory.")
                 why = engine.unavailable()
                 if why:
                     cb.setEnabled(False)
@@ -1452,7 +1475,8 @@ class PanoramaScanWidget(AWidget):
 
     def scan_autofocus(self, die_mode):
         # Find die already focused the corners
-        return self.autofocus_cb.isChecked() and not die_mode
+        return (not self.pushbroom_cb.isChecked()
+                and self.autofocus_cb.isChecked() and not die_mode)
 
     def scan_ready(self, die_mode):
         """
@@ -1518,6 +1542,15 @@ class PanoramaScanWidget(AWidget):
                 mb_type = QMessageBox.warning
 
         scan_settings = "Scan settings:"
+        if self.pushbroom_cb.isChecked():
+            if any(self.ac.capture_modifier_pconfig(k)
+                   for k in ("hdr", "stacker", "stabilization")):
+                QMessageBox.warning(self, "Pushbroom",
+                                    "Turn off HDR, focus stacking and image "
+                                    "stabilization before using pushbroom.")
+                return False
+            scan_settings += "\nPushbroom at " + self.sweep_speed.currentText()
+            warning += "\nContinuous motion can blur detail. Use a short exposure."
         if wafer:
             scan_settings += "\nNo autofocus at the bounding corners"
         elif die_mode:
@@ -1578,13 +1611,18 @@ class PanoramaScanWidget(AWidget):
     def update_ippj(self, ippj):
         ippj["fiji_stitch"] = self.fiji_stitch_cb.isChecked()
         ippj["xystitch"] = self.xystitch_mode()
-        ippj["stitch_engines"] = self.plugin_engines()
+        ippj["stitch_engines"] = [
+            n for n in self.plugin_engines()
+            if n != "pushbroom" or self.pushbroom_cb.isChecked()
+        ]
         ippj["write_html_viewer"] = self.html_cb.isChecked()
         ippj["write_quick_pano"] = self.quick_stitch_cb.isChecked()
         ippj["write_snapshot_grid"] = self.snapshot_grid_cb.isChecked()
         ippj["keep_intermediates"] = self.keep_intermediate_cb.isChecked()
 
     def _update_pconfig(self, pconfig):
+        if self.pushbroom_cb.isChecked():
+            pconfig["pushbroom"] = {"fovs": self.sweep_speed.currentData()}
         # Serialized into pprocess.py CLI option
         ippj = pconfig.setdefault("ipp", {})
         self.update_ippj(ippj)
@@ -1600,6 +1638,9 @@ class PanoramaScanWidget(AWidget):
             "xystitch": self.xystitch_mode(),
             "stitch_engines": self.plugin_engines(),
             "autofocus": self.autofocus_cb.isChecked(),
+            "pushbroom": self.pushbroom_cb.isChecked(),
+            "pushbroom_stitch": self.stitch_engine_cbs["pushbroom"].isChecked(),
+            "pushbroom_speed": self.sweep_speed.currentData(),
             "keep_intermediate": self.keep_intermediate_cb.isChecked(),
             "html": self.html_cb.isChecked(),
             "quick_stitch": self.quick_stitch_cb.isChecked(),
@@ -1616,10 +1657,15 @@ class PanoramaScanWidget(AWidget):
             self.fiji_stitch_cb.setChecked(j.get("fiji_stitch", False))
         self.set_xystitch_mode(j.get("xystitch", None))
         for name, cb in self.stitch_engine_cbs.items():
-            if cb.isEnabled():
+            if name == "pushbroom":
+                cb.setChecked(j.get("pushbroom_stitch", True))
+            elif cb.isEnabled():
                 cb.setChecked(name in j.get("stitch_engines", []))
         self.autofocus_cb.setChecked(
             j.get("autofocus", self.ac.microscope.has_z()))
+        self.pushbroom_cb.setChecked(j.get("pushbroom", False))
+        index = self.sweep_speed.findData(j.get("pushbroom_speed", 0.5))
+        self.sweep_speed.setCurrentIndex(index if index >= 0 else 2)
         self.keep_intermediate_cb.setChecked(j.get("keep_intermediate", True))
         self.html_cb.setChecked(j.get("html", False))
         self.quick_stitch_cb.setChecked(j.get("quick_stitch", False))
@@ -1974,6 +2020,14 @@ class PanoramaTab(ArgusTab):
         if planner_hconfig is None:
             self.ac.log("Failed to get scan config :(")
             return
+        if "pushbroom" in planner_hconfig["pconfig"]:
+            from uscope.planner.pushbroom import validate
+            try:
+                validate(planner_hconfig["pconfig"], self.ac.imager)
+            except ValueError as exc:
+                self.ac.log(str(exc))
+                QMessageBox.warning(self, "Pushbroom", str(exc))
+                return
         # Leave image controls at current value when not batching?
         # Should be a nop but better to just leave alone
         del planner_hconfig["pconfig"]["imager"]["properties"]
@@ -2026,6 +2080,10 @@ class PanoramaTab(ArgusTab):
         # Die mode scans with the settings from the XY3P tab
         self.scan_widget.name_w.setVisible(self.active_setup() is None)
         self.scan_widget.controls_w.setVisible(self.active_setup() is None)
+        # Wafer has its own start buttons and fixed focus, but shares the
+        # scan mode, speed and post-processing choices with both XY pages.
+        self.scan_widget.scan_options.setVisible(not self.die_mode())
+        self.scan_widget.autofocus_cb.setVisible(self.active_setup() is None)
         # QStackedWidget is as tall as its tallest page otherwise (Die: log)
         current = self.planner_widget_tabs.currentWidget()
         for i in range(self.planner_widget_tabs.count()):

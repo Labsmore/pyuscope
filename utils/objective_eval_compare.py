@@ -90,7 +90,7 @@ def plot(analyses, out_dir):
             os.path.basename(a["path"].rstrip(os.sep)) + ".png"),
                     dpi=140)
         plt.close(fig)
-    if all(a.get("stationary") for a in analyses): return
+    if not any(a.get("grid") or a.get("clear") for a in analyses): return
 
     # Focus curves at the center
     fig, ax = plt.subplots(figsize=(7, 4))
@@ -103,7 +103,7 @@ def plot(analyses, out_dir):
                                 ".-",
                                 label=a["label"])
                 repeat = a["grid"].get("repeat")
-                if repeat:
+                if repeat and repeat.get("sweep_dz_um"):
                     ax.plot(repeat["sweep_dz_um"],
                             repeat["sweep_scores"],
                             ".--",

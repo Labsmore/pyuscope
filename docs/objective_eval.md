@@ -82,9 +82,11 @@ utils/objective_eval_report.py REF_RUN OTHER_RUN --supplements runs.json
 ```
 
 The comparison directory contains `comparison.pdf`, `comparison-graphs/` with PNG
-figures, `comparison.csv` and `comparison.json`. Comparison tables show up
-to four runs per sheet. The first input remains the reference for every
-sheet. Links in the optional supplements file use the campaign schema
+figures, `comparison.csv` and `comparison.json`. The comparison table, charts and image
+evidence show the complete input set together. Numbers follow input order,
+with 01 as the reference. The key under the table and charts maps numbers
+to objectives. Comparison pages widen as needed. Individual pages stay A4.
+A dash or N/A indicates a missing or rejected measurement. Links in the optional supplements file use the campaign schema
 below. Only exact run paths with a matching serial can be linked. An
 unserialized repeat grid must record the same objective label and
 `config.parent_run_id` equal to the source run ID. A
@@ -111,8 +113,13 @@ plain-text and CSV tables.
 - The texture test compares each dot interior with the median of the other
   aligned sites, then with a 40 px displaced control. It needs four
   sufficiently large dots. It cannot assign dirt to a specific surface.
-- NA proxies use matched 3 × 3 field sites. They describe system performance,
-  not a direct aperture measurement. Effective magnification assumes the
+- Estimated NA is the arithmetic mean of the unrounded MTF and focus-width
+  proxies from matched 3 × 3 field sites. Both proxies must be available.
+  NA error equals estimated NA minus rated NA. Percentage error divides
+  this difference by the rating and multiplies by 100. Without a rating,
+  both error fields stay blank. The reference sets the scale, so its zero
+  error is by construction. These estimates describe system performance.
+  They do not directly measure aperture. Effective magnification assumes the
   reference magnification. The camera footprint is not a field number.
   Missing distortion fits stay blank. Directional splits and color shifts
   warrant a reseating or controlled rotation test before blaming the lens.

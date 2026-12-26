@@ -37,19 +37,25 @@ def _delta(z, ref):
     return None if z is None or ref is None else (z - ref) * 1000
 
 
-def paired(ref, test, ref_scale, scale, na):
+def paired(ref, test, ref_scale, scale, na, rated_na=None):
     """Require a majority of shared 3x3 sites, including the center."""
     keys = sorted(set(ref) & set(test))
-    if len(keys) < 5 or 'x1y1' not in keys:
-        return dict(paired_sites=len(keys),
-                    na_width_proxy=None,
-                    na_mtf_proxy=None)
-    width = median(math.sqrt(ref[k][0] / test[k][0]) for k in keys)
-    mtf = median(test[k][1] / ref[k][1] for k in keys)
+    width = mtf = estimate = error = percent = None
+    if na and len(keys) >= 5 and 'x1y1' in keys:
+        width = na * median(math.sqrt(ref[k][0] / test[k][0]) for k in keys)
+        if ref_scale and scale:
+            mtf = na * median(test[k][1] / ref[k][1]
+                              for k in keys) * ref_scale / scale
+            estimate = (width + mtf) / 2
+            if rated_na is not None and float(rated_na) > 0:
+                error = estimate - float(rated_na)
+                percent = 100 * error / float(rated_na)
     return dict(paired_sites=len(keys),
-                na_width_proxy=na * width if na else None,
-                na_mtf_proxy=na * mtf * ref_scale /
-                scale if na and ref_scale and scale else None)
+                na_width_proxy=width,
+                na_mtf_proxy=mtf,
+                estimated_na=estimate,
+                na_error=error,
+                na_error_pct=percent)
 
 
 def compare(entries, base="."):
@@ -155,7 +161,9 @@ def compare(entries, base="."):
             rejected_bursts=g.get("rejected_bursts"),
             max_motion_px=g.get("max_motion_px"),
             reference_na=na,
-            **paired(ref_sites, sites, ref_scale, scale, na))
+            **paired(ref_sites, sites, ref_scale, scale, na,
+                     m['objective'].get('na') or entry.get('rated_na')
+                     or m.get('imported_measurements', {}).get('rated_na')))
         if row["na_width_proxy"] is None:
             warnings.append(
                 "Insufficient paired sites or missing reference NA")

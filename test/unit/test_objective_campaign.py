@@ -32,6 +32,22 @@ class Checks(unittest.TestCase):
         del b["x1y1"]
         self.assertIsNone(c.paired(a, b, .2, .25, .42)["na_width_proxy"])
 
+    def test_estimated_na(self):
+        ref = {f"x{i}y{j}": (6, .16) for i in range(3) for j in range(3)}
+        test = dict.fromkeys(ref, (24, .16))
+        for rated, error, pct in ((.4, -.1, -25), (.25, .05, 20)):
+            row = c.paired(ref, test, .2, .2, .4, rated)
+            self.assertAlmostEqual(row["estimated_na"], .3)
+            self.assertAlmostEqual(row["na_error"], error)
+            self.assertAlmostEqual(row["na_error_pct"], pct)
+        self.assertIsNone(c.paired(ref, test, .2, .2, .4)["na_error"])
+        for scale in (None, .2):
+            if scale:
+                del test["x1y1"]
+            row = c.paired(ref, test, .2, scale, .4, .4)
+            for k in ("estimated_na", "na_error", "na_error_pct"):
+                self.assertIsNone(row[k])
+
     def test_drift(self):
         m = {"z0": -43}
         g = dict(center_dz_um=1, drift_um=-4)

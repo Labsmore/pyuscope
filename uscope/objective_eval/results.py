@@ -239,6 +239,9 @@ def match(ref, item):
              parfocal_um=None,
              na_width_proxy=None,
              na_mtf_proxy=None,
+             estimated_na=None,
+             na_error=None,
+             na_error_pct=None,
              paired_sites=None)
     same = (all(
         a.get(k) and a.get(k) == b.get(k)
@@ -270,7 +273,7 @@ def match(ref, item):
         return
     y.update(
         paired(ref.pairs, item.pairs, x['scale_um_px'], y['scale_um_px'],
-               x['rated_na']))
+               x['rated_na'], y['rated_na']))
     if ref.cfg.get('z_range_um') != item.cfg.get('z_range_um'):
         item.notes.append('Different Z spans affect the width estimate.')
     if not y['na_width_proxy']:

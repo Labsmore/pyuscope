@@ -163,6 +163,47 @@ class TestSuite(unittest.TestCase):
         self.assertEqual(
             diagnostics.grid_stats(dict(arms=arms))['split_um'], 6)
 
+    def test_large_comparison(self):
+        from uscope.objective_eval import plots
+        from uscope.objective_eval.publish import Book
+        group = []
+        for i in range(13):
+            peak = dict(field=[0, 0], sweep_scores=[1, 2, 1],
+                        sweep_dz_um=[-1, 0, 1], best_dz_um=0)
+            group.append(SimpleNamespace(
+                code=f"{i+1:02}", short="same label",
+                row=dict(label="same label", serial="", mtf50_cy_px=.1,
+                         mtf50_lp_mm=400+i, width_um=5),
+                a=dict(grid=dict(positions=dict(center=peak))),
+                d=dict(crosshairs=dict(vertical=[1], horizontal=[2]),
+                       sites=dict(center=dict(color=dict(dy_px=3)))),
+                pairs=dict(center=(5, .1))))
+        codes = [q.code for q in group]
+        with patch.object(plots, "save", side_effect=lambda fig, path: fig):
+            center, sites = plots.focus(group, None).axes
+            self.assertEqual([line.get_label() for line in center.lines], codes)
+            self.assertEqual(len(sites.collections), len(group))
+            cross, color = plots.orientation(group, None).axes
+            self.assertEqual(len(cross.collections), 2 * len(group))
+            self.assertEqual(len(color.collections), len(group))
+            for ax in plots.performance(group, None).axes:
+                self.assertEqual(len(ax.patches), len(group))
+            group[-1].pairs = {}
+            group[-1].a = {}
+            center, sites = plots.focus(group, None).axes
+            self.assertEqual(center.lines[-1].get_label(), "13 N/A")
+            self.assertEqual(sites.texts[-1].get_text(), "N/A")
+        with tempfile.TemporaryDirectory() as tmp:
+            book = Book(Path(tmp) / "test.pdf", Path(tmp))
+            with patch.object(book, "chart") as charts, patch.object(
+                    book, "table", wraps=book.table) as tables:
+                book.compare(group)
+                for call in tables.call_args_list:
+                    self.assertEqual(call.args[1][1:], codes)
+                for call in charts.call_args_list:
+                    self.assertEqual(call.args[1], group)
+            book.c.save()
+
     def test_publish(self):
         with tempfile.TemporaryDirectory() as root:
             for i in range(2):

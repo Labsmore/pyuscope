@@ -1,4 +1,5 @@
 """Noninteractive figures shared by individual and comparison reports."""
+import colorsys
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -6,11 +7,34 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 INK = '#153147'
 TEAL = '#00796f'
 RUST = '#bf542a'
-COLORS = (TEAL, '#4556a1', RUST, '#96427d')
+COLORS = (TEAL, '#4556a1', RUST, '#96427d', '#967000', '#1482ba', '#548520',
+          '#cc3154')
 
 
-def _panels():
-    fig = Figure(figsize=(10.4, 3.55), layout='constrained')
+def color(index):
+    if index < len(COLORS):
+        return COLORS[index]
+    rgb = colorsys.hsv_to_rgb((index * .61803399) % 1, .77, .65)
+    return '#%02x%02x%02x' % tuple(round(v * 255) for v in rgb)
+
+
+def _label(item, i, group):
+    return f'{i+1:02}' if len(group) > 1 else item.short
+
+
+def _missing(ax, i):
+    ax.text(i,
+            .5,
+            'N/A',
+            transform=ax.get_xaxis_transform(),
+            color=INK,
+            fontsize=8,
+            ha='center')
+
+
+def _panels(count=1):
+    fig = Figure(figsize=(max(10.4, 2.8 + count * .95), 3.55),
+                 layout='constrained')
     FigureCanvasAgg(fig)
     axes = fig.subplots(1, 2)
     for ax in axes:
@@ -34,36 +58,51 @@ def _line(ax, x, y, c, label):
 
 
 def focus(group, path):
-    fig, (ax, bx) = _panels()
-    for item, c in zip(group, COLORS):
+    fig, (ax, bx) = _panels(len(group))
+    for x, item in enumerate(group):
+        c = color(x)
+        label = _label(item, x, group)
+        count = len(ax.lines)
         grid = item.a.get('grid') or {}
         p = next((v for v in grid.get('positions', {}).values()
                   if v.get('field') == [0, 0]), {})
         if p.get('sweep_scores') and p.get('best_dz_um') is not None:
             z = np.asarray(p['sweep_dz_um']) - p['best_dz_um']
-            _line(ax, z, p['sweep_scores'], c, item.short[:21])
+            _line(ax, z, p['sweep_scores'], c, label)
+        if len(group) > 1 and len(ax.lines) == count:
+            ax.plot([], [], color=c, ls='none', label=label + ' N/A')
         if len(group) == 1 and grid.get('drift_um') is not None:
             ret = grid['repeat']
             _line(ax,
                   np.asarray(ret['sweep_dz_um']) - p['best_dz_um'],
                   ret['sweep_scores'], RUST, 'Return')
         for i, (key, (_, value)) in enumerate(sorted(item.pairs.items())):
-            bx.scatter(group.index(item) + (i -
-                                            (len(item.pairs) - 1) / 2) * .045,
+            bx.scatter(x + (i - (len(item.pairs) - 1) / 2) * .045,
                        value,
                        color=c,
                        s=30,
                        alpha=.75)
         if item.pairs:
-            x = group.index(item)
             bx.plot([x - .22, x + .22], [item.row['mtf50_cy_px']] * 2,
                     color=INK,
                     lw=2.5)
+        elif len(group) > 1:
+            _missing(bx, x)
     ax.set(title='Center focus score',
            xlabel='Z from first fitted peak (µm)',
            ylabel='Normalized score',
            ylim=(-.06, 1.08))
-    if ax.lines: ax.legend(frameon=False, fontsize=9)
+    if len(group) > 1:
+        ax.legend(frameon=False,
+                  fontsize=10,
+                  ncol=(len(group) + 1) // 2,
+                  loc='lower center',
+                  bbox_to_anchor=(.5, 1.09),
+                  columnspacing=1,
+                  handletextpad=.4,
+                  handlelength=1.6)
+    elif ax.lines:
+        ax.legend(frameon=False, fontsize=9)
     else:
         ax.text(.5,
                 .5,
@@ -73,9 +112,9 @@ def focus(group, path):
     bx.set(title='Circular MTF50 by field site',
            ylabel='Cycles / pixel',
            xticks=range(len(group)),
-           xticklabels=[q.short[:13] for q in group],
+           xticklabels=[_label(q, i, group) for i, q in enumerate(group)],
            xlim=(-.5, len(group) - .5))
-    if not bx.collections:
+    if not bx.collections and len(group) == 1:
         bx.text(.5,
                 .5,
                 'No circular MTF measurements',
@@ -142,7 +181,7 @@ def field(item, path):
 
 
 def orientation(group, path):
-    fig, axes = _panels()
+    fig, axes = _panels(len(group))
     for ax, key, title, ylabel in zip(
             axes, ('crosshairs', 'sites'),
         ('Crosshair focus after tilt removal', 'Red minus blue at dot edges'),
@@ -159,7 +198,9 @@ def orientation(group, path):
                 rows = [([
                     v['color']['dy_px'] for v in data.values()
                     if v.get('color')
-                ], 0, COLORS[i], None)]
+                ], 0, color(i), None)]
+            if len(group) > 1 and not any(row[0] for row in rows):
+                _missing(ax, i)
             for vals, offset, c, label in rows:
                 if not vals: continue
                 x = i + offset
@@ -172,16 +213,17 @@ def orientation(group, path):
                 ax.plot([x - .11, x + .11], [np.median(vals)] * 2,
                         color=INK,
                         lw=2)
-        if not ax.collections:
+        if not ax.collections and len(group) == 1:
             ax.text(.5,
                     .58,
                     'No accepted samples',
                     ha='center',
                     transform=ax.transAxes)
-        elif key == 'crosshairs':
+        elif key == 'crosshairs' and ax.collections:
             handles, labels = ax.get_legend_handles_labels()
-            ax.legend(handles[:2],
-                      labels[:2],
+            legend = dict(zip(labels, handles))
+            ax.legend(legend.values(),
+                      legend.keys(),
                       fontsize=8,
                       loc='upper center',
                       ncol=2,
@@ -190,7 +232,7 @@ def orientation(group, path):
         ax.set(title=title,
                ylabel=ylabel,
                xticks=range(len(group)),
-               xticklabels=[q.short[:13] for q in group],
+               xticklabels=[_label(q, i, group) for i, q in enumerate(group)],
                xlim=(-.5, len(group) - .5))
     return save(fig, path)
 
@@ -214,4 +256,32 @@ def stack(item, path):
     bx.invert_yaxis()
     bx.set(title='Residual focus (µm)', xlabel='X (px)', ylabel='Y (px)')
     fig.colorbar(bx.collections[0], ax=bx)
+    return save(fig, path)
+
+
+def performance(group, path):
+    fig, axes = _panels(len(group))
+    for ax, key, title, units in zip(axes, ('mtf50_lp_mm', 'width_um'),
+                                     ('Physical MTF50', 'Focus width'),
+                                     ('Line pairs / mm', 'µm')):
+        for i, item in enumerate(group):
+            value = item.row.get(key)
+            if value is None:
+                _missing(ax, i)
+                continue
+            ax.bar(i, value, color=color(i), width=.63)
+            ax.annotate(format(value,
+                               '.0f' if key == 'mtf50_lp_mm' else '.2f'),
+                        (i, value),
+                        xytext=(0, 4),
+                        textcoords='offset points',
+                        ha='center',
+                        color=INK,
+                        fontsize=10)
+        ax.margins(y=.18)
+        ax.set(title=title,
+               ylabel=units,
+               xticks=range(len(group)),
+               xticklabels=[_label(q, i, group) for i, q in enumerate(group)],
+               xlim=(-.5, len(group) - .5))
     return save(fig, path)

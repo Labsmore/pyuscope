@@ -38,6 +38,10 @@ def title(item):
             '   /   ' if serial and serial not in label else '') + label
 
 
+def run_title(item):
+    return (item.code + '    ' if hasattr(item, 'code') else '') + title(item)
+
+
 class Book:
 
     def __init__(self, path, folder):
@@ -67,7 +71,7 @@ class Book:
         (self.c.drawRightString if right else self.c.drawString)(x, H - y, msg)
 
     def para(self, y, msg, size=10, color=GRAY, lines=4):
-        for line in simpleSplit(msg, 'Helvetica', size, BODY)[:lines]:
+        for line in simpleSplit(msg, 'Helvetica', size, self.body)[:lines]:
             self.text(M, y, line, size, color)
             y += size + 4
         return y
@@ -76,17 +80,25 @@ class Book:
         self.c.setFillColor(HexColor(color))
         self.c.rect(x, H - y - h, w, h, stroke=0, fill=1)
 
-    def start(self, section, heading, sub):
+    def start(self, section, heading, sub, width=BODY):
         if self.page: self.c.showPage()
         self.page += 1
+        self.body = width
+        self.c.setPageSize((width + 2 * M, H))
         self.box(M, 26, 22, 4, TEAL)
         self.text(M + 29, 31, 'OBJECTIVE CHARACTERIZATION', 9, TEAL, True)
-        self.text(W - M, 31, section.upper(), 9, GRAY, True, 235, True)
-        self.text(M, 70, heading, 21, INK, True, BODY)
-        self.text(M, 89, sub, 9, GRAY, width=BODY)
-        self.box(M, 800, BODY, 1)
+        self.text(M + self.body, 31, section.upper(), 9, GRAY, True, 235, True)
+        self.text(M, 70, heading, 21, INK, True, self.body)
+        self.text(M, 89, sub, 9, GRAY, width=self.body)
+        self.box(M, 800, self.body, 1)
         self.text(M, 818, 'pyuscope    /    Optical measurements', 9, GRAY)
-        self.text(W - M, 818, f'{self.page:02}', 9, TEAL, True, right=True)
+        self.text(M + self.body,
+                  818,
+                  f'{self.page:02}',
+                  9,
+                  TEAL,
+                  True,
+                  right=True)
 
     def image(self, path, x, y, w, h):
         self.c.drawImage(ImageReader(str(path)),
@@ -99,19 +111,19 @@ class Book:
 
     def chart(self, fn, arg, tag, y, h=183):
         path = self.folder / f'{self.page:02}-{tag}.png'
-        self.image(fn(arg, path), M, y, BODY, h)
+        self.image(fn(arg, path), M, y, self.body, h)
 
-    def table(self, y, headers, rows, step=20):
-        first = 186 if len(headers) > 2 else 255
-        col = (BODY - first) / (len(headers) - 1)
+    def table(self, y, headers, rows, step=20, first=None):
+        first = first or (186 if len(headers) > 2 else 255)
+        col = (self.body - first) / (len(headers) - 1)
         for i, row in enumerate([headers] + rows):
             if not i or i % 2 == 0:
-                self.box(M, y, BODY, step, INK if not i else PALE)
+                self.box(M, y, self.body, step, INK if not i else PALE)
             for j, value in enumerate(row):
-                x = M + first + j * col - 8 if j else M + 8
+                x = M + first + j * col - 5 if j else M + 8
                 self.text(x, y + step * .68, value, 9 if i else 8.5,
                           (INK if not j else TEAL) if i else WHITE, not i
-                          or j > 0, (col if j else first) - 14, j > 0)
+                          or j > 0, (col if j else first) - 10, j > 0)
             y += step
         return y
 
@@ -121,7 +133,7 @@ class Book:
         im = m.get('imager') or {}
         scope = m.get('microscope') or {}
         self.start(
-            'Run summary', title(q),
+            'Run summary', run_title(q),
             str(m.get('started_at', ''))[:19] + ' UTC    /    ' +
             str(scope.get('model', '')) + '    /    ' +
             str(scope.get('serial', '')) + '    /    ' + str(r['frames']) +
@@ -222,7 +234,7 @@ class Book:
 
     def optical(self, q):
         self.start(
-            'Field and color', title(q),
+            'Field and color', run_title(q),
             'Paired dot edges    /    X samples the left and right arcs. Y samples the top and bottom arcs.'
         )
         self.chart(plots.field, q, 'field', 103)
@@ -258,7 +270,7 @@ class Book:
         r = q.row
         d = q.d
         self.start(
-            'Independent checks', title(q),
+            'Independent checks', run_title(q),
             'Stationary crosshairs    /    Fine rulers and nominal dot diameters    /    Illumination'
         )
         self.chart(plots.orientation, [q], 'orientation', 103)
@@ -343,110 +355,158 @@ class Book:
                 'Supplemental acquisitions are listed in the machine-readable report.',
                 9, TEAL)
 
-    def evidence(self, group, ref):
+    def key(self, group, y):
+        # Grow the number of columns with page width, keeping the key short.
+        columns = max(2, (len(group) + 4) // 5)
+        width = self.body / columns
+        for i, q in enumerate(group):
+            x = M + i % columns * width
+            top = y + 16 * (i // columns)
+            self.box(x, top, 22, 14, plots.color(i))
+            self.text(x + 5, top + 10, q.code, 8.5, WHITE, True)
+            self.text(x + 28, top + 10, title(q), 9, INK, i == 0, width - 32)
+        return y + 16 * ((len(group) + columns - 1) // columns)
+
+    def evidence(self, group):
+        from uscope.objective_eval import analysis, fiducial
+        cols = (len(group) + 1) // 2
         self.start(
-            'Comparison', 'Image evidence and interpretation',
-            'Best-focus dot captures    /    Matched settings required for numerical comparisons'
-        )
-        space = (BODY + 8) / len(group)
-        for i, item in enumerate(group):
-            x = M + space * i
-            width = space - 8
-            self.text(x, 120, item.short, 11, TEAL, True, width)
-            n = item.cfg.get('grid_n', 1) // 2
-            center = item.d['sites'].get(f'x{n}y{n}')
-            if not center:
-                self.text(x, 158, 'No center dot', 9, GRAY)
-                continue
-            path = item.run.abspath(center['file'])
-            self.image(path, x, 132, width, 130)
-            from uscope.objective_eval import analysis, fiducial
-            dot = fiducial.locate(analysis.load_image(path))
-            if dot:
-                cx = int(dot['x'])
-                edge = round(dot['y'] + dot['diameter_px'] / 2)
-                with Image.open(path) as im:
-                    strip = im.crop((cx - 72, edge - 20, cx + 72,
-                                     edge + 20)).convert('RGB')
-                    self.c.drawImage(ImageReader(strip),
-                                     x,
-                                     H - 315,
-                                     width,
-                                     42,
-                                     preserveAspectRatio=True,
-                                     anchor='c')
-        self.para(
-            336,
-            'Lower strips show a 144 × 40 pixel crop of the lower edge. Check the blue and yellow fringes, fine marks and edge definition at the same image scale.',
-            9.5)
-        self.text(M, 393, 'Performance relative to ' + ref.short, 14, INK,
-                  True, BODY)
-        for i, item in enumerate(group):
-            r = item.row
-            y = 419 + i * 47
-            self.text(M, y, item.short, 10, TEAL, True, 108)
-            sentence = 'Separate setup or incomplete measurement. See run notes.'
-            if item is ref:
-                sentence = 'Reference for paired estimates and provisional focus shifts.'
-            elif r.get('paired_sites') and r.get(
-                    'mtf50_lp_mm') and ref.row.get('mtf50_lp_mm'):
-                sentence = 'Median physical MTF50 is %.1f%% of reference. %d matched sites.' % (
-                    100 * r['mtf50_lp_mm'] / ref.row['mtf50_lp_mm'],
-                    r['paired_sites'])
-            self.text(M + 115, y, sentence, 9.5, INK, width=BODY - 115)
+            'Comparison', 'Image evidence',
+            'Center dot at selected focus    /    Lower edge, 144 × 40 pixels    /    01 is the reference',
+            max(BODY, cols * 128))
+        space = self.body / cols
+        for i, q in enumerate(group):
+            x = M + space * (i % cols)
+            y = 108 + 272 * (i // cols)
+            w = space - 7
+            self.box(x, y, w, 18, plots.color(i))
+            label = q.code + '   ' + q.short
+            size = min(9, (w - 12) /
+                       self.c.stringWidth(label, 'Helvetica-Bold', 1))
+            self.text(x + 6, y + 12, label, max(7, size), WHITE, True, w - 11)
+            n = q.cfg.get('grid_n', 1) // 2
+            center = q.d['sites'].get(f'x{n}y{n}')
+            if center:
+                path = q.run.abspath(center['file'])
+                self.image(path, x, y + 22, w, 126)
+                dot = fiducial.locate(analysis.load_image(path))
+                if dot:
+                    cx = int(dot['x'])
+                    edge = round(dot['y'] + dot['diameter_px'] / 2)
+                    with Image.open(path) as im:
+                        strip = im.crop((cx - 72, edge - 20, cx + 72,
+                                         edge + 20)).convert('RGB')
+                        self.c.drawImage(ImageReader(strip),
+                                         x,
+                                         H - y - 194,
+                                         w,
+                                         42,
+                                         preserveAspectRatio=True,
+                                         anchor='c')
+            else:
+                self.text(x, y + 90, 'No center dot', 9, GRAY)
+            r = q.row
+            baseline = group[0].row['mtf50_lp_mm']
+            relative = 'Reference' if not i else 'No paired result'
+            if i and r.get('paired_sites') and baseline and r['mtf50_lp_mm']:
+                relative = '%.1f%% of reference' % (100 * r['mtf50_lp_mm'] /
+                                                    baseline)
+            self.text(x, y + 210, relative, 9, INK, True)
             self.text(
-                M + 115,
-                y + 15,
-                'Field sites %s / %s     |     Center drift %s µm     |     Rejected bursts %s'
-                % (fmt(r['accepted_sites'], 0), fmt(r['planned_sites'], 0),
-                   fmt(r['drift_um']), fmt(r['rejected_bursts'], 0)),
-                9,
-                GRAY,
-                width=BODY - 115)
-        self.text(M, 628, 'How to interpret the numbers', 14, INK, True)
-        y = self.para(
-            652,
-            'MTF50 is the median circular edge response at each site’s selected focus. Physical units require a checked ruler scale. Width is measured at half peak above the sweep minimum and depends on sweep span.',
-            9.5)
-        y = self.para(
-            y + 9,
-            'The reference NA is scaled by the median physical MTF ratio or the median square root of the inverse focus-width ratio across matched sites. These estimates include aberrations, sampling and illumination.',
-            9.5)
+                x, y + 225, 'Field sites   %s / %s' %
+                (fmt(r['accepted_sites'], 0), fmt(r['planned_sites'], 0)), 9,
+                GRAY)
+            self.text(x, y + 240,
+                      'Rejected bursts   ' + fmt(r['rejected_bursts'], 0), 9,
+                      GRAY)
+        self.text(M, 660, 'Reading the images', 14, INK, True)
         self.para(
-            y + 9,
-            'Focus shift compares the midpoint of the first and return center Z readings. Confirm a small difference with a reference swap before applying an offset. No calibration is installed by this report.',
-            9.5)
-
-    def compare(self, group, ref, offset):
-        self.start(
-            'Comparison', 'Objective comparison',
-            f'Reference   /   {ref.short}      •      Runs {offset+1}–{offset+len(group)}'
-        )
-        rows = []
-        for label, key, n in [('Rated NA', 'rated_na', 2),
-                              ('MTF50 (cycles/px)', 'mtf50_cy_px', 3),
-                              ('MTF50 (lp/mm)', 'mtf50_lp_mm', 0),
-                              ('Focus width (µm)', 'width_um', 2),
-                              ('Crosshair split (µm)', 'grid_split_um', 2),
-                              ('Green dot split (µm)', 'green_split_um', 2),
-                              ('Red - blue vertical (px)', 'rb_vertical_px',
-                               2), ('Scale (µm/px)', 'scale_um_px', 5),
-                              ('Relative magnification', 'relative_mag', 2),
-                              ('Provisional Z delta (µm)', 'parfocal_um', 2),
-                              ('NA proxy from MTF', 'na_mtf_proxy', 3),
-                              ('NA proxy from width', 'na_width_proxy', 3),
-                              ('Matched sites', 'paired_sites', 0)]:
-            rows.append([label] + [fmt(q.row.get(key), n) for q in group])
-        self.table(106, ['Measurement'] + [q.short for q in group], rows, 17)
-        self.chart(plots.focus, group, 'focus', 362)
-        self.chart(plots.orientation, group, 'orientation', 551)
+            684,
+            'The strips show the same pixel area at the lower edge. Compare edge definition and color fringes. Marks that follow the dot across objectives are likely on the target.',
+            10)
         self.para(
-            750,
-            'NA proxies describe performance relative to the reference rating. They cannot establish pupil NA. Dashes indicate missing or incompatible data. See the run pages for drift, coverage and exposure checks.',
+            727,
+            'Percentages compare median physical MTF50 with the reference. See each run summary for motion, drift and exclusions. A center image alone does not establish performance across the field.',
+            10)
+
+    def compare(self, group):
+        width = max(BODY, 139 + 48 * len(group))
+        sub = f'{len(group)} runs    /    Reference 01    /    {title(group[0])}'
+        self.start('Comparison', 'Objective comparison', sub, width)
+        sections = [('Resolution and sampling',
+                     [('MTF50 (cycles/px)', 'mtf50_cy_px', 3),
+                      ('MTF50 (lp/mm)', 'mtf50_lp_mm', 0),
+                      ('Center MTF50 (cy/px)', 'center_mtf50', 3),
+                      ('Return MTF50 (cy/px)', 'return_mtf50', 3),
+                      ('Green MTF50 (cy/px)', 'green_mtf50', 3),
+                      ('Focus width (µm)', 'width_um', 2),
+                      ('Scale (µm/px)', 'scale_um_px', 5),
+                      ('Relative magnification (×)', 'relative_mag', 2),
+                      ('NA proxy from MTF', 'na_mtf_proxy', 3),
+                      ('NA proxy from width', 'na_width_proxy', 3),
+                      ('Estimated NA', 'estimated_na', 3),
+                      ('Rated NA', 'rated_na', 2),
+                      ('NA error', 'na_error', 3),
+                      ('NA error (%)', 'na_error_pct', 1)]),
+                    ('Focus and color',
+                     [('Provisional Z delta (µm)', 'parfocal_um', 2),
+                      ('Center drift (µm)', 'drift_um', 2),
+                      ('Field Z range (µm)', 'field_range_um', 2),
+                      ('Crosshair split (µm)', 'grid_split_um', 2),
+                      ('Green dot split (µm)', 'green_split_um', 2),
+                      ('Red - blue vertical (px)', 'rb_vertical_px', 2),
+                      ('Red - blue horizontal (px)', 'rb_horizontal_px', 2)]),
+                    ('Coverage and illumination',
+                     [('Accepted field sites', 'accepted_sites', 0),
+                      ('Crosshair levels', 'grid_accepted', 0),
+                      ('Rejected bursts', 'rejected_bursts', 0),
+                      ('Flat spread before (%)', 'flat_before_pct', 2),
+                      ('Flat spread after (%)', 'flat_after_pct', 2)])]
+        y = 106
+        for heading, fields in sections:
+            rows = []
+            for label, key, digits in fields:
+                values = []
+                for q in group:
+                    v = fmt(q.row.get(key), digits)
+                    if key in ('na_error', 'na_error_pct') and q.row.get(key) is not None:
+                        if float(v) > 0:
+                            v = '+' + v
+                        elif float(v) == 0:
+                            v = fmt(0, digits)
+                    total = {
+                        'accepted_sites': 'planned_sites',
+                        'grid_accepted': 'grid_planned'
+                    }.get(key)
+                    if total and q.row.get(total):
+                        v += '/' + fmt(q.row[total], 0)
+                    values.append(v)
+                rows.append([label] + values)
+            y = self.table(
+                y, [heading] + [q.code
+                                for q in group], rows, 17, first=139) + 7
+        self.text(M, y + 14, 'Objective key', 13, INK, True)
+        y = self.key(group, y + 25)
+        self.para(
+            y + 16,
+            'Estimated NA averages the MTF and width proxies. NA error is the estimate minus the rating, also shown as a percentage of the rating. The reference sets the scale. Its zero error is by definition. Dashes mark unavailable results. Check drift before interpreting field range.',
             9.5)
+        self.start('Comparison', 'Optical performance', sub, width)
+        self.chart(plots.performance, group, 'performance', 101)
+        self.chart(plots.focus, group, 'focus', 293)
+        self.chart(plots.orientation, group, 'orientation', 487)
+        self.para(
+            686,
+            'Dots show individual samples. Dark bars mark medians. N/A indicates missing or rejected data. Focus curves are normalized to their own range and aligned at the fitted center peak.',
+            9)
+        self.key(group, 712)
 
 
-def publish(paths, output=None, individual=False, spec=None, force=False,
+def publish(paths,
+            output=None,
+            individual=False,
+            spec=None,
+            force=False,
             flavor=None):
     if not paths or (individual and len(paths) != 1):
         raise ValueError("Provide one run for an individual report")
@@ -463,7 +523,8 @@ def publish(paths, output=None, individual=False, spec=None, force=False,
     graph_dir = out / (name + '-graphs')
     graph_dir.mkdir(exist_ok=True)
     if not individual:
-        for item in items:
+        for i, item in enumerate(items, 1):
+            item.code = f'{i:02}'
             results.match(items[0], item)
     rows = [dict(**q.row, warnings=' | '.join(q.notes)) for q in items]
     with NamedTemporaryFile(dir=out, suffix='.pdf', delete=False) as f:
@@ -473,11 +534,9 @@ def publish(paths, output=None, individual=False, spec=None, force=False,
     try:
         book = Book(tmp, folder)
         if not individual:
-            for i in range(0, len(items), 4):
-                group = items[i:i + 4]
-                book.compare(group, items[0], i)
-                if any(q.d['sites'] for q in group):
-                    book.evidence(group, items[0])
+            book.compare(items)
+            if any(q.d['sites'] for q in items):
+                book.evidence(items)
         for item in items:
             book.overview(item)
             if item.d['sites']: book.optical(item)

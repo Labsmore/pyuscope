@@ -149,7 +149,7 @@ class Book:
         path = self.folder / f'{self.page:02}-{tag}.png'
         self.image(fn(arg, path), M, y, self.body, h)
 
-    def table(self, y, headers, rows, step=20, first=None):
+    def table(self, y, headers, rows, step=20, first=None, muted=()):
         first = first or (186 if len(headers) > 2 else 255)
         col = (self.body - first) / (len(headers) - 1)
         for i, row in enumerate([headers] + rows):
@@ -157,9 +157,11 @@ class Book:
                 self.box(M, y, self.body, step, INK if not i else PALE)
             for j, value in enumerate(row):
                 x = M + first + j * col - 5 if j else M + 8
+                color = (INK if not j else TEAL) if i else WHITE
+                if (i, j) in muted:
+                    color = '#72777C'
                 self.text(x, y + step * .68, value, 9 if i else 8.5,
-                          (INK if not j else TEAL) if i else WHITE, not i
-                          or j > 0, (col if j else first) - 10, j > 0)
+                          color, not i or j > 0, (col if j else first) - 10, j > 0)
             y += step
         return y
 
@@ -710,7 +712,12 @@ class Book:
         y = 106
         for heading, fields in sections:
             rows = []
+            muted = set()
             for label, key, digits in fields:
+                # Only mute quantities defined by comparing the reference to itself.
+                if key in ('relative_mag', 'na_mtf_proxy', 'na_width_proxy',
+                           'estimated_na', 'na_error', 'na_error_pct', 'parfocal_um'):
+                    muted.add((len(rows) + 1, 1))
                 values = []
                 for q in group:
                     v = fmt(q.row.get(key), digits)
@@ -732,12 +739,12 @@ class Book:
                 rows.append([label] + values)
             y = self.table(
                 y, [heading] + [q.code
-                                for q in group], rows, 13.1, first=155) + 4
+                                for q in group], rows, 13.1, first=155, muted=muted) + 4
         self.text(M, y + 14, 'Objective key', 13, INK, True)
         y = self.key(group, y + 25)
         self.para(
             y + 16,
-            '* Provisional offset from run 01. Color values are field medians. XY = shifted start, REG = setup mismatch, REF = insufficient reference or paired data, MOT = unstable, Z = focus coverage, FIT = fit failed, dash = unavailable. See coverage and methods for details.',
+            'Gray cells mark self-comparisons for reference 01. * Provisional offset from 01. Color values are field medians. XY = shifted start, REG = setup mismatch, REF = insufficient reference or paired data, MOT = unstable, Z = focus coverage, FIT = fit failed, dash = unavailable. See coverage and methods for details.',
             9.5)
         self.start('Comparison', 'Optical performance', sub, width)
         self.chart(plots.performance, group, 'performance', 101)

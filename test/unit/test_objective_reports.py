@@ -334,8 +334,17 @@ class TestSuite(unittest.TestCase):
             with patch.object(book, "chart") as charts, patch.object(
                     book, "table", wraps=book.table) as tables:
                 book.compare(group)
+                muted = set()
                 for call in tables.call_args_list:
                     self.assertEqual(call.args[1][1:], codes)
+                    for row, column in call.kwargs['muted']:
+                        self.assertEqual(column, 1)
+                        muted.add(call.args[2][row - 1][0])
+                self.assertEqual(muted, {
+                    'Reference-scaled mag. (×)', 'MTF-equivalent NA',
+                    'Focus-width-equivalent NA', 'Combined estimated NA',
+                    'NA error', 'NA error (%)', 'Parfocal offset* (µm)'
+                })
                 for call in charts.call_args_list:
                     self.assertEqual(call.args[1], group)
             book.c.save()

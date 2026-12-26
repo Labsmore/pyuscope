@@ -4,7 +4,6 @@ slide positions, sequence options, then the capture job in the background
 The captures and analysis are in uscope/objective_eval (Qt free)
 """
 
-
 from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import (
     QCheckBox,
@@ -30,8 +29,9 @@ from uscope.threads import ShutdownPhase
 from uscope.gui.scripting import QtScriptHost, exec_prompt
 from uscope.gui.widgets import ArgusTab
 from uscope.gui_plugins.calibrate.tab import CalTargetPanel
+from uscope.cal import flat_target
 from uscope.cal import target as cal_target
-from uscope.objective_eval import sequence
+from uscope.objective_eval import sequence, suite
 from uscope.objective_eval.job import ObjectiveEvalJob
 
 CACHE_KEY = "objective_eval"
@@ -78,7 +78,7 @@ class ObjectiveEvalTab(ArgusTab):
         intro = QLabel(
             "Capture a standard set of images of the calibration slide "
             "through the selected objective, one run per objective, then "
-            "compare runs with utils/objective_eval_compare.py "
+            "open report.pdf or compare with utils/objective_eval_report.py "
             "(docs/objective_eval.md). Use the same slide, camera settings "
             "and exposure for every objective you want to compare.")
         intro.setWordWrap(True)
@@ -145,8 +145,8 @@ class ObjectiveEvalTab(ArgusTab):
         layout = QVBoxLayout()
         hint = QLabel(
             "Feature positions are shared with the Calibrate tab (saved per "
-            "unit). Rotate the slide 3 to 8° so chrome edges are slanted "
-            "for MTF. Turn auto exposure off and keep the exposure the same "
+            "unit). Use the MR400 dot preset with a square, fixed slide. "
+            "Turn auto exposure off and keep the exposure the same "
             "across objectives.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -156,6 +156,8 @@ class ObjectiveEvalTab(ArgusTab):
         row = QHBoxLayout()
         row.addWidget(QLabel("Primary feature"))
         self.primary_cb = QComboBox()
+        self.target_panel.target_cb.activated.connect(
+            lambda _i: self._refresh_points())
         self.primary_cb.setToolTip(
             "Feature the center frames, grid and clear glass offset are "
             "built around. Must fit in the field at every grid position")
@@ -179,6 +181,13 @@ class ObjectiveEvalTab(ArgusTab):
         self.clear_unset_pb = QPushButton("Unset")
         self.clear_unset_pb.clicked.connect(self._unset_clear)
         row.addWidget(self.clear_unset_pb)
+        self.flat_center_cb = QCheckBox("Use flat-field center")
+        self.flat_center_cb.setToolTip(
+            "For the clear step only. Use the center registered in Calibrate → "
+            "Flat field. Verify the target and travel path at the run's focus Z.")
+        self.flat_center_cb.toggled.connect(lambda _: self._refresh_clear())
+        self.flat_center_cb.toggled.connect(lambda _: self._enable_modes(self.running()))
+        row.addWidget(self.flat_center_cb)
         row.addStretch()
         layout.addLayout(row)
 
@@ -224,6 +233,45 @@ class ObjectiveEvalTab(ArgusTab):
             layout.addWidget(sb, row, col + 1)
             return sb
 
+        self.suite_cb = QCheckBox("Comprehensive MR400 test (20×)")
+        self.suite_cb.setToolTip(
+            "Focus the 70 µm dot by hand. Visits both dots and the fine grid, "
+            "checks both rulers and varies exposure. Check clearance along the slide.")
+        layout.addWidget(self.suite_cb, row, 0, 1, 2)
+        self.flat_grid_cb = QCheckBox("Include 5 × 5 saved flat-field rectangle")
+        self.flat_grid_cb.setToolTip(
+            "Visits the saved XY rectangle at the starting focus. No calibration is applied.")
+        layout.addWidget(self.flat_grid_cb, row, 2, 1, 2)
+        row += 1
+        self.stationary_cb = QCheckBox(
+            "MR400 stationary grid — current XY, manual focus, Z only")
+        self.stationary_cb.setToolTip(
+            "Center four bright grid lines per axis. Uses the current Z as the middle of the sweep. No saved positions needed."
+        )
+        layout.addWidget(self.stationary_cb, row, 0, 1, 4)
+        row += 1
+        self.dot_preset_pb = QPushButton("MR400 dot preset")
+        self.dot_preset_pb.clicked.connect(self._dot_preset)
+        layout.addWidget(self.dot_preset_pb, row, 0)
+        self.dot_cb = QCheckBox("Track dot + repeat center")
+        self.dot_cb.setToolTip(
+            "Use current Z and saved XY. Retry moving triplets once.")
+        layout.addWidget(self.dot_cb, row, 1)
+        self.motion_sb = spin(
+            "Max motion (px)",
+            "Largest allowed distance between dot centers in a triplet",
+            .1,
+            100,
+            .5,
+            decimals=1,
+            col=2)
+        row += 1
+        self.retry_cb = QCheckBox("Reacquire incomplete sweeps once")
+        self.retry_cb.setToolTip(
+            "Repeat the full sweep at the same XY after a pause if the dot or peak is lost or too many samples are missing."
+        )
+        layout.addWidget(self.retry_cb, row, 0, 1, 4)
+        row += 1
         self.center_n_sb = spin("Center frames", "Frames at the center", 1, 20,
                                 1)
         self.clear_n_sb = spin("Clear frames",
@@ -254,7 +302,7 @@ class ObjectiveEvalTab(ArgusTab):
                               0.1,
                               500.0,
                               1.0,
-                              decimals=1,
+                              decimals=3,
                               col=2)
         row += 1
         self.sweep_crop_sb = spin(
@@ -292,6 +340,13 @@ class ObjectiveEvalTab(ArgusTab):
         layout.setColumnStretch(1, 1)
         layout.setColumnStretch(3, 1)
         group.setLayout(layout)
+        self.suite_cb.clicked.connect(self._suite_clicked)
+        self.flat_grid_cb.toggled.connect(lambda _v: self._update_estimate())
+        self.stationary_cb.clicked.connect(self._stationary_clicked)
+        self.dot_cb.toggled.connect(lambda _v: self._update_estimate())
+        self.primary_cb.currentIndexChanged.connect(
+            lambda _v: self._update_estimate())
+        self._refresh_points()
         self.set_config(sequence.default_config())
         return group
 
@@ -319,9 +374,11 @@ class ObjectiveEvalTab(ArgusTab):
         self.run_l.setWordWrap(True)
         layout.addWidget(self.run_l)
 
-        self.metrics = QTableWidget(0, 5)
-        self.metrics.setHorizontalHeaderLabels(
-            ["Grid", "Field", "Best dz (um)", "FWHM (um)", "Peak"])
+        self.metrics = QTableWidget(0, 6)
+        self.metrics.setHorizontalHeaderLabels([
+            "Grid", "Field", "Best dz (um)", "FWHM (um)", "Peak",
+            "Excluded Z steps"
+        ])
         self.metrics.setToolTip(
             "Live: best focus relative to the center focus and focus curve "
             "width per grid position")
@@ -387,8 +444,20 @@ class ObjectiveEvalTab(ArgusTab):
         if idx >= 0:
             self.primary_cb.setCurrentIndex(idx)
 
+    def _clear_location(self):
+        if self.flat_center_cb.isChecked():
+            return flat_target.center(self._microscope().cal_store,
+                                      getattr(self.ac, "motion", None))
+        return self.clear_pos
+
     def _refresh_clear(self):
-        if self.clear_pos:
+        if self.flat_center_cb.isChecked():
+            try:
+                pos = self._clear_location()
+                self.clear_l.setText("X %.3f Y %.3f" % (pos["x"], pos["y"]))
+            except Exception:
+                self.clear_l.setText("Check flat-field corners")
+        elif self.clear_pos:
             self.clear_l.setText("X %0.3f Y %0.3f" %
                                  (self.clear_pos["x"], self.clear_pos["y"]))
         else:
@@ -443,6 +512,16 @@ class ObjectiveEvalTab(ArgusTab):
             self.center_n_sb.value(),
             "clear_n":
             self.clear_n_sb.value(),
+            "comprehensive": self.suite_cb.isChecked(),
+            "flat_grid": self.suite_cb.isChecked() and self.flat_grid_cb.isChecked(),
+            "stationary":
+            self.stationary_cb.isChecked(),
+            "dot_mode":
+            self.dot_cb.isChecked(),
+            "retry_sweeps":
+            self.retry_cb.isChecked(),
+            "motion_limit_px":
+            self.motion_sb.value(),
             "grid_n":
             self.grid_n_sb.value(),
             "grid_extent":
@@ -469,6 +548,12 @@ class ObjectiveEvalTab(ArgusTab):
         for step, cb in self.step_cbs.items():
             cb.setChecked(step in config["steps"])
         self.autofocus_cb.setChecked(bool(autofocus))
+        self.suite_cb.setChecked(config["comprehensive"])
+        self.flat_grid_cb.setChecked(config["flat_grid"])
+        self.stationary_cb.setChecked(config["stationary"])
+        self.dot_cb.setChecked(config["dot_mode"])
+        self.retry_cb.setChecked(config["retry_sweeps"])
+        self.motion_sb.setValue(config["motion_limit_px"])
         idx = self.primary_cb.findData(config["primary"])
         if idx >= 0:
             self.primary_cb.setCurrentIndex(idx)
@@ -483,13 +568,80 @@ class ObjectiveEvalTab(ArgusTab):
         self.clear_dy_sb.setValue(config["clear_offset_mm"][1])
         self._update_estimate()
 
+    def _minimum_step(self):
+        motion = getattr(self._microscope(), "motion", None)
+        return ((motion.epsilon() or {}).get("z", 0) * 1000 if motion else 0)
+
+    def _dot_preset(self):
+        cfg = self._objective_config()
+        na = cfg.get("na")
+        if not na or not cfg.get("magnification"):
+            self.status_l.setText(
+                "Select an objective with NA and magnification first")
+            return
+        self._refresh_points()
+        if self.primary_cb.findData("fiducial_0p07mm") < 0:
+            self.status_l.setText("Select the MR400 slide first")
+            return
+        self.set_config(sequence.dot_preset(na, self._minimum_step()))
+        self.status_l.setText(
+            "Check active objective and identity. Focus the 70 µm dot by hand before Start."
+        )
+
+    def _suite_clicked(self, checked):
+        if not checked:
+            self.flat_grid_cb.setChecked(False)
+            self._update_estimate()
+            return
+        cfg = self._objective_config()
+        if cfg.get("magnification") != 20:
+            self.suite_cb.setChecked(False)
+            self.status_l.setText("Select a 20× objective first")
+            return
+        self._refresh_points()
+        if self.primary_cb.findData(suite.DOT) < 0:
+            self.suite_cb.setChecked(False)
+            self.status_l.setText("Select the MR400 slide first")
+            return
+        self.set_config(sequence.comprehensive_preset(cfg.get("na") or .42,
+                                                      self._minimum_step()))
+        self.status_l.setText("Focus the 70 µm dot. Check XY travel to both dots and fine rulers, and verify Z clearance.")
+
+    def _stationary_clicked(self, checked):
+        if not checked:
+            self._update_estimate()
+            return
+        cfg = self._objective_config()
+        if not cfg.get("na") or not cfg.get("magnification"):
+            self.stationary_cb.setChecked(False)
+            self.status_l.setText(
+                "Select an objective with NA and magnification first")
+            return
+        self.set_config(
+            sequence.stationary_preset(cfg["na"], self._minimum_step()))
+        self.status_l.setText(
+            "Center and focus the 4 × 4 MR400 grid manually. Verify Z range before Start."
+        )
+
     def _update_estimate(self):
+        self._enable_modes(self.running())
+        if not self.step_cbs["clear"].isChecked():
+            self.flat_center_cb.setChecked(False)
+        self.motion_sb.setEnabled(self.dot_cb.isChecked()
+                                  or self.stationary_cb.isChecked())
+        self.retry_cb.setEnabled(self.dot_cb.isChecked()
+                                 and not self.running())
         try:
             counts = sequence.plan_counts(self.config())
         except ValueError as e:
             self.estimate_l.setText(str(e))
             return
         total = sum(counts.values())
+        self.estimate_l.setToolTip(
+            "Excludes probe images, extra targets and retries")
+        if self.suite_cb.isChecked():
+            self.estimate_l.setText("%u frames plus retries" % total)
+            return
         self.estimate_l.setText("%u frames (%s)" %
                                 (total, ", ".join("%s %u" % (k, v)
                                                   for k, v in counts.items())))
@@ -501,6 +653,7 @@ class ObjectiveEvalTab(ArgusTab):
             return
         rng, step = sequence.default_z_sweep(na)
         self.z_range_sb.setValue(rng)
+        step = max(step, self._minimum_step())
         self.z_step_sb.setValue(step)
         dof = sequence.depth_of_field_um(na)
         self.status_l.setText("NA %g: depth of field about %0.0f um" %
@@ -552,6 +705,8 @@ class ObjectiveEvalTab(ArgusTab):
         store = self._microscope().cal_store
         pos = cal_target.positions(store).get(point) or {}
         pos = {a: v for a, v in pos.items() if v is not None}
+        if self.dot_cb.isChecked():
+            pos.pop("z", None)
         if not pos:
             self.status_l.setText("%s: no position set" % point)
             return
@@ -592,17 +747,50 @@ class ObjectiveEvalTab(ArgusTab):
         target = cal_target.selected(store)
         positions = cal_target.positions(store, target)
         primary = config["primary"]
-        if (positions.get(primary) or {}).get("x") is None:
+        if config["stationary"] and target != "MR400":
+            self.status_l.setText("Select the MR400 slide first")
+            return
+        if config["dot_mode"] or config["stationary"]:
+            mag = self._objective_config().get("magnification")
+            if not mag or not identity["magnification"] or float(
+                    mag) != identity["magnification"]:
+                self.status_l.setText(
+                    "Enter the magnification and match the active Argus objective"
+                )
+                return
+        if not config["stationary"] and any(
+            (positions.get(primary) or {}).get(a) is None for a in ("x", "y")):
             self.status_l.setText(
                 "Set the %s position first (Set to current)" % primary)
             return
+        clear_pos = self.clear_pos
+        if "clear" in config["steps"] and self.flat_center_cb.isChecked():
+            try:
+                clear_pos = self._clear_location()
+            except Exception as e:
+                self.status_l.setText(str(e))
+                return
+            config["clear_source"] = "flat_field_center"
+        if config["flat_grid"]:
+            try:
+                config["flat_rectangle"] = flat_target.bounds(store, self.ac.motion)
+            except Exception as e:
+                self.status_l.setText(str(e))
+                return
         self.job = ObjectiveEvalJob(self.ac,
                                     host=self.host,
                                     config=config,
                                     objective=identity,
                                     target=target,
                                     positions=positions,
-                                    clear_pos=self.clear_pos)
+                                    clear_pos=clear_pos)
+        if config["comprehensive"]:
+            try:
+                suite.validate(self.job)
+            except Exception as e:
+                self.status_l.setText(str(e))
+                self.job = None
+                return
         self.log_te.clear()
         self.metrics.setRowCount(0)
         self.metric_rows = {}
@@ -621,12 +809,33 @@ class ObjectiveEvalTab(ArgusTab):
             self.job.shutdown()
 
     def _set_running(self, running):
+        self.retry_cb.setEnabled(not running and self.dot_cb.isChecked())
         self.start_pb.setEnabled(not running)
         self.stop_pb.setEnabled(running)
         self.target_panel.set_running(running)
-        for w in (self.goto_pb, self.clear_set_pb, self.clear_unset_pb,
-                  self.defaults_pb):
+        self._enable_modes(running)
+
+    def _enable_modes(self, running):
+        comprehensive = self.suite_cb.isChecked()
+        self.flat_grid_cb.setEnabled(comprehensive and not running)
+        for w in (self.stationary_cb, self.defaults_pb, self.dot_preset_pb,
+                  self.suite_cb):
             w.setEnabled(not running)
+        enabled = not running and not self.stationary_cb.isChecked()
+        for w in (self.primary_cb, self.goto_pb, self.clear_set_pb,
+                  self.clear_unset_pb, self.dot_cb, self.autofocus_cb,
+                  self.center_n_sb, self.clear_n_sb, self.grid_n_sb,
+                  self.grid_extent_sb, self.sweep_crop_sb, self.clear_dx_sb,
+                  self.clear_dy_sb, *self.step_cbs.values()):
+            w.setEnabled(enabled)
+        if comprehensive:
+            for w in (self.primary_cb, self.dot_cb, self.autofocus_cb,
+                      self.grid_n_sb, self.grid_extent_sb, self.sweep_crop_sb,
+                      *self.step_cbs.values()):
+                w.setEnabled(False)
+        self.flat_center_cb.setEnabled(enabled and self.step_cbs["clear"].isChecked())
+        self.clear_set_pb.setEnabled(enabled and not self.flat_center_cb.isChecked())
+        self.clear_unset_pb.setEnabled(enabled and not self.flat_center_cb.isChecked())
 
     def _log(self, s):
         self.log_te.append(s)
@@ -655,16 +864,31 @@ class ObjectiveEvalTab(ArgusTab):
                 (d["best_dz_um"], " (clipped)" if d.get("clipped") else ""),
                 "-" if d.get("width_um") is None else "%0.1f" % d["width_um"],
                 "-" if d.get("peak") is None else "%0.4g" % d["peak"],
+                str(d.get("excluded", 0)) +
+                (" (retried)" if d.get("reacquired") else ""),
             ]
             for col, text in enumerate(cells):
                 self.metrics.setItem(row, col, QTableWidgetItem(text))
             self.metrics.resizeColumnsToContents()
+        elif kind == "stationary":
+            self.summary_l.setText(
+                d["reason"] or
+                "Focus %+.2f µm, range %.2f µm, residual RMS %.2f µm, %d/%d Z levels"
+                % (d["focus_um"], d["range_um"], d["residual_rms_um"],
+                   d["accepted"], d["planned"]))
         elif kind == "grid_summary":
             if d.get("center_vs_corners_um") is not None:
                 self.summary_l.setText(
                     "Corners focus %+0.1f um from the center, best focus "
                     "spread %0.1f um over the grid" %
                     (d["center_vs_corners_um"], d["spread_um"]))
+            if "missing_sites" in d:
+                drift = d.get("drift_um")
+                self.summary_l.setText(
+                    self.summary_l.text() +
+                    "  Center shift: %s. Missing or invalid sites: %d" %
+                    ("unavailable" if drift is None else "%+.2f µm" % drift,
+                     d["missing_sites"]))
         elif kind == "frame" and self.job is not None and self.job.eval_run:
             self.run_l.setText(self.job.eval_run.path)
 
@@ -684,8 +908,9 @@ class ObjectiveEvalTab(ArgusTab):
                 "Objective eval: %s, run in %s" %
                 ("finished" if ok else "stopped", self.job.eval_run.path))
             if ok:
-                self._log("Compare with: python3 utils/objective_eval_"
-                          "compare.py %s ..." % self.job.eval_run.path)
+                self._log("Report: %s/report.pdf" % self.job.eval_run.path)
+                self._log("Compare with python3 utils/objective_eval_report.py "
+                          "%s OTHER_RUN" % self.job.eval_run.path)
 
     def _shutdown_request(self, phase):
         if phase == ShutdownPhase.INITIAL and self.running():

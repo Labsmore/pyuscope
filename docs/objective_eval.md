@@ -19,7 +19,245 @@ One run = one objective. Run the tab once per objective (same slide, same
 camera settings, same exposure), then compare the run directories with
 `utils/objective_eval_compare.py`.
 
-## User flow
+## Comprehensive 20× test and PDF reports
+
+In **Expert → Objective eval**, enter the installed objective's label, serial,
+magnification and rated NA. Select the matching 20× motion profile. For the
+**Comprehensive MR400 test (20×)** use the locked slide, nominally aligned
+with the stage, with the small dot toward positive X. Teach the fine division
+and both dot centers on the MR400 panel. Keep the same registration when
+swapping objectives. Verify XY clearance over the slide and focus the 70 µm
+dot manually before starting. Verify the displayed Z range including the
+two-step preload below the sweep. The preset ignores saved Z coordinates.
+Use the same camera mode, exposure, white balance, illumination and stage
+reference across runs. Keep the 70 µm dot entirely in view.
+
+The preset combines these steps in one run directory.
+
+1. Capture reference frames, probe stage direction, center the small dot, then
+   sweep a 3 × 3 field with a repeat center visit and motion-gated triplets.
+2. Transfer the measured XY correction to the other targets. The MR400
+   offsets in `suite.locations` assume a nearly aligned slide and the 20×
+   field used here (roughly 0.22 mm). A stationary Z stack measures four
+   bright lines per axis near DIV 0.01 mm. Failed geometry or insufficient
+   coverage leaves this check unavailable without discarding the dot results.
+   The comprehensive preset allows four attempts at a given Z. The standalone
+   stationary preset defaults to two. Scripts may set `stationary_attempts`
+   from one to five. Rejected frames remain in the acquisition manifest.
+3. Visit both fine rulers and both dots. Record three frames at seven
+   levels spanning the configured Z range per target. Fit nominal 10 µm
+   divisions, check both nominal diameters and use the grid pitch as a
+   consistency check. The report flags best levels at a sweep boundary.
+4. Where available, capture three triplets at 0.6×, 1× and 1.5× the starting
+   exposure at the small dot. Restore the original exposure. The exposure
+   controls are diagnostic and do not replace primary MTF measurements.
+5. Optionally enable **Include 5 × 5 saved flat-field rectangle** after
+   teaching both image-center corners in Calibrate → Flat field. Check the
+   complete travel path at the reference Z. The test samples this rectangle
+   at the run camera settings and crop. It measures shading repeatability
+   and screens for persistent dips. It does not install a flat-field table.
+
+Successful capture returns to the origin at the reference Z. Stop never
+issues a return move. The stationary-only preset remains Z-only. Allow
+extra time at the end for image analysis and PDF creation.
+
+### Outputs
+
+Each job that creates a run directory writes **report.pdf**. A failed or
+stopped acquisition gets a status page. A successful analysis also writes
+`report.csv`, `report.json`, `report-graphs/`, `analysis.json` and
+`diagnostics.json`. Check the warnings and frame counts. The CSV uses one
+row per run. Full curves and controls are in JSON. Existing captures stay
+unchanged when regenerating reports. Use `--force` if images were replaced.
+
+```sh
+# Compare finished directories with the reference first
+utils/objective_eval_report.py REF_RUN OTHER_RUN THIRD_RUN
+
+# Generate or rebuild an individual PDF from a run on disk
+utils/objective_eval_report.py --individual RUN
+
+# Earlier acquisitions with separate stationary and scale data
+utils/objective_eval_report.py REF_RUN OTHER_RUN --supplements runs.json
+```
+
+The comparison directory contains `comparison.pdf`, `comparison-graphs/` with PNG
+figures, `comparison.csv` and `comparison.json`. Comparison tables show up
+to four runs per sheet. The first input remains the reference for every
+sheet. Links in the optional supplements file use the campaign schema
+below. Only exact run paths with a matching serial can be linked. An
+unserialized repeat grid must record the same objective label and
+`config.parent_run_id` equal to the source run ID. A
+supplemental `rated_na` can record a rating disclosed after a blind run.
+A conflicting rating is rejected. Prior manually linked ruler scales must
+be checked for camera compatibility. Current comprehensive runs need no
+supplements. The original `objective_eval_compare.py` still produces the
+plain-text and CSV tables.
+
+### Diagnostic interpretation
+
+- Circular MTF50 uses the selected focus frame at each accepted site.
+  Peak MTF50 maximizes over Z as a sensitivity check. A difference may
+  indicate focus-selection bias. The latter measurement can favor noise.
+- Opposing dot arcs measure focus in X and Y using second differences.
+  Each fit must have adequate Z coverage, a bracketed peak and adjacent
+  samples. The independent green-channel result reduces sensitivity to
+  interchannel registration. Crosshair split is the difference of the
+  vertical and horizontal line medians after fitting and removing a plane.
+- Red minus blue shifts come from fitting the first angular harmonic to
+  the dot's half-height contours. Ruler phase gives a separate estimate.
+  These differ from the radial phase-correlation statistic in the older
+  field table. Check color stability across the exposure bracket.
+- The texture test compares each dot interior with the median of the other
+  aligned sites, then with a 40 px displaced control. It needs four
+  sufficiently large dots. It cannot assign dirt to a specific surface.
+- NA proxies use matched 3 × 3 field sites. They describe system performance,
+  not a direct aperture measurement. Effective magnification assumes the
+  reference magnification. The camera footprint is not a field number.
+  Missing distortion fits stay blank. Directional splits and color shifts
+  warrant a reseating or controlled rotation test before blaming the lens.
+
+## Locked MR400 campaign
+
+### Stationary grid for 20× objectives
+
+Start here if XY motion is unreliable. Use the square grid beside the fine
+divisions. Keep the slide fixed. Set the active objective, identity, manual
+exposure and gain. Use the same camera processing and exposure for all
+comparisons. Changing exposure alone can change both measured edge sharpness
+and apparent dot size.
+
+1. With MR400 selected, focus by hand and frame four complete bright vertical
+   lines crossed by four horizontal lines. Leave about one fifth of a grid
+   interval as margin around them. Fine ruler marks outside the grid are OK.
+   This detector targets a nearly axis-aligned, high contrast lattice.
+2. Select **MR400 stationary grid**. Check the displayed Z step, range and
+   working clearance, including the stage's backlash travel. Select **Start**.
+   The job checks the visible grid before any move. It ignores taught XYZ
+   positions and does one ascending Z sweep at the current XY. It returns to
+   the starting Z on normal completion. Stop does not request a return move.
+3. Use `utils/objective_eval_compare.py RUN --out DIR --plot` for a map
+   of best focus in camera coordinates and residuals after plane removal.
+   Repeat without moving XY to estimate repeatability. Reframe by one grid
+   interval and repeat to see whether anomalies follow the slide.
+
+At each Z, the job waits at least 1.5 s after the move and records a
+triplet. It refits all 16 intersections on every frame. If detection fails,
+any intersection moves beyond the chosen limit, or the median edge energy
+varies by more than 50% of its median, the job retries the triplet once.
+Rejected images stay in the run. The job needs at least five and at least
+75% of the planned Z levels. Check the failure reason and recenter the
+sweep if the peak is unbracketed or a neighbor is missing.
+
+Each of the 24 line segments supplies two local measurements. The score is
+the squared first difference summed across a smoothed mean line profile.
+A three-point quadratic estimates each local peak. The report requires
+at least 36 of 48 local fits and retains the measured focus range, plane
+slopes in µm per grid interval and residuals. These local estimates share
+frames. Sub-step fit precision does not establish the accuracy of the Z
+axis. The plane includes slide, sensor and objective alignment. Inspect it
+before using the detrended map. A stationary stack gives relative focus
+across the field. Use a dot run separately for circular-edge MTF50.
+
+### Cross-check scale without changing calibration
+
+Capture full-resolution, similarly focused frames of each fine ruler and
+each complete dot at the same settings. Use at least ten consecutive bright
+ticks across the middle third of each ruler image. X means the ticks are
+spaced along image X (vertical lines). Use the Y ruler only when it also
+has 10 µm divisions. Avoid averaging across objectives or different crops
+that have been resized.
+
+```sh
+python utils/objective_eval_scale.py --ruler-x x*.png --ruler-y y*.png \
+    --grid grid.png --dot70 small.png --dot150 large.png > scale.json
+```
+
+The utility measures pitch perpendicular to the ticks and gives each axis
+equal weight after taking the median per target. It reports an inferred grid
+pitch in µm, assuming the two 10 µm rulers. Nominal dot diameters test
+consistency. The utility withholds the checked scalar and exits nonzero on
+missing checks, failed detections or disagreements above 1%. This is a
+screening threshold. It does not establish traceability or the manufacturer's
+tolerance. Use images from the same camera and objective and inspect the
+individual fits before changing any calibration manually.
+
+### Circular fiducial campaign
+
+Leave the slide square to the stage. For an initial comparison of 20× objectives:
+
+1. Enable **File → Expert view** and open **Advanced → Objective eval**.
+   Select the installed objective in Argus. Use **Fill from Argus objective**,
+   check NA and magnification, and enter a unique label and serial. Recheck
+   these after each swap. The job uses the selected objective for field size
+   and autofocus. It cannot identify a physically installed objective.
+2. Select MR400 and use **MR400 dot preset** in Sequence. It selects the
+   70 µm bright dot, manual focus, center frames and a 3×3 grid. Other slide
+   features and clear glass are off. For a quick repeatability check use
+   Grid 1 for two sweeps at the same XY. A 150 µm dot also works if fully
+   visible. With tracking on, **Go to** beside Primary feature and the job
+   use saved XY and current Z. The individual calibration table row buttons
+   still move all saved axes including Z.
+3. Check clearance after each objective change. Center and focus the dot by
+   hand and teach it with **Set to current** if needed. Leave dark background
+   around the whole disk. Turn off auto exposure and avoid saturated pixels.
+   Keep resolution, processing, gain and illumination consistent. Confirm the
+   planned travel including two extra Z steps below the sweep for approach.
+4. Press **Start**. After moving to the taught XY the job checks the observed
+   diameter against the selected dot and the configured field of view. A gross
+   mismatch stops the run before autofocus or stage probes. Saturation produces
+   a warning. For a grid larger than 1×1 the job probes local X and Y
+   motion, recenters the dot and reduces the requested extent if needed to
+   keep the disk visible. The fitted ellipse centers determine stage direction
+   and the per-run scale used for positioning. The reported probe scales are
+   checks only. Physical MTF units still use the configured pixel scale.
+   Neither taught positions nor calibration values are updated.
+5. Compare runs with the command below. Check the center focus shift, failed
+   retries and missing sites before interpreting field curvature. Repeat weak
+   sites or runs when the shifts are comparable to the differences of interest.
+
+```sh
+uv run python utils/objective_eval_compare.py RUN1 RUN2 --detail --plot --out comparison
+```
+
+The preset respects the stage Z increment. At NA 0.42 with 1.25 µm steps it
+requests ±10 µm and estimates 543 saved frames before retries. An odd grid
+starts at center and ends with an independent center sweep. Fixed and sweep
+images are taken in triplets. The maximum pairwise displacement of fitted
+centers must be at most **Max motion** (default 5 pixels). A lost dot,
+excess motion or a focus score span above 50% of the triplet median
+triggers one retry after a half-second pause. The median focus frame from a passing
+triplet enters the analysis. All triplet frames are saved, including rejected
+ones (`step=burst` for unselected frames, `source_step` identifies the visit).
+A failed Z retry omits that sample. A usable sweep needs at least five
+distinct positions, at least 75% of the planned positions (13 of 17 in
+the preset), a bracketed half-height peak and both immediate Z neighbors of
+the sampled maximum.
+
+**Reacquire incomplete sweeps once** is enabled by the dot preset. Reselect
+the preset or check the box when loading an older configuration. If the
+fixed triplet fails twice or the focus curve fails review, the stage returns
+to the starting Z, waits one second and repeats the entire site once at
+the same XY. The first attempt stays on disk (previously selected frames
+become `step=superseded`). Analysis uses only the replacement attempt.
+The return visit uses `step=center_repeat` and never counts twice in field
+statistics. If either center sweep fails review, the drift estimate is
+omitted. Motion checks can miss blur within an exposure or gradual drift.
+
+The grid in this preset describes stage positions of a single dot. The
+MR400's etched grid and ruler are separate features. The general sequence
+can check ruler spacing in other-target frames. It does not yet fit 2D grid
+intersections or measure focus at several intersections in one Z stack.
+
+**Circular MTF50** is experimental. It uses the fitted ellipse to assign
+native pixels to quarter-pixel radial distance bins in 16 sectors. The
+reported median needs a diameter of at least 80 pixels and at least eight
+usable sectors. Compare like targets and camera modes. Start-frame values
+are separate from the circular estimate on the strongest sampled focus frame
+and its repeat. In the detail table, Circ50 is in cycles/pixel and Excluded
+counts omitted Z steps. A dash indicates missing data.
+
+## General sequence
 
 1. File => Expert view, open the Advanced => Objective eval tab.
 2. Select the objective in Argus as usual (the run records the pyuscope
@@ -33,9 +271,9 @@ camera settings, same exposure), then compare the run directories with
 4. Slide: the MR400 style slide features are the calibration target
    positions already used by the Calibrate tab (`uscope/cal/target.py`,
    stored per unit in the calibration store). Jog to each feature, click
-   "Set to current". Only the primary target is required. Rotate the slide
-   a few degrees (3 to 8°) on the stage: slanted edge MTF needs edges that
-   aren't axis aligned.
+   "Set to current". Only the primary target is required. For straight-edge MTF
+   use an edge 3 to 8° off the camera axes.
+   For a fixed square slide use circular MTF as described above.
 5. Pick the primary target (default: DIV 0.01 mm, the small scale in the
    circle: dense edges over a small area, so it fits in the field at every
    grid position). Go to it, focus (Autofocus button or jog Z).
@@ -43,14 +281,16 @@ camera settings, same exposure), then compare the run directories with
    run) and Start. The job runs in the background (ScriptJob); the main STOP
    button or the tab's Stop button aborts it. Progress, the job log and live
    metrics show in the tab, summaries also go to the main log.
-7. Change objective, re-select it in Argus, repeat from step 2. Parfocal
-   offsets don't matter: the job autofocuses at the start.
+7. Change objective, re-select it in Argus, repeat from step 2. Check the saved
+   Z and clearance before using the general sequence.
+   It can move to the saved Z before autofocus.
 
 The job refuses to start while a panorama scan runs or Argus is busy
 (snapshot / minimap explore), like Calibrate.
 
 ## Capture sequence
 
+The following describes the general sequence with dot tracking off.
 Steps are individually selectable. All stage moves go through
 `ScriptJob.move_absolute()` (motion checks, soft limits) and images through
 `ScriptJob.image_captured()` (settling via kinematics). Order:
@@ -65,7 +305,7 @@ Steps are individually selectable. All stage moves go through
    check), fiducials (dot size / shape), each at its own best focus.
    Returns to the primary target afterwards.
 4. **grid** (field flatness, curvature, lateral / axial color, distortion):
-   an `grid_n x grid_n` grid (default 3) of field positions spanning
+   a `grid_n x grid_n` grid (default 3) of field positions spanning
    `grid_extent` (default 0.8) of the half field, i.e. the target feature is
    moved by the stage to the center, the four edges and the four corners
    of the frame. Keep `grid_n` odd so the grid has a center position: the
@@ -98,12 +338,43 @@ from the other steps. PNG, lossless, 8 bit RGB unless the capture format
 is 16 bit / raw, in which case `CapturedImage.save()` writes the native
 depth.
 
+## Combined acquisitions
+
+For a combined run, use the top-level directory for both individual and
+comparison reports. Its manifest lists all frames, including frames in
+`crosshair/images/`. The nested `crosshair/manifest.json` and
+`original-manifest.json` record the two original acquisitions. The active
+crosshair sweep uses its own `stationary_config` for Z coverage and motion
+limits. A rejected earlier sweep stays in the capture list under
+`superseded_stationary` and `superseded_reference`.
+
+For older objectives, `imported_measurements` holds the previously linked
+scale results and rated NA with the objective serial. The combined runs
+can be compared directly without `--supplements`.
+
 ## Output
 
-`<data dir>/objective_eval/<microscope model_sn>/<timestamp>_<label slug>/`
+Runs and comparisons share `<data dir>/objective_eval/`.
+
+- `<UTC timestamp>_objective-eval_<label slug>/` for GUI runs
+- `<UTC timestamp>_objective-compare_<flavor>/` for multi-run PDF exports
+- `experiments/` for manually organized acquisition trials and supporting files
+
+Directory timestamps use UTC `YYYY-MM-DD_HH-MM-SS`, matching calibration
+sessions. Log entries use local `YYYY-MM-DD HH:MM:SS.sss`, matching the
+Argus console.
+
+Each run stores the microscope model and serial in `manifest.json` under
+`microscope.model` and `microscope.serial`. The comparison CLI uses the
+reference run's data directory for this layout.
+For other input layouts it uses `PYUSCOPE_DATA_DIR` (default `data`).
+The comparison flavor defaults to objective serials or labels. Use
+`--flavor NAME` to choose a suffix or `-o DIR` to override the comparison destination. Individual reports
+default to the run directory. A typical run contains these files.
 
 ```
-manifest.json      everything below, written after every capture
+report.pdf         individual objective report
+manifest.json      run metadata and capture records, updated after each capture
 log.txt            job log
 images/            center_00.png, target_div_0p1mm.png,
                    grid_x0y2_fixed.png, grid_x0y2_z07.png, clear_00.png
@@ -178,3 +449,128 @@ size), so a lensfun XML `<lens>` entry can be generated. No correction is
 applied anywhere in pyuscope by this work: the imagep pipeline would be the
 place for that later (a flat field from the clear frames is already covered
 by the flat field calibration).
+
+## Registering a uniform target
+
+In **Calibrate → Flat field**, jog to the lower left and upper right of the
+usable area. Choose **Set to current** for each. Each recorded XY is the
+center of a valid full image, including at the corners. Allow enough margin
+for the largest uncropped field you intend to use. The full sensor can see
+beyond the normal preview crop. Registration is per microscope, independent
+of the MR400 and the objective. Recheck it after moving the target, changing
+the coordinate system or switching to a wider field. **Go to XY** leaves Z
+unchanged. **Clear** removes one point.
+
+Select **Use saved rectangle** for a 5 × 5 Quick or 10 × 10 Full grid
+including those centers. The upper right must have larger X and Y. Check
+the path to the target and the current focus height before running. If
+enabled, exposure adjustment is made at the center. The run records the
+bounds and each commanded XY. Without this option, the usual grid starts
+from the current position with 70% field steps.
+
+In **Objective eval**, enable the clear step and choose **Use flat-field
+center** to use the midpoint for the brightness and vignetting frames.
+This is an explicit choice for that step. Confirm that the midpoint is
+uniform and safe at the primary target's focus Z. For comparison of
+illumination across objectives, hold exposure, gain and lamp output fixed
+and record whether correction was enabled. Preserve uncorrected frames
+before applying any gain map.
+
+## Measurement coverage and next experiments
+
+| Quantity | Interpretation |
+|---|---|
+| NA | A known reference and comparable lighting allow an approximate inference from relative MTF and focus width. Direct measurement would require calibrated pupil or angular data. |
+| Magnification | Rulers measure object-space µm per output pixel. Magnification ratios follow from inverse scale ratios with identical imaging geometry. Absolute optical magnification needs the sensor sampling and relay geometry. |
+| Distortion | The moving grid supports a radial fit and the rulers measure pitch variation. Stage errors bias the former. Stationary grid residuals test local geometry but do not give a full distortion map. |
+| Field number | The measured field is limited by the imaged crop. Establish an acceptable sharpness and illumination threshold and image far enough out to see the usable image-circle boundary, with calibrated relay magnification. |
+| MTF | Slanted edges and circular edge MTF50 characterize the imaging chain. A flat-field image alone has no suitable edge. |
+| Parfocality | Calibrate → Parfocality measures Z offsets relative to the active reference. For a drifting rig, repeat the reference after the test and interpolate the reference Z in time. Absolute working distance also needs a mechanical datum. |
+| Defects | The gain map and raw frames can expose nonuniformity. Automated scratch, dust and occlusion classification is not implemented. |
+
+### Reflective target diagnostic
+
+Start with a uniform flat and a clean, unpatterned reflective patch on the
+MR400 under reflected illumination. Use unsaturated manual exposures and
+record the illumination settings separately for the two surfaces. At three
+or more separated XY positions, keep the same camera geometry, record a
+focus bracket within verified clearance and repeat a reference position.
+Compare the frames both in sensor coordinates and registered to the target.
+
+* Target marks move with XY and usually peak near the target's plane.
+* Features fixed in camera coordinates across XY may arise in the optics,
+  sensor, illumination or processing. Repeat with a reference objective.
+  If the feature changes with the objective, test repeatability after
+  remounting before attributing it to that lens.
+* Compare specular reflections with the diffuse flat. A reflective surface
+  can reveal illumination structure, flare and ghosts. Vary the lighting
+  direction or aperture, if available, to test which features follow the
+  illumination. A bright reflection alone cannot identify a damaged surface.
+* Compare contrast versus Z for candidate marks. A focus peak localizes a
+  conjugate plane in the image. It does not uniquely identify an internal
+  optical surface. Keep raw frames and matched dark frames for this work.
+
+### Comparing multiple objectives offline
+
+Use one row per acquisition in a JSON file. Paths are relative to that
+file. The first dot run supplies the reference magnification and NA.
+Both the stationary grid directory and the scale report are optional.
+
+```json
+[
+  {"serial":"OBJ-035","dot":"ref-dot","grid":"ref-grid","scale":"ref-scale.json"},
+  {"serial":"OBJ-041","dot":"test-dot","grid":"test-grid","scale":"test-scale.json"}
+]
+```
+
+```sh
+utils/objective_eval_campaign.py runs.json --csv > comparison.csv
+utils/objective_eval_campaign.py runs.json > comparison.json
+```
+
+Use `--serial OBJ-035` with `utils/objective_eval_scale.py` when creating
+the scale report. Older reports without a serial require manual association.
+Make sure the ruler images used the same camera mode as the dot capture.
+A report with scale warnings cannot supply physical MTF or magnification.
+Field width and height use the two individual ruler scales and the saved
+crop. These describe camera coverage only.
+
+Use matched 3×3 dot acquisitions at the same registered position with locked
+exposure. The campaign checks the microscope, motion settings, imager,
+grid extent and sampling step. Each column reports its own valid-site
+medians. For the NA proxies at least five sites including the center must
+pass in both runs. Multiply the reference NA by the median paired ratio
+of physical MTF50, or by the median square root of the reference/test
+focus-width ratio. Optical transfer, motion and processing all affect these
+estimates. They are diagnostic and never written to the objective database.
+
+The provisional parfocal delta subtracts the reference mean center Z from
+the test mean center Z, averaging the first and return visits in each run.
+Missing visits leave the cell empty. The separate stationary-grid delta
+requires starting positions less than 25 µm apart. Keep stage coordinates
+and target mounting unchanged. Bracket a swap with a second reference run
+to check for slow drift. A return visit alone cannot measure drift between
+objectives.
+
+During initial dot probing a quiet triplet can pass immediately. Following
+motion, two consecutive triplets must pass together within five attempts
+at the same position. A second missing-dot attempt stops probing. The
+individual measurement bursts retain their original retry limits.
+
+### Flat-field repeatability
+
+The flat-field result includes a shading check for grids with at least
+three sites per checkerboard half. Each frame is reduced to roughly
+16-pixel cells, normalized by its median and divided by the median field
+from the opposite half. Reported spread is the median across frames of
+100 × (P90 − P10) / P50. This checks broad shading before dark subtraction
+or camera response correction. Validate an actual gain table on fresh
+positions when possible.
+
+The local dip screen searches the interior of the median flat, excluding
+a 60-pixel border. It compares a 7-pixel-radius disk with a 15–25 pixel
+annulus on each frame. A median dip of at least 2% present in at least
+90% of captures is reported with full-frame XY pixels. This is an exploratory
+screen for one candidate. Confirm at the same pixels on an independent grid
+and with a different objective before assigning a cause. Subtract the crop
+offset when comparing to cropped captures in the same orientation.

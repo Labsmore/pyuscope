@@ -50,17 +50,70 @@ def plot(analyses, out_dir):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    for a in analyses:
+        report = a.get("stationary")
+        if not report or report["reason"]:
+            continue
+        fig, axes = plt.subplots(1, 3, figsize=(13, 4.2), layout="constrained")
+        fig.suptitle(a["label"] + " • stationary MR400")
+        axes[0].plot(report["z_um"], report["strength"], ".-")
+        axes[0].axvline(report["focus_um"], color="gray", linestyle="--")
+        axes[0].set(title="%d of %d levels accepted" %
+                    (report["accepted"], report["planned"]),
+                    xlabel="Z offset (µm)",
+                    ylabel="Median edge energy")
+        arms = report["arms"]
+        for ax, key, title in zip(
+                axes[1:], ("z_um", "residual_um"),
+            ("Best focus relative to start", "After plane removal")):
+            center = report["focus_um"] if key == "z_um" else 0.
+            limit = max(.01, max(abs(r[key] - center) for r in arms))
+            for axis, marker in (("x", "|"), ("y", "_")):
+                pts = [r for r in arms if r["axis"] == axis]
+                values = ax.scatter([r["x"] for r in pts],
+                                    [r["y"] for r in pts],
+                                    c=[r[key] for r in pts],
+                                    s=135,
+                                    marker=marker,
+                                    linewidths=4,
+                                    cmap="coolwarm",
+                                    vmin=center - limit,
+                                    vmax=center + limit)
+            ax.invert_yaxis()
+            ax.set(title=title,
+                   aspect="equal",
+                   xlabel="Camera X (px)",
+                   ylabel="Camera Y (px)")
+            fig.colorbar(values, ax=ax, label="µm", shrink=.7)
+        fig.savefig(os.path.join(
+            out_dir, "stationary_" +
+            os.path.basename(a["path"].rstrip(os.sep)) + ".png"),
+                    dpi=140)
+        plt.close(fig)
+    if all(a.get("stationary") for a in analyses): return
+
     # Focus curves at the center
     fig, ax = plt.subplots(figsize=(7, 4))
     for a in analyses:
         positions = ((a.get("grid") or {}).get("positions") or {})
         for p in positions.values():
             if p["field"] == [0.0, 0.0] and p.get("sweep_dz_um"):
-                ax.plot(p["sweep_dz_um"], p["sweep_scores"], label=a["label"])
+                line, = ax.plot(p["sweep_dz_um"],
+                                p["sweep_scores"],
+                                ".-",
+                                label=a["label"])
+                repeat = a["grid"].get("repeat")
+                if repeat:
+                    ax.plot(repeat["sweep_dz_um"],
+                            repeat["sweep_scores"],
+                            ".--",
+                            color=line.get_color(),
+                            label=a["label"] + " (return)")
     ax.set_xlabel("dz (um)")
     ax.set_ylabel("Focus score (normalized)")
     ax.set_title("Center focus curve")
-    ax.legend()
+    if ax.lines:
+        ax.legend()
     fig.tight_layout()
     fig.savefig(os.path.join(out_dir, "focus_center.png"), dpi=120)
     plt.close(fig)
@@ -69,8 +122,9 @@ def plot(analyses, out_dir):
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     for a in analyses:
         positions = ((a.get("grid") or {}).get("positions") or {})
-        pts = sorted((p["r_norm"], p.get("sharpness"), p.get("best_dz_um"))
-                     for p in positions.values())
+        pts = sorted([(p["r_norm"], p.get("sharpness"), p.get("best_dz_um"))
+                      for p in positions.values()],
+                     key=lambda pt: pt[0])
         if not pts:
             continue
         axes[0].plot([p[0] for p in pts], [p[1] for p in pts],
@@ -83,12 +137,15 @@ def plot(analyses, out_dir):
     axes[0].set_ylabel("Sharpness at center focus")
     axes[1].set_xlabel("Field radius (half diagonal)")
     axes[1].set_ylabel("Best focus dz (um)")
-    axes[0].legend()
+    if axes[0].lines:
+        axes[0].legend()
     fig.tight_layout()
     fig.savefig(os.path.join(out_dir, "field.png"), dpi=120)
     plt.close(fig)
 
     # Vignetting
+    if not any(a.get("clear") for a in analyses):
+        return
     fig, ax = plt.subplots(figsize=(7, 4))
     for a in analyses:
         profile = (a.get("clear") or {}).get("profile")
@@ -101,7 +158,8 @@ def plot(analyses, out_dir):
     ax.set_xlabel("Field radius (half diagonal)")
     ax.set_ylabel("Relative level")
     ax.set_title("Vignetting")
-    ax.legend()
+    if ax.lines:
+        ax.legend()
     fig.tight_layout()
     fig.savefig(os.path.join(out_dir, "vignetting.png"), dpi=120)
     plt.close(fig)

@@ -1105,6 +1105,93 @@ class TestExposureHygiene(_Rig):
                              path=os.path.join(self.tmp, "session"))
         return session.collect_one(self.ctx(options), name)
 
+    def test_saved_rectangle(self):
+        from uscope.cal import flat_target, target
+        from unittest.mock import Mock
+        target.set_position(self.store, "MR400", "fiducial_0p07mm",
+                            dict(x=1, y=2))
+        flat_target.set_corner(self.store, "lower_left", dict(x=3, y=8, z=12))
+        flat_target.set_corner(self.store, "upper_right", dict(x=11,
+                                                               y=12,
+                                                               z=-9))
+        store = CalStore(self.store.path)
+        store.load()
+        self.assertEqual(flat_target.bounds(store), ({
+            "x": 3,
+            "y": 8
+        }, {
+            "x": 11,
+            "y": 12
+        }))
+        self.assertEqual(target.positions(store)["fiducial_0p07mm"]["x"], 1)
+        self.microscope.motion = Mock()
+        self.plugin.move_absolute = Mock()
+        ds = self.collect(
+            "flat_field",
+            {"flat_field": {
+                "use_rectangle": True,
+                "auto_exposure": True
+            }})
+        moves = [c.args[0] for c in self.plugin.move_absolute.call_args_list]
+        self.assertEqual(moves[0], {"x": 7, "y": 10})
+        self.assertEqual(len(ds.manifest["captures"]), 25)
+        self.assertEqual(
+            {(r["pos"]["x"], r["pos"]["y"])
+             for r in ds.manifest["captures"]}, {(x, y)
+                                                 for x in (3, 5, 7, 9, 11)
+                                                 for y in range(8, 13)})
+        self.assertTrue(all(set(p) == set("xy") for p in moves))
+        self.assertEqual(ds.manifest["params"]["rectangle_mm"]["lower_left"], {
+            "x": 3,
+            "y": 8
+        })
+
+    def test_full_rectangle(self):
+        from uscope.cal import flat_target
+        from uscope.cal.base import Quality
+        from unittest.mock import Mock
+        self.microscope.motion = Mock()
+        flat_target.set_corner(self.store, "lower_left", dict(x=-2, y=1))
+        flat_target.set_corner(self.store, "upper_right", dict(x=5, y=8))
+        session = CalSession(self.microscope, [], quality=Quality.FULL,
+                             path=os.path.join(self.tmp, "session"))
+        ds = session.collect_one(
+            self.ctx({"flat_field": {"use_rectangle": True}}), "flat_field")
+        pts = [r["pos"] for r in ds.manifest["captures"]]
+        self.assertEqual(len(pts), 100)
+        self.assertEqual(pts[0], {"x": -2, "y": 8})
+        self.assertEqual(pts[-1], {"x": 5, "y": 1})
+        self.assertTrue(all(-2 <= p["x"] <= 5 and 1 <= p["y"] <= 8 for p in pts))
+
+    def test_rectangle_guard(self):
+        from uscope.cal import flat_target
+        from unittest.mock import Mock
+        self.microscope.motion = Mock()
+        ctx = self.ctx({"flat_field": {"use_rectangle": True}})
+        cal = FlatFieldCal()
+
+        def refused():
+            self.assertTrue(
+                any(not c.ok and c.blocking for c in cal.preflight(ctx)))
+            with self.assertRaises(ValueError):
+                cal.collect(ctx, None)
+
+        refused()
+        flat_target.set_corner(self.store, "lower_left", dict(x=4, y=5))
+        flat_target.set_corner(self.store, "upper_right", dict(x=4, y=10))
+        refused()
+        flat_target.set_corner(self.store, "upper_right", dict(x=10, y=6))
+        self.microscope.motion.check_valid_position.side_effect = ValueError(
+            "limit")
+        refused()
+        flat_target.set_corner(self.store, "upper_right", None)
+        self.assertEqual(set(flat_target.positions(self.store)),
+                         {"lower_left"})
+        refused()
+        with self.assertRaises(ValueError):
+            flat_target.set_corner(self.store, "upper_right",
+                                   dict(x=np.nan, y=9))
+
     def test_flat_restores_exposure_and_ae(self):
         self.plugin.ae = True
         self.plugin.exposure = 100

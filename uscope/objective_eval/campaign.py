@@ -1,0 +1,194 @@
+"""Offline comparison of registered MR400 runs, with the first as reference."""
+import json
+import math
+from pathlib import Path
+from statistics import median
+
+from uscope.objective_eval.compare import analyze_run
+from uscope.objective_eval.run import EvalRun
+
+
+def _load(path, serial, mode):
+    m = EvalRun.load(str(path)).manifest
+    if not serial or m["objective"].get("serial") != serial:
+        raise ValueError(f"{path}: objective serial mismatch")
+    if (m["status"] != "ok" or not m["config"].get(mode)
+            or m["slide"]["target"] != "MR400"):
+        raise ValueError(f"{path}: need a successful MR400 {mode} run")
+    return m, analyze_run(str(path))
+
+
+def _compatible(ref, m):
+    for k in ("microscope", "imager", "motion"):
+        if not ref.get(k) or m[k] != ref[k]:
+            raise ValueError(f"{m['run_id']}: incompatible {k}")
+    if not m["microscope"].get("serial") or m["imager"].get("auto_exposure"):
+        raise ValueError("Need a microscope serial and locked exposure")
+
+
+def _midpoint(m, g):
+    center, drift = g.get("center_dz_um"), g.get("drift_um")
+    if center is None or drift is None:
+        return None
+    return m["z0"] + (center + drift / 2) / 1000
+
+
+def _delta(z, ref):
+    return None if z is None or ref is None else (z - ref) * 1000
+
+
+def paired(ref, test, ref_scale, scale, na):
+    """Require a majority of shared 3x3 sites, including the center."""
+    keys = sorted(set(ref) & set(test))
+    if len(keys) < 5 or 'x1y1' not in keys:
+        return dict(paired_sites=len(keys),
+                    na_width_proxy=None,
+                    na_mtf_proxy=None)
+    width = median(math.sqrt(ref[k][0] / test[k][0]) for k in keys)
+    mtf = median(test[k][1] / ref[k][1] for k in keys)
+    return dict(paired_sites=len(keys),
+                na_width_proxy=na * width if na else None,
+                na_mtf_proxy=na * mtf * ref_scale /
+                scale if na and ref_scale and scale else None)
+
+
+def compare(entries, base="."):
+    rows = []
+    base = Path(base)
+    for entry in entries:
+        serial = entry["serial"]
+        m, a = _load(base / entry["dot"], serial, "dot_mode")
+        g = a["grid"]
+        if not g or not m.get("field") or not m.get("start"):
+            raise ValueError(f"{serial}: incomplete dot run")
+        if not rows:
+            ref = m
+            na = m["objective"].get("na")
+            mag = m["objective"].get("magnification")
+        _compatible(ref, m)
+        if (m["config"]["grid_n"] != 3
+                or m["field"]["grid_extent"] != ref["field"]["grid_extent"]
+                or m["slide"]["positions"].get("fiducial_0p07mm")
+                != ref["slide"]["positions"].get("fiducial_0p07mm")
+                or any(m["config"][k] != ref["config"][k]
+                       for k in ("primary", "grid_extent", "z_step_um",
+                                 "motion_limit_px"))
+                or m["config"]["primary"] != "fiducial_0p07mm"
+                or any(m["start"][k] != ref["start"][k] for k in "xy")):
+            raise ValueError("Need matching 3x3 runs at the same 70 um dot")
+        warnings = []
+        scale = sx = sy = None
+        if entry.get("scale"):
+            report = json.loads((base / entry["scale"]).read_text())
+            if report.get("serial") and report["serial"] != serial:
+                raise ValueError("Scale serial mismatch")
+            if not report.get("serial"):
+                warnings.append("Scale associated manually")
+            if not report.get("warnings"):
+                scale = report.get("checked_um_per_pixel")
+                if scale is not None:
+                    sx, sy = report["ruler_um_per_pixel"]
+                    if not all(
+                            math.isfinite(v) and v > 0
+                            for v in (scale, sx, sy)) or not math.isclose(
+                                scale, (sx + sy) / 2):
+                        raise ValueError("Invalid ruler scale")
+        if scale is None:
+            warnings.append("No checked ruler scale")
+        sites = {}
+        for key, p in g["positions"].items():
+            mtf = (p.get("circular_mtf") or {}).get("mtf50")
+            if p.get("best_dz_um") is not None and (p.get("width_um") or
+                                                    0) > 0 and (mtf or 0) > 0:
+                sites[key] = (p["width_um"], mtf)
+        if not sites:
+            raise ValueError(f"{serial}: no accepted sites with width and MTF")
+        if not rows:
+            ref_sites, ref_scale = sites, scale
+        if g.get("rejected_bursts") or len(sites) < 9:
+            warnings.append("Motion or incomplete coverage")
+        mid = _midpoint(m, g)
+        if mid is None:
+            warnings.append("Missing center or return focus")
+        if abs(g.get("drift_um") or 0) >= m['config']['z_step_um']:
+            warnings.append("Center drift >= one Z step")
+        if m['config']['z_range_um'] != ref['config']['z_range_um']:
+            warnings.append("Different Z sweep ranges")
+        mtf = median(v[1] for v in sites.values())
+        crop = m["imager"].get("crop") or {}
+        w = m["imager"]["width"] - crop.get("left", 0) - crop.get("right", 0)
+        h = m["imager"]["height"] - crop.get("top", 0) - crop.get("bottom", 0)
+        if w <= 0 or h <= 0:
+            raise ValueError("Invalid camera crop")
+        center = sites.get("x1y1", (None, None))
+        drift = g.get("drift_um")
+        dz = g.get("center_dz_um")
+        z = m["z0"] + dz / 1000 if dz is not None else None
+        row = dict(
+            serial=serial,
+            dot_run=m["run_id"],
+            ruler_x_um_px=sx,
+            ruler_y_um_px=sy,
+            mean_um_px=scale,
+            field_width_um=w * sx if sx else None,
+            field_height_um=h * sy if sy else None,
+            relative_mag_x=mag * ref_scale /
+            scale if mag and ref_scale and scale else None,
+            initial_z_mm=z,
+            return_z_mm=z +
+            drift / 1000 if z is not None and drift is not None else None,
+            center_drift_um=drift,
+            mid_z_mm=mid,
+            provisional_parfocal_um=_delta(
+                mid, rows[0]['mid_z_mm'] if rows else mid),
+            center_fwhm_um=center[0],
+            median_fwhm_um=median(v[0] for v in sites.values()),
+            center_mtf50_cy_px=center[1],
+            median_mtf50_cy_px=mtf,
+            return_mtf50_cy_px=(((g.get("repeat") or {}).get("circular_mtf"))
+                                or {}).get("mtf50"),
+            median_mtf50_lp_mm=mtf * 1000 / scale if scale else None,
+            dot_range_um=g.get("field_curvature_um"),
+            axial_rb_um=g.get("axial_rb_um_mean"),
+            max_lateral_rb_px=(g.get("tca") or {}).get("max_rb_px"),
+            accepted_sites=len(sites),
+            rejected_bursts=g.get("rejected_bursts"),
+            max_motion_px=g.get("max_motion_px"),
+            reference_na=na,
+            **paired(ref_sites, sites, ref_scale, scale, na))
+        if row["na_width_proxy"] is None:
+            warnings.append(
+                "Insufficient paired sites or missing reference NA")
+        if row["provisional_parfocal_um"] is None:
+            warnings.append("No paired focus midpoint")
+        if entry.get("grid"):
+            gm, ga = _load(base / entry["grid"], serial, "stationary")
+            _compatible(m, gm)
+            s = ga["stationary"]
+            if not s or s.get("reason") or ga["target"] != "div_0p01mm":
+                raise ValueError(f"{serial}: invalid stationary grid")
+            xy = gm["captures"][0]["pos"]
+            if not rows:
+                ref_xy = xy
+            gz = ga.get("stationary_focus_mm")
+            delta = None
+            if not rows or ('grid_z_mm' in rows[0]
+                            and math.hypot(*(xy[k] - ref_xy[k]
+                                             for k in 'xy')) < .025):
+                delta = _delta(gz, rows[0]["grid_z_mm"] if rows else gz)
+            else:
+                warnings.append("No nearby reference grid")
+            row.update(grid_run=gm["run_id"],
+                       grid_z_mm=gz,
+                       grid_delta_um=delta,
+                       grid_range_um=s["range_um"],
+                       grid_rms_um=s["residual_rms_um"],
+                       slope_x_um_pitch=s["plane_um_per_pitch"][0],
+                       slope_y_um_pitch=s["plane_um_per_pitch"][1],
+                       grid_accepted=s["accepted"],
+                       grid_planned=s["planned"])
+        row["warnings"] = " | ".join(warnings)
+        rows.append(row)
+    if not rows:
+        raise ValueError("Need at least one reference run")
+    return rows

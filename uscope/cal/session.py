@@ -104,6 +104,9 @@ def calibrate_all_resolutions(ctx,
                                                ScopeKind.OBJECTIVE_IMAGER)
             for objective in objectives if per_objective else [None]:
                 title, text = SETUP_PROMPTS.get(name, (cal.title, cal.description))
+                if name == "flat_field" and ctx.option(name, "use_rectangle", False):
+                    text = ("Turn the illumination on and verify clearance "
+                            "to the saved flat-field rectangle at current Z.")
                 if objective and objective != ctx.active_objective():
                     ctx.select_objective(objective)
                     text = "Change to objective %s and focus. %s" % (objective,

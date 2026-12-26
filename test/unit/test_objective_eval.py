@@ -17,7 +17,7 @@ os.environ["PYUSCOPE_MICROSCOPE"] = "mock-grbl"
 import cv2
 import numpy as np
 
-from uscope.objective_eval import analysis, compare, sequence
+from uscope.objective_eval import analysis, compare, fiducial, lattice, sequence
 from uscope.objective_eval.job import grid_summary, objective_identity
 from uscope.objective_eval.run import EvalRun, list_runs, slug
 
@@ -233,6 +233,246 @@ class TestDistortion(unittest.TestCase):
             analysis.ruler_pitch(np.full((50, 50), 100, np.uint8))["n"], 0)
 
 
+class TestDot(unittest.TestCase):
+
+    @staticmethod
+    def dot(x=128, y=128, sigma=1):
+        arr = np.full((256, 256), 20, np.uint8)
+        cv2.circle(arr, (x, y), 48, 200, -1)
+        return blur(arr, sigma)
+
+    def test_fit_and_mtf(self):
+        sharp = self.dot(95, 132)
+        fit = fiducial.locate(sharp.astype(np.uint16) * 256)
+        self.assertAlmostEqual(fit["x"], 95, places=1)
+        self.assertAlmostEqual(fit["y"], 132, places=1)
+        self.assertAlmostEqual(fit["diameter_px"], 96, delta=2)
+        self.assertIsNone(fiducial.locate(self.dot(25)))
+        self.assertIsNone(fiducial.locate(np.zeros_like(sharp)))
+        self.assertGreater(
+            fiducial.circular_mtf(sharp)["mtf50"],
+            fiducial.circular_mtf(self.dot(sigma=2))["mtf50"])
+
+    def test_burst(self):
+        dots = [fiducial.locate(self.dot(x)) for x in (122, 124, 125)]
+        self.assertEqual(fiducial.select(dots, [1.8, 2.1, 2], 4)["index"], 2)
+        self.assertIsNone(fiducial.select(dots, [1, 3, 2], 2)["index"])
+        self.assertEqual(
+            fiducial.select(dots, [1, 3, 2], 4)["reason"], "unstable focus")
+        dots[1] = None
+        self.assertEqual(
+            fiducial.select(dots, [1, 3, 2], 4)["reason"], "dot lost")
+
+    def test_sweep_quality(self):
+        curve = dict(clipped=False, width=3)
+
+        def issue(indices):
+            scores = [10 - abs(i - 8) for i in indices]
+            return fiducial.sweep_issue(curve, indices, scores, indices, 17)
+
+        self.assertIsNone(issue(list(range(2, 15))))
+        self.assertEqual(issue(list(range(2, 14))), "insufficient Z coverage")
+        self.assertEqual(issue([i for i in range(17) if i != 9]),
+                         "gap beside focus peak")
+
+    def test_preset(self):
+        c = sequence.dot_preset(.42, 1.25)
+        self.assertEqual(c["z_step_um"], 1.25)
+        self.assertEqual(sequence.plan_counts(c)["grid"], 540)
+        self.assertEqual(sequence.visits(c)[0], sequence.visits(c)[-1])
+        with self.assertRaises(ValueError):
+            sequence.normalize_config(dict(c, grid_n=2))
+        with self.assertRaises(ValueError):
+            sequence.normalize_config(dict(c, primary="div_0p01mm"))
+
+    def test_wrong_magnification(self):
+        from uscope.objective_eval.job import ObjectiveEvalJob
+        from uscope.scripting import TestFailed
+        job = ObjectiveEvalJob(None, config=sequence.dot_preset(.42))
+        job._frame = lambda: (None, self.dot())
+        job.log_main = lambda msg: None
+        with self.assertRaisesRegex(TestFailed, "expected"):
+            job._check_dot("fiducial_0p07mm", dict(x_view=4.5))
+
+    def test_capture(self):
+        from PIL import Image
+        from uscope.imager.image_sequence import CapturedImage
+        from uscope.objective_eval.job import ObjectiveEvalJob
+        from uscope.microscope import StopEvent
+        from uscope.scripting import HeadlessScriptHost
+        cfg = dict(sequence.dot_preset(.42),
+                   grid_extent=.4,
+                   z_step_um=1,
+                   z_range_um=3)
+        pos = dict(x=5., y=5., z=0.)
+        host = HeadlessScriptHost(log_fn=lambda msg: None)
+        job = ObjectiveEvalJob(None,
+                               host=host,
+                               config=cfg,
+                               positions={cfg["primary"]: dict(pos, z=42.)})
+        job.se = StopEvent(None)
+        job.eval_run = EvalRun.create(_TMP_ROOT, "dot", dict(config=cfg))
+        job.move_absolute = pos.update
+        job._xyz = pos.copy
+        job._exposure = lambda: 1
+        job.log = lambda msg: None
+        job.log_main = job.log
+        job.image_captured = lambda: CapturedImage(Image.fromarray(self.dot()))
+        job._setup(cfg["primary"], dict(x_view=.19))
+        self.assertEqual(pos["z"], 0)
+        n = 0
+
+        def snap():
+            nonlocal n
+            n += 1
+            # Inject a moving frame into the first fixed burst after probes.
+            x = 128 - round((pos["x"] - 5) * 1000) + (10 if n == 14 else 0)
+            y = 128 + round((pos["y"] - 5) * 1000)
+            a = self.dot(x, y, 1 + abs(pos["z"] * 1000) * .7)
+            return CapturedImage(Image.fromarray(a))
+
+        job.image_captured = snap
+        job.sleep = lambda seconds: None
+        # Drop one peak neighbor twice in the original center sweep.
+        original = job._dot_burst
+
+        def dropout(name, *args, **kwargs):
+            if name == "grid_x1y1_z02":
+                job.image_captured = lambda: CapturedImage(
+                    Image.fromarray(self.dot(0)))
+            try:
+                return original(name, *args, **kwargs)
+            finally:
+                job.image_captured = snap
+
+        job._dot_burst = dropout
+        job._step_grid(dict(x_view=.256, y_view=.256))
+        job.eval_run.finish("ok")
+        grid = compare.analyze_run(job.eval_run.path)["grid"]
+        self.assertEqual(grid["n"], 9)
+        self.assertEqual(grid["sweep_retries"], 1)
+        self.assertEqual(len(job.eval_run.captures(step="superseded")), 7)
+        self.assertEqual(len(job.eval_run.captures(step="grid")), 72)
+        self.assertEqual(grid["rejected_bursts"], 3)
+        self.assertEqual(grid["excluded_bursts"], 1)
+        self.assertEqual(grid["invalid_sites"], 0)
+        self.assertAlmostEqual(grid["drift_um"], 0)
+        self.assertGreater(grid["best_center_mtf50"], 0)
+        self.assertEqual(len(job.eval_run.captures(step="center_repeat")), 8)
+        self.assertEqual(len(job.eval_run.captures()),
+                         sequence.plan_counts(cfg)["grid"] + 6 + 24)
+
+
+class TestStationary(unittest.TestCase):
+
+    @staticmethod
+    def grid(dx=0, sigma=1):
+        a = np.full((400, 400), 12, np.uint8)
+        for p in range(60, 400, 90):
+            cv2.line(a, (p + dx, 0), (p + dx + 4, 330), 210, 5)
+            cv2.line(a, (0, p), (340, p - 4), 210, 5)
+        return blur(a, sigma)
+
+    def test_geometry(self):
+        f = lattice.measure(self.grid())
+        np.testing.assert_allclose(f["pitch"], 90, atol=.3)
+        self.assertAlmostEqual(f["angle"], 90, delta=.15)
+        self.assertIsNone(lattice.measure(np.zeros((200, 200), np.uint8)))
+        self.assertIsNone(lattice.measure(self.grid()[:250]))
+        self.assertEqual(
+            lattice.burst([f, f, lattice.measure(self.grid(7))], 5)["reason"],
+            "motion")
+        self.assertEqual(lattice.burst([f, None, f], 5)["reason"], "grid lost")
+
+    def test_plan(self):
+        cfg = sequence.stationary_preset(.42, 1.25)
+        self.assertEqual(sequence.plan_counts(cfg), {"stationary": 52})
+        for override in [
+                dict(steps=["grid"]),
+                dict(autofocus=True),
+                dict(dot_mode=True),
+                dict(z_step_um=20)
+        ]:
+            with self.assertRaises(ValueError):
+                sequence.normalize_config(dict(cfg, **override))
+
+    def test_stack(self):
+        from PIL import Image
+        from uscope.imager.image_sequence import CapturedImage
+        from uscope.objective_eval.job import ObjectiveEvalJob
+        from uscope.microscope import StopEvent
+        from uscope.scripting import HeadlessScriptHost
+        cfg = dict(sequence.stationary_preset(.42), z_step_um=1, z_range_um=3)
+        pos = dict(x=5., y=5., z=0.)
+        host = HeadlessScriptHost(log_fn=lambda msg: None)
+        job = ObjectiveEvalJob(None, host=host, config=cfg)
+        job.se = StopEvent(None)
+        job.eval_run = EvalRun.create(_TMP_ROOT, "stationary",
+                                      dict(config=cfg))
+
+        def move(p):
+            self.assertEqual(set(p), {"z"})
+            pos.update(p)
+
+        job.move_absolute = move
+        job._xyz = pos.copy
+        job.sleep = lambda t: None
+        job.log_main = lambda msg: None
+
+        def snap():
+            img = self.grid(dx=7 if len(job.eval_run.manifest["captures"]) == 1
+                            and host.shift else 0,
+                            sigma=1 + abs(pos["z"] * 1000) * .5)
+            host.shift = False if pos["z"] else True
+            return CapturedImage(Image.fromarray(img))
+
+        job.image_captured = snap
+        job._stationary()
+        job._return_origin()
+        self.assertEqual(pos["z"], 0.)
+        report = job.eval_run.manifest["results"]["stationary"]
+        self.assertEqual(len(job.eval_run.captures(step="stationary")), 24)
+        self.assertIsNone(report["reason"])
+        self.assertEqual(len(report["arms"]), 48)
+        self.assertAlmostEqual(report["focus_um"], 0, places=4)
+        self.assertEqual(report, compare.analyze_stationary(job.eval_run))
+
+
+class TestScale(unittest.TestCase):
+
+    def test_ruler(self):
+        from uscope.objective_eval import scale
+        a = np.zeros((360, 480), np.uint8)
+        for p in range(20, 480, 36):
+            cv2.line(a, (p, 0), (p + 6, 359), 160, 7)
+        for g, axis in ((a, "x"), (a.T, "y")):
+            fit = scale.ruler(g, axis)
+            self.assertAlmostEqual(fit["pitch_px"], 36, delta=.05)
+        self.assertIsNone(scale.ruler(a, "y"))
+        self.assertIsNone(scale.ruler(TestStationary.grid(), "x"))
+        self.assertIsNone(scale.ruler(a[:, :230], "x"))
+
+    def test_evidence(self):
+        from uscope.objective_eval import scale
+        groups = dict(ruler_x=[dict(um_per_pixel=.25)] * 12,
+                      ruler_y=[dict(um_per_pixel=.251)],
+                      grid=[dict(pitch_px=[200., 199.])],
+                      dot70=[dict(um_per_pixel=.25)])
+        r = scale.combine(groups)
+        self.assertAlmostEqual(r["checked_um_per_pixel"], .2505)
+        np.testing.assert_allclose(r["inferred_grid_pitch_um"], 50, atol=.06)
+        for change in [
+                dict(dot70=[None]),
+                dict(dot150=[dict(um_per_pixel=.26)]),
+                dict(ruler_y=[]),
+                dict(ruler_x=[dict(um_per_pixel=.26)]),
+                dict(grid=[dict(pitch_px=[200., 175.])])
+        ]:
+            r = scale.combine(dict(groups, **change))
+            self.assertTrue(r["warnings"])
+            self.assertNotIn("checked_um_per_pixel", r)
+
+
 class TestSequence(unittest.TestCase):
 
     def test_normalize(self):
@@ -310,7 +550,12 @@ class TestRun(unittest.TestCase):
         run.add_capture("b", array=np.zeros((10, 20), np.uint16), step="grid")
         run.set_result("x", 1)
         run.finish("ok", seconds=1.5)
+        self.assertRegex(run.manifest["run_id"],
+                         r"^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_objective-eval_")
         run.log("hello")
+        with open(run.log_fn) as f:
+            self.assertRegex(f.read(),
+                             r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} hello\n$")
         again = EvalRun.load(run.path)
         self.assertEqual(len(again.captures(step="center")), 1)
         self.assertEqual(again.manifest["status"], "ok")
@@ -323,6 +568,8 @@ class TestRun(unittest.TestCase):
         run2 = EvalRun.create(root, "Mitutoyo 5x / Apo")
         self.assertNotEqual(run2.path, run.path)
         self.assertEqual(slug(""), "objective")
+        self.assertEqual(slug("20x OBJ-035 dot3"), "20x_obj-035_dot3")
+        self.assertEqual(slug("OBJ_041 vs OBJ-021"), "obj-041_vs_obj-021")
 
     def test_identity_and_summary(self):
         ident = objective_identity({
@@ -420,6 +667,10 @@ class TestJob(unittest.TestCase):
         run = EvalRun.load(job.eval_run.path)
         m = run.manifest
         self.assertEqual(m["status"], "ok")
+        self.assertTrue(os.path.isfile(run.abspath("report.pdf")))
+        self.assertTrue(os.path.isfile(run.abspath("report.json")))
+        self.assertEqual(m["microscope"]["model"], self.session.microscope.model())
+        self.assertEqual(m["microscope"]["serial"], self.session.microscope.serial())
         self.assertEqual(m["objective"]["label"], "Mock 5x")
         self.assertEqual(m["objective"]["na"], 0.14)
         self.assertIn("z0", m)
@@ -464,6 +715,7 @@ class TestJob(unittest.TestCase):
         job, _logs, _metrics = self.run_job({"center_n": 1})
         self.assertFalse(job.succeeded())
         self.assertIn("flat focus sweep", job.result_message)
+        self.assertTrue(os.path.isfile(job.eval_run.abspath("report.pdf")))
         self.assertEqual(
             EvalRun.load(job.eval_run.path).manifest["status"], "failed")
 

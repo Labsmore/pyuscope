@@ -42,6 +42,7 @@ dependencies = [
     "uvicorn>=0.33.0",
     "websockets>=13.1",
     "werkzeug",
+    "reportlab>=4.4.3",
 ]
 
 [project.urls]

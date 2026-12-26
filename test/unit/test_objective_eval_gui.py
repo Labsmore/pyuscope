@@ -146,10 +146,109 @@ class TestObjectiveEvalGui(unittest.TestCase):
         self.assertIsNone(self.tab.job)
         self.assertIn("position", self.tab.status_l.text())
 
+    def test_flat_center(self):
+        from uscope.cal import flat_target
+        tab = self.tab
+        store = self.m.cal_store
+        tab.clear_pos = {"x": 1, "y": 3}
+        tab.flat_center_cb.click()
+        with self.assertRaises(ValueError):
+            tab._clear_location()
+        flat_target.set_corner(store, "lower_left", dict(x=4, y=8))
+        flat_target.set_corner(store, "upper_right", dict(x=10, y=12))
+        self.assertEqual(tab._clear_location(), {"x": 7, "y": 10})
+        self.assertFalse(tab.clear_set_pb.isEnabled())
+        tab.step_cbs["clear"].setChecked(False)
+        self.assertFalse(tab.flat_center_cb.isChecked())
+        self.assertEqual(tab._clear_location(), tab.clear_pos)
+        for key in flat_target.CORNERS:
+            flat_target.set_corner(store, key, None)
+
+    def test_comprehensive(self):
+        tab = self.tab
+        tab._minimum_step = lambda: 1.25
+        tab._objective_config = lambda: dict(na=.42, magnification=20)
+        tab.suite_cb.click()
+        self.assertTrue(tab.config()["comprehensive"])
+        self.assertFalse(tab.autofocus_cb.isEnabled())
+        self.assertFalse(tab.config()["autofocus"])
+        self.assertFalse(tab.config()["flat_grid"])
+        tab.flat_grid_cb.click()
+        config = tab.config()
+        self.assertTrue(config["flat_grid"])
+        tab._dot_preset()
+        self.assertFalse(tab.config()["flat_grid"])
+        tab.set_config(config)
+        self.assertEqual(tab.config(),config)
+
+    def test_stationary_preset(self):
+        tab = self.tab
+        tab._minimum_step = lambda: 1.25
+        tab._objective_config = lambda: dict(na=.42, magnification=20)
+        tab.stationary_cb.click()
+        cfg = tab.config()
+        self.assertTrue(cfg["stationary"])
+        self.assertEqual(cfg["steps"], [])
+        self.assertFalse(cfg["autofocus"])
+        self.assertFalse(tab.goto_pb.isEnabled())
+        self.assertFalse(tab.dot_cb.isEnabled())
+        tab.set_config({})
+        self.assertTrue(tab.goto_pb.isEnabled())
+        tab.set_config(cfg)
+        self.assertEqual(tab.config(), cfg)
+        tab._dot_preset()
+        self.assertFalse(tab.stationary_cb.isChecked())
+        self.assertTrue(tab.dot_cb.isEnabled())
+
+    def test_dot_preset(self):
+        tab = self.tab
+        tab._minimum_step = lambda: 1.25
+        tab._objective_config = lambda: dict(na=.42, magnification=20)
+        tab._dot_preset()
+        config = tab.config()
+        self.assertTrue(config["dot_mode"])
+        self.assertEqual(config["steps"], ["center", "grid"])
+        self.assertEqual(config["primary"], "fiducial_0p07mm")
+        self.assertFalse(config["autofocus"])
+        self.assertEqual(config["z_step_um"], 1.25)
+        tab.set_config({})
+        tab.set_config(config)
+        self.assertEqual(tab.config(), config)
+        tab.label_le.setText("20x")
+        tab.mag_le.setText("1")
+        tab._start()
+        self.assertIn("magnification", tab.status_l.text())
+        self.assertIsNone(tab.job)
+
     def test_fill_from_objective(self):
         self.tab._fill_from_objective()
         self.assertEqual(self.tab.label_le.text(),
                          self.m.objective_state.config()["name"])
+
+    def test_clear_fiducial_position(self):
+        panel = self.tab.target_panel
+        store = self.m.cal_store
+        other = {"x": 0.0, "y": 4.0}
+        cal_target.set_positions(store, "MR400", {
+            "fiducial_0p15mm": dict(other, z=1.0),
+            "fiducial_0p07mm": other,
+        })
+        panel.refresh()
+        row = [point for point, _ in panel.points].index("fiducial_0p15mm")
+        clear = panel.table.cellWidget(row, panel.COL_CLEAR)
+        panel.set_running(True)
+        self.assertFalse(clear.isEnabled())
+        panel.set_running(False)
+        clear.click()
+        self.assertEqual(cal_target.positions(store),
+                         {"fiducial_0p07mm": other})
+        self.assertFalse(clear.isEnabled())
+        for col in range(1, 4):
+            self.assertEqual(panel.table.item(row, col).text(), "")
+        panel.table.item(row, 1).setText("0")
+        self.assertTrue(clear.isEnabled())
+        clear.click()
+        self.assertNotIn("fiducial_0p15mm", cal_target.positions(store))
 
     def test_target_positions_shared(self):
         cal_target.set_position(self.m.cal_store, "MR400", "div_0p01mm", {

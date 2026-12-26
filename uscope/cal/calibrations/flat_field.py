@@ -5,6 +5,8 @@ import os
 import numpy as np
 from PIL import Image
 
+from uscope.cal import flat_target
+from uscope.cal.analysis.flat_check import check_grid
 from uscope.cal.analysis.illumination import (
     MASK_MAX_FRAC,
     IlluminationTables,
@@ -67,9 +69,9 @@ class FlatFieldCal(Calibration):
     name = "flat_field"
     title = "Flat field"
     description = (
-        "Before starting, position the stage over the lower left of the "
-        "uniform calibration target: the grid moves up and right from there, "
-        "covering about 3 (quick) or 6.5 (full) fields of view each way. "
+        "Use the saved rectangle or start at the lower left of the uniform "
+        "target for a grid extending up and right by about 3 (quick) or "
+        "6.5 (full) fields of view. Check clearance and Z before starting. "
         "Grid-averages the target into a per-pixel gain map, in linear "
         "exposure if an Exposure linearity result is available.")
     scope_kind = ScopeKind.OBJECTIVE_IMAGER
@@ -84,26 +86,49 @@ class FlatFieldCal(Calibration):
         "Before the grid, set exposure so the bright end of the target is "
         "about %u%% of full scale without clipping. Turns off the camera's "
         "auto exposure so every image uses the same exposure. Both are "
-        "restored afterwards" % (LEVEL_TARGET * 100)), all_resolutions_option())
+        "restored afterwards" % (LEVEL_TARGET * 100)),
+               CalOption(
+                   "use_rectangle", "Use saved rectangle", False,
+                   "Move in XY to the saved target before exposure adjustment. "
+                   "Sample the rectangle including its corner image centers."),
+               all_resolutions_option())
 
     def estimate_seconds(self, ctx, quality=Quality.QUICK):
         return 80 if quality == Quality.QUICK else 250
 
+    def _rectangle(self, ctx):
+        if self.option(ctx, "use_rectangle"):
+            return flat_target.bounds(ctx.microscope.cal_store,
+                                      ctx.microscope.motion)
+        return None
+
     def preflight(self, ctx):
         obj = ctx.objective_config()
+        try:
+            rectangle = self._rectangle(ctx)
+        except Exception as e:
+            return [Check("Flat-field rectangle", False, str(e))]
         return [
             Check("Objective selected", bool(obj),
                   obj.get("name") if obj else "Select an objective"),
-            Check("FF target", True,
-                  "Place a uniform white/gray target in the field",
+            Check("FF target",
+                  True,
+                  "Use saved flat-field rectangle at current Z" if rectangle
+                  else "Place a uniform white/gray target in the field",
                   blocking=False),
         ]
 
     def collect(self, ctx, ds, quality=Quality.QUICK):
         obj = ctx.objective_config()
         sites = 5 if quality == Quality.QUICK else 10
-        x_pitch = obj["x_view"] * 0.7
-        y_pitch = obj["y_view"] * 0.7
+        rectangle = self._rectangle(ctx)
+        if rectangle:
+            lo, hi = rectangle
+            xs, ys = (np.linspace(lo[a], hi[a], sites).tolist() for a in "xy")
+            x_pitch, y_pitch = xs[1] - xs[0], ys[1] - ys[0]
+        else:
+            x_pitch = obj["x_view"] * 0.7
+            y_pitch = obj["y_view"] * 0.7
         ds.manifest["params"] = {
             "x_sites": sites,
             "y_sites": sites,
@@ -111,6 +136,9 @@ class FlatFieldCal(Calibration):
             "y_pitch": y_pitch,
             "options": self.option_values(ctx),
         }
+        if rectangle:
+            ds.manifest["params"]["rectangle_mm"] = dict(lower_left=lo,
+                                                         upper_right=hi)
         ds.manifest["objective"] = obj
         exposure_was = ctx.exposure()
         ae_was = ctx.get_auto_exposure()
@@ -119,9 +147,17 @@ class FlatFieldCal(Calibration):
         ds.manifest["response_file"] = self._store_response(ctx, ds)
         ds.save_manifest()
         origin = ctx.save_origin()
+        if not rectangle:
+            xs = [origin["x"] + i * x_pitch for i in range(sites)]
+            ys = [origin["y"] + i * y_pitch for i in range(sites)]
         with ctx.camera_auto_exposure_off():
             try:
                 if self.option(ctx, "auto_exposure"):
+                    if rectangle:
+                        ctx.check_running()
+                        ctx.move_absolute(
+                            {a: (lo[a] + hi[a]) / 2
+                             for a in "xy"})
                     ctx.progress(0.0, "Auto exposure")
                     self.auto_expose(ctx)
                 ds.manifest["exposure"] = ctx.exposure()
@@ -133,8 +169,8 @@ class FlatFieldCal(Calibration):
                     for col in range(sites):
                         ctx.check_running()
                         pos = {
-                            "x": origin["x"] + col * x_pitch,
-                            "y": origin["y"] + (sites - row - 1) * y_pitch,
+                            "x": xs[col],
+                            "y": ys[sites - row - 1],
                         }
                         ctx.move_absolute(pos)
                         basename = "c%03u_r%03u.tif" % (col, row)
@@ -292,10 +328,25 @@ class FlatFieldCal(Calibration):
             extra=dict(meta, dataset_file=npz),
         )
         ok = 1.0 <= ratio < 8.0
+        values = {"ratio_90_10": ratio}
+        message = "90/10 illumination ratio %0.2f" % ratio
+        check = check_grid(ds, flat)
+        if check:
+            values["shading_check"] = check
+            if "before_pct" in check:
+                message += (", held-out shading spread %.2f%% to %.2f%%" %
+                            (check["before_pct"], check["after_pct"]))
+                log("Flat frame median span %.2f%%" % check["level_span_pct"])
+            if check.get("dim_fraction", 0) >= .9 and check["local_drop_pct"] >= 2:
+                message += (", local dip %.1f%% at pixel %s" %
+                            (check["local_drop_pct"], check["candidate_xy_px"]))
+            if check.get("warning"):
+                message += ". " + check["warning"]
+            log(message)
         return Result(self.name,
-                      values={"ratio_90_10": ratio},
+                      values=values,
                       ok=ok,
-                      message="90/10 illumination ratio %0.2f" % ratio,
+                      message=message,
                       entries=[entry],
                       extra={"tables": tables, "npz": npz})
 

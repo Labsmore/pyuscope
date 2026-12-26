@@ -22,6 +22,12 @@ DOF_LAMBDA_MM = 0.55e-3
 
 DEFAULT_CONFIG = {
     "steps": list(STEPS),
+    "dot_mode": False,
+    "stationary": False,
+    "comprehensive": False,
+    "flat_grid": False,
+    "motion_limit_px": 5.0,
+    "retry_sweeps": False,
     # Slide feature the grid / center / clear steps are built around
     "primary": "div_0p01mm",
     "center_n": 3,
@@ -68,6 +74,39 @@ def normalize_config(config):
         raise ValueError("sweep_crop must be in [0.05, 1]")
     dx, dy = ret["clear_offset_mm"]
     ret["clear_offset_mm"] = [float(dx), float(dy)]
+    ret["motion_limit_px"] = float(ret["motion_limit_px"])
+    ret["stationary_attempts"] = int(
+        ret.get("stationary_attempts", 4 if ret["comprehensive"] else 2))
+    if not 1 <= ret["stationary_attempts"] <= 5:
+        raise ValueError("Use 1 to 5 stationary attempts per level")
+    if ret["flat_grid"] and not ret["comprehensive"]:
+        raise ValueError("Flat grid requires the comprehensive test")
+    if ret["comprehensive"]:
+        if (not ret["dot_mode"] or ret["primary"] != "fiducial_0p07mm"
+                or ret.get("autofocus") or ret["grid_n"] != 3
+                or ret["steps"] != ["center", "grid"]):
+            raise ValueError(
+                "Use the comprehensive 3×3 dot preset with manual focus")
+        if not 5 <= ret["z_range_um"] / ret["z_step_um"] <= 50:
+            raise ValueError("Use 5 to 50 Z steps per side for the suite")
+    if ret["stationary"]:
+        if steps or ret["dot_mode"] or ret.get("autofocus"):
+            raise ValueError(
+                "Stationary grid requires manual focus and no other steps")
+        if not 0 < ret["motion_limit_px"] <= 100:
+            raise ValueError("Invalid motion limit")
+        if not 2 <= ret["z_range_um"] / ret["z_step_um"] <= 50:
+            raise ValueError("Use 2 to 50 Z steps on each side")
+    if ret["dot_mode"]:
+        if not ret["primary"].startswith("fiducial_"):
+            raise ValueError("Select a circular fiducial for dot tracking")
+        if not 0 < ret["motion_limit_px"] <= 100:
+            raise ValueError("Invalid motion limit")
+        if "grid" in steps:
+            if ret["grid_n"] % 2 == 0:
+                raise ValueError("Dot tracking needs an odd grid")
+            if ret["z_range_um"] < 2 * ret["z_step_um"]:
+                raise ValueError("Use at least two Z steps on each side")
     return ret
 
 
@@ -150,13 +189,71 @@ def plan_counts(config):
     """Frames per step for progress estimates: {step: n}"""
     config = normalize_config(config)
     steps = config["steps"]
+    if config["stationary"]:
+        return {
+            "stationary":
+            1 + 3 * len(z_list(0., config["z_range_um"], config["z_step_um"]))
+        }
     ret = {}
     if "center" in steps:
         ret["center"] = config["center_n"]
     if "grid" in steps:
-        n = config["grid_n"]**2
+        n = len(visits(config))
         nz = len(z_list(0.0, config["z_range_um"], config["z_step_um"]))
-        ret["grid"] = n * (1 + nz)
+        ret["grid"] = n * (1 + nz) * (3 if config["dot_mode"] else 1)
+    if config["comprehensive"]:
+        ret["crosshairs"] = 1 + 3 * nz
+        ret["scale"] = 4 * 3 * 7
+        ret["exposures"] = 9
+        if config["flat_grid"]:
+            ret["flat_grid"] = 25
     if "clear" in steps:
         ret["clear"] = config["clear_n"]
     return ret
+
+
+def stationary_preset(na, minimum_um=0):
+    """Use the visible MR400 lattice. Do not visit taught positions."""
+    rng, step = default_z_sweep(na)
+    step = max(step, minimum_um)
+    return normalize_config(
+        dict(steps=[],
+             stationary=True,
+             autofocus=False,
+             sweep_crop=1.,
+             z_step_um=step,
+             z_range_um=max(rng, 8 * step)))
+
+
+def dot_preset(na, minimum_um=0):
+    """Locked slide, manual focus, no excursions to other slide features."""
+    rng, step = default_z_sweep(na)
+    step = max(step, minimum_um)
+    return normalize_config(
+        dict(primary="fiducial_0p07mm",
+             dot_mode=True,
+             retry_sweeps=True,
+             autofocus=False,
+             steps=["center", "grid"],
+             grid_extent=.55,
+             sweep_crop=.5,
+             z_step_um=step,
+             z_range_um=max(rng, 8 * step)))
+
+
+def visits(config):
+    """Visit the center first and last in dot mode. Keep normal grid IDs."""
+    grid = grid_positions(config["grid_n"], config["grid_extent"])
+    if config["dot_mode"]:
+        mid = grid.pop(len(grid) // 2)
+        return [mid] + grid + [mid]
+    return grid
+
+
+def comprehensive_preset(na, minimum_um=0):
+    """20× MR400 field, crosshairs, scale and exposure controls."""
+    cfg = dot_preset(na, minimum_um)
+    cfg.update(comprehensive=True,
+               stationary_attempts=4,
+               z_range_um=max(15., cfg["z_range_um"]))
+    return normalize_config(cfg)

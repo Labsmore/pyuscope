@@ -10,12 +10,12 @@ import os
 
 import numpy as np
 
-from uscope.objective_eval import analysis
+from uscope.objective_eval import analysis, fiducial, lattice, sequence
 from uscope.objective_eval.job import PITCH_MM
-from uscope.objective_eval.run import EvalRun
-from uscope.util import readj, writej
+from uscope.objective_eval.run import EvalRun, read_run_json
+from uscope.util import writej
 
-ANALYSIS_VERSION = 1
+ANALYSIS_VERSION = 8
 ANALYSIS_FN = "analysis.json"
 # Channel offsets beyond this (px) aren't chromatic aberration: a missed
 # feature or a wrong correlation peak
@@ -39,8 +39,16 @@ def analyze_center(run, upp):
         return None
     arr = _load(run, recs[0])
     h, w = arr.shape[:2]
-    roi = analysis.center_roi(w, h, 1.0 / 3)
+    roi = None if (run.manifest.get("config")
+                   or {}).get("dot_mode") else analysis.center_roi(
+                       w, h, 1.0 / 3)
     mtf = analysis.image_mtf(arr)
+    circles = []
+    if (recs[0].get("target") or "").startswith("fiducial_"):
+        for i, rec in enumerate(recs):
+            m = fiducial.circular_mtf(arr if not i else _load(run, rec))
+            if m:
+                circles.append(m)
     out = {
         "n":
         len(recs),
@@ -57,6 +65,11 @@ def analyze_center(run, upp):
         "channel_offsets":
         analysis.channel_offsets(arr, roi),
     }
+    if circles:
+        values = [c["mtf50"] for c in circles]
+        out["circular_mtf"] = dict(frames=circles,
+                                   median=float(np.median(values)),
+                                   spread=float(np.ptp(values)))
     if upp and mtf.get("mtf50"):
         out["mtf50_lp_mm"] = mtf["mtf50"] / upp * 1000.0
     return out
@@ -64,23 +77,30 @@ def analyze_center(run, upp):
 
 def _sweep_curves(run, recs):
     """Per channel focus curves of one grid position's sweep records"""
+    config = run.manifest.get("config") or {}
     dzs = []
-    chans = {}
+    indices = []
+    chans = {"gray": []}
     for rec in sorted(recs, key=lambda r: r.get("sweep_i", 0)):
         arr = _load(run, rec)
         if rec.get("crop_origin") is None and rec.get("roi"):
             arr = analysis.crop(arr, rec["roi"])
-        scores = analysis.channel_focus_scores(arr)
-        dzs.append(rec["dz"] * 1000.0)
-        for c, s in scores.items():
-            chans.setdefault(c, []).append(s)
-    gray = [
-        r.get("focus_score_norm") or 0.0
-        for r in sorted(recs, key=lambda r: r.get("sweep_i", 0))
-    ]
-    curves = {"gray": analysis.focus_curve(dzs, gray)}
+        indices.append(rec.get("sweep_i", len(indices)))
+        dzs.append(rec["dz"] * 1000.)
+        chans["gray"].append(rec.get("focus_score_norm") or 0.)
+        for c, score in analysis.channel_focus_scores(arr).items():
+            chans.setdefault(c, []).append(score)
+    curves = {}
     for c, scores in chans.items():
-        curves[c] = analysis.focus_curve(dzs, scores)
+        curve = analysis.focus_curve(dzs, scores)
+        if config.get("dot_mode"):
+            planned = len(
+                sequence.z_list(0, config["z_range_um"], config["z_step_um"]))
+            issue = fiducial.sweep_issue(curve, dzs, scores, indices, planned)
+            if issue:
+                curve.update(issue=issue, best_z=None, width=None)
+        curves[c] = curve
+    gray = chans["gray"]
     return dzs, gray, curves
 
 
@@ -88,6 +108,7 @@ def analyze_grid(run, upp):
     fixed = [r for r in run.captures(step="grid") if not r.get("sweep")]
     if not fixed:
         return None
+    tracked = (run.manifest.get("config") or {}).get("dot_mode")
     positions = {}
     tca_r = []
     tca_b = []
@@ -140,8 +161,17 @@ def analyze_grid(run, upp):
             pos["best_dz_um"] = curves["gray"]["best_z"]
             pos["width_um"] = curves["gray"]["width"]
             pos["clipped"] = curves["gray"]["clipped"]
+            if tracked:
+                pos["excluded"] = (run.manifest.get("results", {}).get(
+                    "grid", {}).get(key) or {}).get("excluded")
+                if curves["gray"].get("issue"):
+                    pos["issue"] = curves["gray"]["issue"]
+                else:
+                    peak = max(sweep, key=lambda rec: rec["focus_score_norm"])
+                    pos["circular_mtf"] = fiducial.circular_mtf(
+                        _load(run, peak))
             for c in analysis.CHANNELS:
-                if c in curves:
+                if c in curves and pos["best_dz_um"] is not None:
                     pos["best_dz_um_" + c] = curves[c]["best_z"]
         positions[key] = pos
 
@@ -171,6 +201,43 @@ def analyze_grid(run, upp):
         },
         "distortion": analysis.distortion_poly3(dist) if dist else None,
     }
+    if tracked:
+        if len(best) < 2:
+            out["field_curvature_um"] = None
+        if len(set(round(u, 4) for u, d in dist if u > 0)) < 2:
+            out["distortion"] = None
+        if len(tca_r) < 2:
+            out["tca"]["kr"] = out["tca"]["kb"] = None
+        repeat = run.captures(step="center_repeat", sweep=True)
+        out["invalid_sites"] = run.manifest["config"]["grid_n"]**2 - len(best)
+        if repeat:
+            dzs, gray, curves = _sweep_curves(run, repeat)
+            out["repeat"] = dict(sweep_dz_um=dzs,
+                                 sweep_scores=gray,
+                                 curve=curves["gray"])
+            if center and center.get("best_dz_um") is not None and curves[
+                    "gray"]["best_z"] is not None:
+                out["drift_um"] = curves["gray"]["best_z"] - center[
+                    "best_dz_um"]
+                peak = max(repeat, key=lambda r: r["focus_score_norm"])
+                out["repeat"]["circular_mtf"] = fiducial.circular_mtf(
+                    _load(run, peak))
+        rejected = [
+            r for r in run.captures(step="burst")
+            if r["burst_i"] == 0 and r["quality"]["reason"]
+        ]
+        out["sweep_retries"] = len(
+            run.manifest.get("results", {}).get("sweep_retries", {}))
+        out["rejected_bursts"] = len(rejected)
+        out["excluded_bursts"] = sum(r["attempt"] == 1 for r in rejected)
+        out["max_motion_px"] = max(
+            (r["quality"]["span_px"] for r in run.captures()
+             if (r.get("quality") or {}).get("span_px") is not None),
+            default=None)
+        if center:
+            out["center_dz_um"] = center.get("best_dz_um")
+            out["best_center_mtf50"] = (center.get("circular_mtf")
+                                        or {}).get("mtf50")
     if center and corners:
         cb = _mean([c.get("best_dz_um") for c in corners])
         if cb is not None and center.get("best_dz_um") is not None:
@@ -294,6 +361,28 @@ def lensfun_models(out, manifest):
     }
 
 
+def analyze_stationary(run):
+    # Imported crosshair acquisitions can have a different Z range and
+    # motion threshold from the dot stack (including a replacement sweep).
+    config = (run.manifest.get("stationary_config")
+              or run.manifest.get("config") or {})
+    if not (config.get("stationary") or config.get("comprehensive")): return None
+    if not run.captures(step="stationary"):
+        return run.manifest.get("results",{}).get("stationary")
+    planned = len(sequence.z_list(0, config["z_range_um"],
+                                  config["z_step_um"]))
+    groups = {}
+    for rec in run.captures(step="stationary"):
+        groups.setdefault((rec["dz_um"], rec["attempt"]), []).append(rec)
+    samples = {}
+    for (dz, _), records in sorted(groups.items()):
+        if dz not in samples or samples[dz]["reason"]:
+            samples[dz] = lattice.burst(
+                [lattice.measure(_load(run, r)) for r in records],
+                config["motion_limit_px"])
+    return lattice.summarize(samples, planned)
+
+
 def analyze_run(path, force=False, log=None):
     """Analysis of one run directory, cached in analysis.json"""
     log = log or (lambda s: None)
@@ -302,16 +391,17 @@ def analyze_run(path, force=False, log=None):
     cache = os.path.join(path, ANALYSIS_FN)
     if not force and os.path.exists(cache):
         try:
-            cached = readj(cache)
+            cached = read_run_json(cache)
             if cached.get(
                     "analysis_version") == ANALYSIS_VERSION and cached.get(
-                        "n_captures") == n:
+                        "n_captures") == n and cached.get("status")==run.manifest.get("status"):
                 return cached
         except Exception:
             pass
     m = run.manifest
     obj = m.get("objective") or {}
     upp = (obj.get("pyuscope") or {}).get("um_per_pixel")
+    probe = (m.get("field") or {}).get("probe_um_per_pixel")
     exposure = (m.get("imager") or {}).get("exposure")
     out = {
         "analysis_version":
@@ -335,6 +425,19 @@ def analyze_run(path, force=False, log=None):
         "diffraction_lp_mm":
         (2 * obj["na"] / LAMBDA_UM * 1000.0) if obj.get("na") else None,
     }
+    out["stationary"] = analyze_stationary(run)
+    stack = out["stationary"]
+    if stack and not stack["reason"]:
+        reference = run.captures(step="reference")
+        if reference and reference[0].get("pos", {}).get("z") is not None:
+            out["stationary_focus_mm"] = reference[0]["pos"][
+                "z"] + stack["focus_um"] / 1000.
+
+    out["probe_um_per_pixel"] = probe
+    out["target"] = (m.get("config") or {}).get("primary")
+    out["grid_extent"] = (m.get("field") or {}).get("grid_extent",
+                                                    (m.get("config")
+                                                     or {}).get("grid_extent"))
     log("%s: center" % out["label"])
     out["center"] = analyze_center(run, upp)
     log("%s: grid" % out["label"])
@@ -363,10 +466,14 @@ def _get(d, *keys):
 
 # (title, getter, format)
 METRICS = [
+    ("Serial", lambda a: _get(a, "objective", "serial"), "%s"),
+    ("Run status", lambda a: a.get("status"), "%s"),
     ("Objective NA", lambda a: _get(a, "objective", "na"), "%0.3g"),
     ("Magnification", lambda a: _get(a, "objective", "magnification"),
      "%0.3g"),
     ("um / pixel (object)", lambda a: a.get("um_per_pixel"), "%0.4g"),
+    ("Primary target", lambda a: a.get("target"), "%s"),
+    ("Grid extent", lambda a: a.get("grid_extent"), "%.2f"),
     ("Exposure", lambda a: a.get("exposure"), "%0.5g"),
     ("MTF50 (cycles / px)", lambda a: _get(a, "center", "mtf50_cycles_px"),
      "%0.3f"),
@@ -374,6 +481,55 @@ METRICS = [
      "%0.1f"),
     ("Diffraction cutoff (lp / mm)", lambda a: a.get("diffraction_lp_mm"),
      "%0.0f"),
+    ("Center best Z vs start (um)", lambda a: _get(a, "grid", "center_dz_um"),
+     "%+.2f"),
+    ("Circular MTF50 at start (cy/px)",
+     lambda a: _get(a, "center", "circular_mtf", "median"), "%.3f"),
+    ("Circular MTF50 span (cycles/px)",
+     lambda a: _get(a, "center", "circular_mtf", "spread"), "%.3f"),
+    ("Center circular MTF50 at peak (cy/px)",
+     lambda a: _get(a, "grid", "best_center_mtf50"), "%.3f"),
+    ("Repeat circular MTF50 at peak (cy/px)",
+     lambda a: _get(a, "grid", "repeat", "circular_mtf", "mtf50"), "%.3f"),
+    ("Stationary issue", lambda a: _get(a, "stationary", "reason"), "%s"),
+    ("Stationary planned levels", lambda a: _get(a, "stationary", "planned"),
+     "%d"),
+    ("Stationary Z levels", lambda a: _get(a, "stationary", "accepted"), "%d"),
+    ("Stationary fitted stage Z (mm)", lambda a: a.get("stationary_focus_mm"),
+     "%.6f"),
+    ("Stationary focus offset (um)",
+     lambda a: _get(a, "stationary", "focus_um"), "%.3f"),
+    ("Stationary range (um)", lambda a: _get(a, "stationary", "range_um"),
+     "%.3f"),
+    ("Stationary plane residual RMS (um)",
+     lambda a: _get(a, "stationary", "residual_rms_um"), "%.3f"),
+    ("Stationary X pitch (px)", lambda a:
+     (_get(a, "stationary", "pitch") or [None, None])[0], "%.3f"),
+    ("Stationary Y pitch (px)", lambda a:
+     (_get(a, "stationary", "pitch") or [None, None])[1], "%.3f"),
+    ("Stationary slope X (um/pitch)", lambda a:
+     (_get(a, "stationary", "plane_um_per_pitch") or [None, None])[0],
+     "%+.3f"),
+    ("Stationary slope Y (um/pitch)", lambda a:
+     (_get(a, "stationary", "plane_um_per_pitch") or [None, None])[1],
+     "%+.3f"),
+    ("Stationary rotation (deg)", lambda a: _get(a, "stationary", "rotation"),
+     "%+.3f"),
+    ("Stationary grid angle (deg)", lambda a: _get(a, "stationary", "angle"),
+     "%.3f"),
+    ("Probe X (um/px)", lambda a: _get(a, "probe_um_per_pixel", "x"), "%.4g"),
+    ("Probe Y (um/px)", lambda a: _get(a, "probe_um_per_pixel", "y"), "%.4g"),
+    ("Center focus shift (um)", lambda a: _get(a, "grid", "drift_um"),
+     "%+.2f"),
+    ("Rejected bursts incl. retries",
+     lambda a: _get(a, "grid", "rejected_bursts"), "%u"),
+    ("Reacquired sweeps", lambda a: _get(a, "grid", "sweep_retries"), "%u"),
+    ("Failed burst retries", lambda a: _get(a, "grid", "excluded_bursts"),
+     "%u"),
+    ("Missing or invalid focus sites",
+     lambda a: _get(a, "grid", "invalid_sites"), "%u"),
+    ("Maximum burst motion (px)", lambda a: _get(a, "grid", "max_motion_px"),
+     "%.2f"),
     ("MTF edges used", lambda a: _get(a, "center", "mtf", "n"), "%u"),
     ("Center sharpness (norm)",
      lambda a: _get(a, "center", "focus_score_norm"), "%0.4g"),
@@ -457,16 +613,16 @@ def format_field_table(a):
     if not positions:
         return "(no grid)"
     lines = [
-        "%-6s %-14s %6s %9s %9s %8s %8s %8s %8s %7s" %
+        "%-6s %-14s %6s %9s %9s %8s %8s %8s %8s %7s %8s %8s" %
         ("pos", "field", "r", "sharp", "best dz", "FWHM", "dz R", "dz G",
-         "dz B", "R-B px")
+         "dz B", "R-B px", "Circ50", "Excluded")
     ]
     for key in sorted(positions):
         p = positions[key]
         rb = None
         if "radial_r_px" in p and "radial_b_px" in p:
             rb = p["radial_r_px"] - p["radial_b_px"]
-        lines.append("%-6s %-14s %6.2f %9s %9s %8s %8s %8s %8s %7s" % (
+        lines.append("%-6s %-14s %6.2f %9s %9s %8s %8s %8s %8s %7s %8s %8s" % (
             key,
             "%+0.2f, %+0.2f" % tuple(p["field"]),
             p["r_norm"],
@@ -477,5 +633,7 @@ def format_field_table(a):
             fmt_value(p.get("best_dz_um_g"), "%+0.1f"),
             fmt_value(p.get("best_dz_um_b"), "%+0.1f"),
             fmt_value(rb, "%+0.2f"),
+            fmt_value(_get(p, "circular_mtf", "mtf50"), "%.3f"),
+            fmt_value(p.get("excluded")),
         ))
     return "\n".join(lines)

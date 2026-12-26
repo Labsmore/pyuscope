@@ -42,6 +42,7 @@ from uscope.threads import ShutdownPhase
 from uscope.gui.scripting import QtScriptHost, exec_prompt
 from uscope.gui.widgets import ArgusTab
 from uscope.cal import params as cal_params
+from uscope.cal import flat_target
 from uscope.cal import sites as cal_sites
 from uscope.cal import target as cal_target
 from uscope.cal.analysis import track
@@ -1127,6 +1128,90 @@ class CalResultPanel(QGroupBox):
         return box
 
 
+class FlatTargetPanel(QGroupBox):
+    """Save valid center positions, independent of the MR400 selection."""
+
+    def __init__(self, ac):
+        super().__init__("Flat-field target • image centers")
+        self.ac = ac
+        layout = QGridLayout(self)
+        hint = QLabel(
+            "Jog to each corner with the full image on the uniform target. "
+            "Set the image centers, then check Use saved rectangle. "
+            "Only XY is stored. Verify clearance and focus at the current Z.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint, 0, 0, 1, 5)
+        self.coords = {}
+        self.buttons = {}
+        for row, (key, name) in enumerate(flat_target.CORNERS.items(), 1):
+            layout.addWidget(QLabel(name), row, 0)
+            self.coords[key] = QLabel()
+            layout.addWidget(self.coords[key], row, 1)
+            for col, (label, action) in enumerate(
+                (("Set to current", self._teach), ("Go to XY", self._goto),
+                 ("Clear", self._clear)), 2):
+                button = QPushButton(label)
+                button.clicked.connect(
+                    lambda checked=False, k=key, fn=action: fn(k))
+                layout.addWidget(button, row, col)
+                self.buttons[key, label] = button
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status, 3, 0, 1, 5)
+        self.refresh()
+
+    def refresh(self):
+        store = getattr(self.ac.microscope, "cal_store", None)
+        points = flat_target.positions(store)
+        for key, label in self.coords.items():
+            p = points.get(key, {})
+            valid = all(p.get(a) is not None for a in "xy")
+            label.setText("X %.5f   Y %.5f mm" %
+                          (p["x"], p["y"]) if valid else "Unset")
+            self.buttons[key, "Go to XY"].setEnabled(valid)
+            self.buttons[key, "Clear"].setEnabled(bool(p))
+        try:
+            lo, hi = flat_target.bounds(store)
+            self.status.setText(
+                "Usable span %.4f × %.4f mm • Quick 5 × 5 • Full 10 × 10" %
+                (hi["x"] - lo["x"], hi["y"] - lo["y"]))
+        except ValueError as e:
+            self.status.setText(str(e))
+
+    def set_running(self, running):
+        self.setEnabled(not running)
+
+    def _save(self, key, pos):
+        try:
+            flat_target.set_corner(self.ac.microscope.cal_store, key, pos)
+        except Exception as e:
+            QMessageBox.warning(self, "Flat-field target", str(e))
+        self.refresh()
+
+    def _teach(self, key):
+        pos = self.ac.motion_thread.get_pos_cache()
+        if not pos:
+            QMessageBox.warning(self, "Flat-field target",
+                                "Stage position not known yet")
+            return
+        self._save(key, pos)
+
+    def _clear(self, key):
+        self._save(key, None)
+
+    def _goto(self, key):
+        if self.ac.scan_runner.is_running() or not self.ac.is_idle():
+            self.status.setText("Wait for the microscope to be idle")
+            return
+        try:
+            point = flat_target.positions(self.ac.microscope.cal_store)[key]
+            pos = {a: point[a] for a in "xy"}
+            self.ac.motion.check_valid_position(pos)
+            self.ac.motion_thread.move_absolute(pos)
+        except Exception as e:
+            QMessageBox.warning(self, "Flat-field target", str(e))
+
+
 class CalTargetPanel(QGroupBox):
     """
     Calibration slide selection and the stage position of each of its
@@ -1135,13 +1220,12 @@ class CalTargetPanel(QGroupBox):
     COL_POINT = 0
     COL_SET = len(cal_target.AXES) + 1
     COL_GO = COL_SET + 1
+    COL_CLEAR = COL_GO + 1
 
     def __init__(self, ac, parent=None):
         super().__init__("Calibration target positions", parent)
         self.ac = ac
         self.points = ()
-        self.set_pbs = []
-        self.running = False
         layout = QVBoxLayout()
 
         row = QHBoxLayout()
@@ -1160,10 +1244,10 @@ class CalTargetPanel(QGroupBox):
         row.addStretch()
         layout.addLayout(row)
 
-        self.table = QTableWidget(0, self.COL_GO + 1)
+        self.table = QTableWidget(0, self.COL_CLEAR + 1)
         self.table.setHorizontalHeaderLabels(
             ["Feature"] + ["%s (mm)" % a.upper()
-                           for a in cal_target.AXES] + ["", ""])
+                           for a in cal_target.AXES] + ["", "", ""])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setWordWrap(False)
@@ -1205,6 +1289,7 @@ class CalTargetPanel(QGroupBox):
             self._build_rows(points)
         for i, (point, _label) in enumerate(self.points):
             pos = positions.get(point) or {}
+            table.cellWidget(i, self.COL_CLEAR).setEnabled(bool(pos))
             for col, axis in enumerate(cal_target.AXES, 1):
                 v = pos.get(axis)
                 table.item(i, col).setText("" if v is None else "%0.4f" % v)
@@ -1230,7 +1315,6 @@ class CalTargetPanel(QGroupBox):
         self.points = points
         table = self.table
         table.setRowCount(len(points))
-        self.set_pbs = []
         for i, (point, label) in enumerate(points):
             item = QTableWidgetItem(label)
             item.setFlags(item.flags() & ~Qt.ItemIsEditable)
@@ -1244,25 +1328,24 @@ class CalTargetPanel(QGroupBox):
             pb.setToolTip("Record the current stage position for %s" % label)
             pb.clicked.connect(
                 lambda _checked, point=point: self._set_current(point))
-            pb.setEnabled(not self.running)
             table.setCellWidget(i, self.COL_SET, pb)
-            self.set_pbs.append(pb)
             pb = QPushButton("Go to")
             pb.setToolTip("Move the stage to %s (the axes that are set)" %
                           label)
             pb.clicked.connect(
                 lambda _checked, point=point: self._go_to(point))
-            pb.setEnabled(not self.running)
             table.setCellWidget(i, self.COL_GO, pb)
-            self.set_pbs.append(pb)
+            pb = QPushButton("Clear")
+            pb.setToolTip("Forget the saved stage position for %s" % label)
+            pb.clicked.connect(
+                lambda _checked, point=point: self._clear_position(point))
+            table.setCellWidget(i, self.COL_CLEAR, pb)
 
     def set_running(self, running):
         """Don't record positions while a calibration moves the stage"""
-        self.running = running
         self.target_cb.setEnabled(not running)
         self.extrapolate_pb.setEnabled(not running)
-        for pb in self.set_pbs:
-            pb.setEnabled(not running)
+        self.table.setEnabled(not running)
 
     def _extrapolate(self):
         store = self._store()
@@ -1307,6 +1390,9 @@ class CalTargetPanel(QGroupBox):
             QMessageBox.warning(self, "Calibration target",
                                 "Save failed: %s" % e)
         self.refresh()
+
+    def _clear_position(self, point):
+        self._save_position(point, dict.fromkeys(cal_target.AXES))
 
     def _set_current(self, point):
         pos = self.ac.motion_thread.get_pos_cache()
@@ -1555,7 +1641,10 @@ class CalRunWidget(QWidget):
                 len(self.value_panels) + len(self.result_panels), panel)
             self.result_panels[n] = panel
         self.target_panel = None
-        if cal.select_target:
+        if name == "flat_field":
+            self.target_panel = FlatTargetPanel(ac)
+            tables_layout.insertWidget(0, self.target_panel)
+        elif cal.select_target:
             # First: the target is set up before anything is measured
             self.target_panel = CalTargetPanel(ac)
             tables_layout.insertWidget(0, self.target_panel)
@@ -2107,7 +2196,7 @@ class CalPrepareWidget(QWidget):
     imaging settings calibrations depend on
     """
     # Setup, not a calibration: kept by Reset to factory calibration
-    KEEP_KEYS = (cal_target.KEY, )
+    KEEP_KEYS = (cal_target.KEY, flat_target.KEY)
     XY_SLEEP_DEFAULT = 1.0
 
     def __init__(self, ac, tab, parent=None):

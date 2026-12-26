@@ -1,17 +1,19 @@
 """
-Run directory: <root>/<timestamp>_<label slug>/ with manifest.json, log.txt
+Run directory: <root>/<timestamp>_objective-eval_<label slug>/ with manifest.json, log.txt
 and images/ (docs/objective_eval.md: Output)
 """
 
+import datetime
+import json
 import os
+from pathlib import Path
 import re
-import time
 
 import cv2
 import numpy as np
 
 from uscope import version
-from uscope.util import readj, utcnow, writej
+from uscope.util import datetime_file_str, readj, utcnow, writej
 
 SCHEMA_VERSION = 1
 KIND = "objective_eval"
@@ -20,16 +22,44 @@ MANIFEST = "manifest.json"
 IMAGE_EXT = ".png"
 
 
+def read_run_json(path):
+    """Large burst manifests are strict JSON. Keep legacy JSON5 support."""
+    with open(path) as f:
+        try:
+            return json.load(f)
+        except json.JSONDecodeError:
+            return readj(path)
+
+
 def run_root(microscope):
-    """Per unit run directory root, created"""
-    root = os.path.join(microscope.bc.get_data_dir(), KIND,
-                        microscope.model_serial_string())
+    """Shared run root. Microscope identity is stored in each manifest."""
+    root = os.path.join(microscope.bc.get_data_dir(), KIND)
     os.makedirs(root, exist_ok=True)
     return root
 
 
+def comparison_path(reference, flavor):
+    """Keep comparisons with the reference dataset, even from another cwd."""
+    root = Path(reference).resolve().parent
+    if root.name != KIND:
+        root = Path(os.getenv("PYUSCOPE_DATA_DIR", "data")) / KIND
+    return _output_path(root, "objective-compare_" + slug(flavor, "runs"))
+
+
+def _output_path(root, label):
+    base = "%s_%s" % (datetime_file_str(), label)
+    path = Path(root) / base
+    i = 1
+    while path.exists():
+        i += 1
+        path = Path(root) / ("%s_%u" % (base, i))
+    return path
+
+
 def slug(label, default="objective"):
     s = re.sub(r"[^A-Za-z0-9]+", "_", str(label or "")).strip("_").lower()
+    # Keep inventory numbers intact, including within comparison names.
+    s = re.sub(r"(^|_)obj_(?=[0-9]+(?:_|$))", r"\1obj-", s)
     return s[:40] or default
 
 
@@ -67,13 +97,7 @@ class EvalRun:
         New run directory under root named by the time and label
         meta: manifest entries (objective, imager, config, ...)
         """
-        stamp = utcnow().strftime("%Y%m%d_%H%M%S")
-        base = "%s_%s" % (stamp, slug(label))
-        path = os.path.join(root, base)
-        i = 1
-        while os.path.exists(path):
-            i += 1
-            path = os.path.join(root, "%s_%u" % (base, i))
+        path = str(_output_path(root, "objective-eval_" + slug(label)))
         os.makedirs(os.path.join(path, "images"))
         manifest = {
             "schema_version": SCHEMA_VERSION,
@@ -93,7 +117,7 @@ class EvalRun:
 
     @classmethod
     def load(cls, path):
-        manifest = readj(os.path.join(path, MANIFEST))
+        manifest = read_run_json(os.path.join(path, MANIFEST))
         if manifest.get("kind") != KIND:
             raise ValueError("%s: not an objective evaluation run" % path)
         return cls(path, manifest)
@@ -108,7 +132,10 @@ class EvalRun:
 
     def log(self, msg):
         with open(self.log_fn, "a") as f:
-            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+            stamp = datetime.datetime.now().isoformat(sep=" ",
+                                                     timespec="milliseconds")
+            for line in str(msg).splitlines() or [""]:
+                f.write("%s %s\n" % (stamp, line))
 
     def abspath(self, rec_or_fn):
         fn = rec_or_fn["fn"] if isinstance(rec_or_fn, dict) else rec_or_fn

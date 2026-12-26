@@ -13,13 +13,16 @@ from uscope.scripting import ScriptJob, TestAborted
 from uscope.cal.context import CAMERA_AUTO_EXPOSURE
 from uscope.cal.dataset import microscope_meta
 from uscope.cal import target as cal_target
-from uscope.objective_eval import analysis, sequence
+from uscope.objective_eval import analysis, fiducial, lattice, sequence, suite
 from uscope.objective_eval.run import EvalRun, run_root
 
 # Center frames are scored over this fraction of the frame
 CENTER_SCORE_FRACTION = 1.0 / 3
 # Z pre-move below a sweep in steps so every sweep move goes the same way
 SWEEP_PREMOVE_STEPS = 2
+# Allow vibration to decay before tracked triplets. _frame() still enforces
+# any longer kinematics delay and performs frame synchronization.
+TRACK_SETTLE_S = 1.5
 
 
 def objective_identity(user, objective_config):
@@ -235,13 +238,34 @@ class ObjectiveEvalJob(ScriptJob):
         objcfg = self._objective_config()
         identity = objective_identity(self.objective, objcfg)
         primary = config["primary"]
-        if primary not in self.positions or self.positions[primary].get(
-                "x") is None or self.positions[primary].get("y") is None:
+        if config["stationary"]:
+            if self.target != "MR400" or self.autofocus_enabled:
+                self._fail("Stationary grid needs MR400 and manual focus")
+        elif any((self.positions.get(primary) or {}).get(axis) is None
+                 for axis in "xy"):
             self._fail("Primary target %s has no saved XY position" % primary)
         if not objcfg.get("x_view") or not objcfg.get("y_view"):
             self._fail("Objective has no field of view (x_view / y_view)")
 
+        if config["comprehensive"]:
+            suite.validate(self)
         meta = self._imager_meta()
+        if config["dot_mode"] or config["stationary"]:
+            mag = objcfg.get("magnification")
+            if not mag or not identity["magnification"] or float(
+                    mag) != identity["magnification"]:
+                self._fail(
+                    "Match the active Argus objective to the entered magnification"
+                )
+            if not self.objective.get("magnification"):
+                self._fail(
+                    "Enter the installed magnification for target tracking")
+            if "grid" in config["steps"] or config["stationary"]:
+                eps = (meta["motion"].get("epsilon") or {}).get("z", 0) * 1000
+                if config["z_step_um"] + 1e-6 < eps:
+                    self._fail("Z step below stage increment (%.4g um)" % eps)
+        if config["stationary"] or config["dot_mode"]:
+            meta["tracking_settle_s"] = TRACK_SETTLE_S
         meta["objective"] = identity
         meta["slide"] = slide_meta(self.target, self.positions)
         meta["config"] = dict(config, autofocus=self.autofocus_enabled)
@@ -255,7 +279,10 @@ class ObjectiveEvalJob(ScriptJob):
 
         try:
             self._hold_auto_exposure_off()
-            self._setup(primary, objcfg)
+            if config["stationary"]:
+                self._stationary()
+            else:
+                self._setup(primary, objcfg)
             steps = config["steps"]
             if "center" in steps:
                 self._step_center()
@@ -263,6 +290,8 @@ class ObjectiveEvalJob(ScriptJob):
                 self._step_targets(primary)
             if "grid" in steps:
                 self._step_grid(objcfg)
+            if config["comprehensive"]:
+                suite.collect(self)
             if "clear" in steps:
                 self._step_clear(primary)
             self._return_origin()
@@ -273,10 +302,19 @@ class ObjectiveEvalJob(ScriptJob):
         except BaseException as e:
             if self.eval_run.manifest.get("status") == "running":
                 failed = not isinstance(e, (TestAborted, MicroscopeStop))
+                self.eval_run.manifest["failure"] = str(e) or type(e).__name__
                 self.eval_run.finish("failed" if failed else "aborted",
                                      seconds=time.time() - self.tstart)
                 self.eval_run.log("%s: %s" % (type(e).__name__, e))
             raise
+        finally:
+            self._restore_auto_exposure()
+            from uscope.objective_eval.report import finish_report
+            finish_report(self.eval_run, self.log_main)
+
+    def stop_cleanup(self):
+        # The STOP path must never issue a return move.
+        self.cleanup()
 
     def cleanup(self):
         self._restore_auto_exposure()
@@ -284,15 +322,90 @@ class ObjectiveEvalJob(ScriptJob):
                 "status") == "running":
             self.eval_run.finish("aborted")
 
+    def _stationary(self):
+        """One ascending stack at the current XY, independent of taught points."""
+        here = self._xyz()
+        if not self.config["comprehensive"]:
+            self.origin = here
+            self.z0 = here["z"]
+        cap, arr = self._frame()
+        self.eval_run.add_capture("reference",
+                                  captured=cap,
+                                  step="reference",
+                                  pos=here)
+        self._frames_done += 1
+        if lattice.measure(arr) is None:
+            if self.config["comprehensive"]:
+                self.log_main("WARNING: crosshairs not framed, skipping stack")
+                self.eval_run.set_result("stationary",dict(reason="grid not framed"))
+                return
+            self._fail(
+                "Center and focus four complete MR400 lines per axis before starting"
+            )
+        cfg = self.config
+        zs = sequence.z_list(self.z0, cfg["z_range_um"], cfg["z_step_um"])
+        samples = {}
+        for j, z in enumerate(zs):
+            self.check_running()
+            self._progress("Stationary MR400 grid %d/%d" % (j + 1, len(zs)))
+            self.move_absolute({"z": z})
+            self.sleep(TRACK_SETTLE_S)
+            pos = self._xyz()
+            dz = round((pos["z"] - self.z0) * 1000, 6)
+            if dz in samples: self._fail("Repeated Z position")
+            for attempt in range(cfg["stationary_attempts"]):
+                self.check_running()
+                frames = [self._frame() for _ in range(3)]
+                result = lattice.burst(
+                    [lattice.measure(arr) for _, arr in frames],
+                    cfg["motion_limit_px"])
+                quality = {
+                    k: result[k]
+                    for k in ("reason", "span_px", "relative_span")
+                    if k in result
+                }
+                for i, (cap, _) in enumerate(frames):
+                    self.eval_run.add_capture("stationary_%03d_%d_%d" %
+                                              (j, attempt, i),
+                                              captured=cap,
+                                              step="stationary",
+                                              pos=pos,
+                                              dz_um=dz,
+                                              attempt=attempt,
+                                              sample=j,
+                                              burst_i=i,
+                                              quality=quality)
+                    self._frames_done += 1
+                if not result["reason"]: break
+                if attempt+1 < cfg["stationary_attempts"]:
+                    self._frames_total += 3
+                    self.sleep(.5)
+            samples[dz] = result
+        summary = lattice.summarize(samples, len(zs))
+        self.eval_run.set_result("stationary", summary)
+        self._metric(dict(summary, type="stationary"))
+        self.move_absolute({"z": self.z0})
+        if summary["reason"]:
+            if self.config["comprehensive"]:
+                self.log_main("WARNING: crosshairs: " + summary["reason"])
+                return
+            self._fail(summary["reason"])
+        self.log_main(
+            "Stationary focus offset %+.2f um, range %.2f um, residual RMS %.2f um"
+            % (summary["focus_um"], summary["range_um"],
+               summary["residual_rms_um"]))
+
     def _setup(self, primary, objcfg):
         pos = self.positions[primary]
         move = {"x": pos["x"], "y": pos["y"]}
-        if pos.get("z") is not None:
+        if pos.get("z") is not None and not self.config["dot_mode"]:
             move["z"] = pos["z"]
         self.origin = self._xyz()
         self.eval_run.manifest["origin"] = self.origin
         self._progress("Moving to %s" % primary)
         self.move_absolute(move)
+        if self.config["dot_mode"]:
+            self._check_dot(primary, objcfg)
         if self.autofocus_enabled:
             if objcfg.get("na"):
                 self._progress("Autofocus")
@@ -309,6 +422,34 @@ class ObjectiveEvalJob(ScriptJob):
         self.eval_run.save()
         self.log("Reference focus z0 = %0.4f mm" % self.z0)
 
+    def _check_dot(self, primary, objcfg):
+        """Catch stale objective or slide selections before autofocus/probes."""
+        target = cal_target.get_target(self.target)
+        diameter = target.diameters.get(primary) if target else None
+        if not diameter:
+            self._fail("Choose a fiducial with a known diameter")
+        _, arr = self._frame()
+        dot = fiducial.locate(arr)
+        if not dot:
+            self._fail("Center a complete bright dot and focus by hand")
+        expected = diameter * arr.shape[1] / float(objcfg["x_view"])
+        measured = dot["diameter_px"]
+        if not .65 * expected <= measured <= 1.5 * expected:
+            self._fail("Dot %.0f px, expected %.0f px. Check the selected "
+                       "objective, pixel scale and fiducial." %
+                       (measured, expected))
+        if measured < 80:
+            self.log_main(
+                "WARNING: dot too small for circular MTF. Use the larger fiducial."
+            )
+        if np.issubdtype(arr.dtype, np.integer) and np.mean(
+                arr == np.iinfo(arr.dtype).max) > .001:
+            self.log_main(
+                "WARNING: saturated pixels. Check exposure before comparing MTF."
+            )
+        self.eval_run.set_result(
+            "dot_check", dict(expected_px=expected, measured_px=measured))
+
     def _capture(self, basename, step, roi=None, score_center=False, **tags):
         """
         Full frame capture: saved, scored, recorded. Returns (rec, arr)
@@ -317,7 +458,7 @@ class ObjectiveEvalJob(ScriptJob):
         cap, arr = self._frame()
         pos = self._xyz()
         score_roi = roi
-        if score_center:
+        if score_center and not self.config["dot_mode"]:
             score_roi = analysis.center_roi(arr.shape[1], arr.shape[0],
                                             CENTER_SCORE_FRACTION)
         raw, norm = analysis.focus_score(arr, score_roi)
@@ -420,32 +561,178 @@ class ObjectiveEvalJob(ScriptJob):
                              w if axis == "x" else h)
         self.move_absolute({"x": start["x"], "y": start["y"], "z": self.z0})
 
-    def _step_grid(self, objcfg):
+    def _stable_probe(self):
+        """After motion require two quiet triplets at the same position."""
+        self.sleep(TRACK_SETTLE_S)
+        previous = None
+        limit = self.config["motion_limit_px"]
+        for attempt in range(5):
+            dots = []
+            for _ in range(3):
+                self.check_running()
+                dots.append(fiducial.locate(self._frame()[1]))
+            quality = fiducial.motion_check(dots, limit)
+            if not quality["reason"]:
+                if not attempt or (previous and not fiducial.motion_check(
+                        previous + dots, limit)["reason"]):
+                    return {
+                        k: float(np.median([d[k] for d in dots]))
+                        for k in ("x", "y", "diameter_px")
+                    }
+                previous = dots
+                self.log("Dot probe: confirming stability")
+            else:
+                previous = None
+                self.log("Dot probe: %s" % quality["reason"])
+                if quality["reason"] == "dot lost" and attempt:
+                    break
+            if attempt < 4:
+                self.sleep(.5)
+        self._fail("Need one stable, complete bright dot. Check position, "
+                   "focus, illumination and objective selection.")
+
+    def _dot_probe(self, start, x_view, y_view):
+        """Measure signed stage response locally. Don't write calibration."""
+        detect = self._stable_probe
+        dot = detect()
+        w, h = self._wh
+        r = dot["diameter_px"] / 2
+        scales = {}
+        offsets = {}
+        for axis, size, view in (("x", w, x_view), ("y", h, y_view)):
+            margin = min(dot[axis], size - dot[axis]) - r
+            pixels = min(.15 * size, margin * .65)
+            if pixels < .04 * size:
+                self._fail("Center the fiducial more closely before probing")
+            move = {k: start[k] for k in ("x", "y")}
+            move[axis] += pixels * view / size
+            self.move_absolute(move)
+            found = detect()
+            delta = found[axis] - dot[axis]
+            if not .65 * pixels <= abs(delta) <= 1.5 * pixels:
+                self._fail(
+                    "Unexpected %s probe response. Check active objective "
+                    "and stage motion." % axis)
+            self._sign[axis] = 1 if delta > 0 else -1
+            scale = (move[axis] - start[axis]) / delta
+            scales[axis] = abs(scale) * 1000
+            offsets[axis] = scale * (size / 2 - dot[axis])
+        center = {k: start[k] + offsets[k] for k in offsets}
+        self.move_absolute(center)
+        check = detect()
+        if any(
+                abs(check[a] - n / 2) > .1 * n
+                for a, n in (("x", w), ("y", h))):
+            self._fail(
+                "Dot still off center after correction. Check XY positioning.")
+        extent = min(1 - 2 * (r + abs(check[a] - n / 2)) / n - .06
+                     for a, n in (("x", w), ("y", h)))
+        if extent < .1:
+            self._fail("Not enough field around the dot. Use the smaller dot.")
+        extent = min(extent, self.config["grid_extent"])
+        self.eval_run.manifest["field"] = dict(
+            image_dx_per_stage_dx=self._sign["x"],
+            image_dy_per_stage_dy=self._sign["y"],
+            probe_um_per_pixel=scales,
+            center=center,
+            grid_extent=extent)
+        self.eval_run.save()
+        self.log_main("Dot probe: X %.4g, Y %.4g um/px, grid extent %.2f" %
+                      (scales["x"], scales["y"], extent))
+        return center, w * scales["x"] / 1000, h * scales["y"] / 1000, extent
+
+    def _dot_burst(self, name, step, roi, **tags):
+        """Save each triplet. Only a stable representative enters analysis."""
+        self.sleep(TRACK_SETTLE_S)
+        for attempt in range(2):
+            frames = []
+            dots = []
+            scores = []
+            pos = self._xyz()
+            for i in range(3):
+                self.check_running()
+                cap, arr = self._frame()
+                dot = fiducial.locate(arr)
+                if roi is not None and dot:
+                    x, y, w, h = roi
+                    r = dot["diameter_px"] / 2
+                    if min(dot["x"] - x, x + w - dot["x"], dot["y"] - y,
+                           y + h - dot["y"]) < r + 2:
+                        dot = None
+                dots.append(dot)
+                raw, norm = analysis.focus_score(arr, roi)
+                scores.append(norm)
+                frames.append((cap, arr, raw))
+            quality = fiducial.select(dots, scores,
+                                      self.config["motion_limit_px"])
+            chosen = None
+            for i, (cap, arr, raw) in enumerate(frames):
+                selected = i == quality["index"]
+                dot = dots[i]
+                save = dict(captured=cap)
+                if roi and self.config["sweep_crop"] < 1:
+                    save = dict(array=analysis.crop(arr, roi),
+                                crop_origin=list(roi[:2]))
+                rec = self.eval_run.add_capture(
+                    "%s_a%d_f%d" % (name, attempt, i),
+                    **save,
+                    step=step if selected else "burst",
+                    source_step=step,
+                    attempt=attempt,
+                    burst_i=i,
+                    quality=quality,
+                    pos=pos,
+                    dz=pos["z"] - self.z0,
+                    exposure=self._exposure(),
+                    roi=list(roi) if roi else None,
+                    focus_score=raw,
+                    focus_score_norm=scores[i],
+                    dot=dot,
+                    feature_px=[dot["x"], dot["y"]] if dot else None,
+                    **tags)
+                if selected:
+                    chosen = rec
+                self._frames_done += 1
+            if chosen:
+                return chosen
+            self.log("WARNING: %s %s (%s)" %
+                     (name, quality["reason"],
+                      "retrying" if not attempt else "excluded"))
+            if not attempt:
+                self._frames_total += 3
+                self.sleep(.5)
+        return None
+
+    def _grid_site(self, key, step, site, offset, zs):
+        """One fixed exposure and one ascending sweep at the current XY."""
         config = self.config
-        x_view = float(objcfg["x_view"])
-        y_view = float(objcfg["y_view"])
-        start = self.positions[config["primary"]]
-        zs = sequence.z_list(self.z0, config["z_range_um"],
-                             config["z_step_um"])
+        tracked = config["dot_mode"]
         step_mm = config["z_step_um"] / 1000.0
-        grid = sequence.grid_positions(config["grid_n"], config["grid_extent"])
-        if config["grid_n"] > 1:
-            self._probe_signs(start, x_view, y_view)
-        results = {}
-        for ix, iy, fx, fy in grid:
-            self.check_running()
-            key = "x%uy%u" % (ix, iy)
-            dx, dy = sequence.stage_offset_mm(fx, fy, x_view, y_view)
-            # Unknown (feature not found): stage +x moves the feature left
-            # in the image of an unflipped camera
-            sx = self._sign["x"] or -1
-            sy = self._sign["y"] or -1
-            self._progress("Grid %s: fixed focus frame" % key)
-            self.move_absolute({
-                "x": start["x"] + sx * dx,
-                "y": start["y"] + sy * dy,
-                "z": self.z0
-            })
+        ix, iy, fx, fy = site
+        if tracked:
+            rec = self._dot_burst("grid_%s_fixed" % key,
+                                  step,
+                                  None,
+                                  target=config["primary"],
+                                  field=[fx, fy],
+                                  grid=[ix, iy],
+                                  offset_mm=offset)
+            if not rec:
+                self.log_main("WARNING: %s lost or moving" % key)
+                self._frames_total -= 3 * len(zs)
+                return dict(grid=[ix, iy],
+                            field=[fx, fy],
+                            best_dz_um=None,
+                            excluded=len(zs),
+                            issue="no stable fixed frame")
+            feature = rec["feature_px"]
+            px, py = feature
+            w, h = self._wh
+            fraction = max(
+                config["sweep_crop"],
+                min(1, (rec["dot"]["diameter_px"] + 48) / min(w, h)))
+            roi = sequence.crop_rect(px, py, w, h, fraction)
+        else:
             _cap, arr = self._frame()
             w, h = self._wh
             px, py, contrast = analysis.locate_feature(arr)
@@ -466,77 +753,156 @@ class ObjectiveEvalJob(ScriptJob):
                                       field=[fx, fy],
                                       grid=[ix, iy],
                                       feature_px=feature,
-                                      offset_mm=[sx * dx, sy * dy])
-            self.log("grid %s (%+0.2f, %+0.2f): feature at (%u, %u) focus "
-                     "%0.4g" % (key, fx, fy, px, py, rec["focus_score_norm"]))
+                                      offset_mm=offset)
+        self.log("grid %s (%+0.2f, %+0.2f): feature at (%u, %u) focus "
+                 "%0.4g" % (key, fx, fy, px, py, rec["focus_score_norm"]))
 
-            # Z sweep, all moves upward
-            self.move_absolute({"z": zs[0] - SWEEP_PREMOVE_STEPS * step_mm})
-            dzs = []
-            scores = []
-            for zi, z in enumerate(zs):
-                self._progress("Grid %s: Z sweep %u / %u" %
-                               (key, zi + 1, len(zs)))
-                self.move_absolute({"z": z})
+        # Z sweep, all moves upward
+        self.move_absolute({"z": zs[0] - SWEEP_PREMOVE_STEPS * step_mm})
+        dzs = []
+        scores = []
+        indices = []
+        for zi, z in enumerate(zs):
+            self._progress("Grid %s: Z sweep %u / %u" % (key, zi + 1, len(zs)))
+            self.move_absolute({"z": z})
+            tags = dict(sweep=True,
+                        sweep_i=zi,
+                        target=config["primary"],
+                        field=[fx, fy],
+                        grid=[ix, iy])
+            name = "grid_%s_z%02u" % (key, zi)
+            if tracked:
+                rec = self._dot_burst(name, step, roi, **tags)
+                if not rec:
+                    continue
+                dz, norm = rec["dz"], rec["focus_score_norm"]
+            else:
                 cap, arr = self._frame()
                 pos = self._xyz()
                 dz = pos.get("z", z) - self.z0
                 sub = analysis.crop(arr, roi)
                 raw, norm = analysis.focus_score(sub)
-                if config["sweep_crop"] >= 1.0:
-                    self.eval_run.add_capture("grid_%s_z%02u" % (key, zi),
-                                              captured=cap,
-                                              step="grid",
-                                              sweep=True,
-                                              sweep_i=zi,
-                                              pos=pos,
-                                              dz=dz,
-                                              exposure=self._exposure(),
-                                              roi=list(roi),
-                                              target=config["primary"],
-                                              field=[fx, fy],
-                                              grid=[ix, iy],
-                                              focus_score=raw,
-                                              focus_score_norm=norm)
-                else:
-                    self.eval_run.add_capture("grid_%s_z%02u" % (key, zi),
-                                              array=sub,
-                                              step="grid",
-                                              sweep=True,
-                                              sweep_i=zi,
-                                              pos=pos,
-                                              dz=dz,
-                                              exposure=self._exposure(),
-                                              roi=list(roi),
-                                              crop_origin=[roi[0], roi[1]],
-                                              target=config["primary"],
-                                              field=[fx, fy],
-                                              grid=[ix, iy],
-                                              focus_score=raw,
-                                              focus_score_norm=norm)
+                save = dict(
+                    captured=cap) if config["sweep_crop"] >= 1 else dict(
+                        array=sub, crop_origin=list(roi[:2]))
+                self.eval_run.add_capture(name,
+                                          **save,
+                                          step=step,
+                                          pos=pos,
+                                          dz=dz,
+                                          exposure=self._exposure(),
+                                          roi=list(roi),
+                                          focus_score=raw,
+                                          focus_score_norm=norm,
+                                          **tags)
                 self._frames_done += 1
-                dzs.append(dz * 1000.0)
-                scores.append(norm)
-            curve = analysis.focus_curve(dzs, scores)
-            result = {
-                "grid": [ix, iy],
-                "field": [fx, fy],
-                "feature_px": feature,
-                "best_dz_um": curve["best_z"],
-                "width_um": curve["width"],
-                "peak": curve["peak"],
-                "clipped": curve["clipped"],
-            }
-            results[key] = result
-            self.eval_run.set_result("grid", results)
+            dzs.append(dz * 1000.0)
+            scores.append(norm)
+            indices.append(zi)
+        curve = analysis.focus_curve(dzs, scores)
+        result = {
+            "grid": [ix, iy],
+            "field": [fx, fy],
+            "feature_px": feature,
+            "best_dz_um": curve["best_z"],
+            "width_um": curve["width"],
+            "peak": curve["peak"],
+            "clipped": curve["clipped"],
+        }
+        result["excluded"] = len(zs) - len(scores)
+        if tracked:
+            issue = fiducial.sweep_issue(curve, dzs, scores, indices, len(zs))
+            if issue:
+                result.update(issue=issue, best_dz_um=None, width_um=None)
+        return result
+
+    def _step_grid(self, objcfg):
+        config = self.config
+        x_view = float(objcfg["x_view"])
+        y_view = float(objcfg["y_view"])
+        start = self.positions[config["primary"]]
+        zs = sequence.z_list(self.z0, config["z_range_um"],
+                             config["z_step_um"])
+        tracked = config["dot_mode"]
+        if tracked and config["grid_n"] > 1:
+            start, x_view, y_view, extent = self._dot_probe(
+                start, x_view, y_view)
+            config = dict(config, grid_extent=extent)
+        elif config["grid_n"] > 1:
+            self._probe_signs(start, x_view, y_view)
+        results = {}
+        retries = {}
+        grid = sequence.visits(config)
+        for visit, (ix, iy, fx, fy) in enumerate(grid):
+            self.check_running()
+            key = "x%uy%u" % (ix, iy)
+            repeat = tracked and visit == len(grid) - 1
+            step = "center_repeat" if repeat else "grid"
+            if repeat:
+                key = "repeat"
+            dx, dy = sequence.stage_offset_mm(fx, fy, x_view, y_view)
+            # Unknown (feature not found): stage +x moves the feature left
+            # in the image of an unflipped camera
+            sx = self._sign["x"] or -1
+            sy = self._sign["y"] or -1
+            self._progress("Grid %s: fixed focus frame" % key)
+            self.move_absolute({
+                "x": start["x"] + sx * dx,
+                "y": start["y"] + sy * dy,
+                "z": self.z0
+            })
+            site = (ix, iy, fx, fy)
+            offset = [sx * dx, sy * dy]
+            first = len(self.eval_run.manifest["captures"])
+            result = self._grid_site(key, step, site, offset, zs)
+            if result.get("issue") and config["retry_sweeps"]:
+                self.log_main("%s: %s. Settling and reacquiring once" %
+                              (key, result["issue"]))
+                retries[key] = result
+                # Retain the original frames for inspection. Never pool Z
+                # samples across passes, as the reference focus can drift.
+                for rec in self.eval_run.manifest["captures"][first:]:
+                    if rec["step"] == step:
+                        rec["step"] = "superseded"
+                self.eval_run.set_result("sweep_retries", retries)
+                self._frames_total += 3 * (1 + len(zs))
+                self.move_absolute({"z": self.z0})
+                self.sleep(1.)
+                result = self._grid_site(key + "_retry", step, site, offset,
+                                         zs)
+                result["reacquired"] = True
+            if result.get("issue"):
+                self.log_main("WARNING: %s excluded: %s" %
+                              (key, result["issue"]))
+            if repeat:
+                self.eval_run.set_result("center_repeat", result)
+            else:
+                results[key] = result
+                self.eval_run.set_result("grid", results)
             self._metric(dict(result, type="grid", key=key))
-            self.log(
-                "grid %s: best focus %+0.1f um, width %s um%s" %
-                (key, curve["best_z"]
-                 or 0.0, "%0.1f" % curve["width"] if curve["width"] else "?",
-                 " (CLIPPED: widen the Z range)" if curve["clipped"] else ""))
+            if result["best_dz_um"] is not None:
+                self.log("grid %s: best focus %+.1f um%s" %
+                         (key, result["best_dz_um"],
+                          " (clipped)" if result["clipped"] else ""))
             self.move_absolute({"z": self.z0})
         summary = grid_summary(results)
+        if tracked:
+            end = self.eval_run.manifest["results"].get("center_repeat",
+                                                        {}).get("best_dz_um")
+            first = summary["center_dz_um"]
+            summary["sweep_retries"] = len(retries)
+            summary["missing_sites"] = len(grid) - 1 - sum(
+                r["best_dz_um"] is not None for r in results.values())
+            if first is not None and end is not None:
+                summary["drift_um"] = end - first
+                self.log_main("Return to center: focus shift %+.2f um" %
+                              (end - first))
+            else:
+                self.log_main("WARNING: no valid center repeat comparison")
+            if not results or summary["spread_um"] is None:
+                self._fail(
+                    "No usable grid sweeps. Check dot, focus range and stability."
+                )
         self.eval_run.set_result("grid_summary", summary)
         self._metric(dict(summary, type="grid_summary"))
         if summary.get("center_vs_corners_um") is not None:
@@ -580,7 +946,7 @@ class ObjectiveEvalJob(ScriptJob):
         self.move_absolute({"x": start["x"], "y": start["y"], "z": self.z0})
 
     def _return_origin(self):
-        if not self.origin:
+        if not self.origin or self.config["stationary"]:
             return
         self._progress("Returning to the start position")
         move = dict(self.origin)

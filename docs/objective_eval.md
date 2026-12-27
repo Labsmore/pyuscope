@@ -116,6 +116,23 @@ readings. Changing views stops capture. No images are saved by this preview.
   use the current streaming camera geometry before software gain, software
   white balance or flat-field correction. Check resolution and crop when
   comparing with a full-sensor objective evaluation.
+* **Reflections** records a Z series at fixed XY. Focus the MR400 dot,
+  disable auto exposure and select the desired planes. The six editable
+  offsets (−1.500 to +2.500 mm) are examples from OBJ-035 on the VMU.
+  For an iris comparison, select only +2.500 mm and record the iris
+  setting in Notes. Use a second run over a blank reflective patch to
+  distinguish target features from marks that stay in the camera frame.
+  * Confirm physical clearance across the entire selected range before
+    starting. The job checks the configured Z limits, captures a reference,
+    visits offsets in increasing Z order and records a final reference at
+    the original Z. Recheck focus after the return. Stopping, leaving
+    the tab or a fault cancels further moves, including the return.
+  * Each run creates a timestamped folder under the chosen output folder
+    (default `data/reflections/` under the configured data root). It contains full-sensor
+    PNGs before application processing, `manifest.json` with actual positions
+    and camera settings, and a locally enhanced `contrast-preview.png`.
+    Use the original PNGs for measurements. Stage offsets cannot identify
+    the physical locations of internal optical surfaces.
 
 Argus saves exposure mode, manual exposure and camera gain for the
 microscope periodically and on exit. The same settings apply across tabs.

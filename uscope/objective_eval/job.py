@@ -14,7 +14,8 @@ from uscope.scripting import ScriptJob, TestAborted
 from uscope.cal.context import CAMERA_AUTO_EXPOSURE
 from uscope.cal.dataset import microscope_meta
 from uscope.cal import target as cal_target
-from uscope.objective_eval import analysis, fiducial, lattice, sequence, suite
+from uscope.objective_eval import (analysis, diagnostics, fiducial, field,
+                                   lattice, sequence, suite)
 from uscope.objective_eval.run import EvalRun, run_root
 
 # Center frames are scored over this fraction of the frame
@@ -119,6 +120,7 @@ class ObjectiveEvalJob(ScriptJob):
         self._sign = {"x": None, "y": None}
         self._wh = None
         self._expected_wh = None
+        self._illumination = None
 
     def log_main(self, msg):
         """Job log and the microscope (main window) log"""
@@ -487,17 +489,21 @@ class ObjectiveEvalJob(ScriptJob):
             self._fail("Dot %.0f px, expected %.0f px. Check the selected "
                        "objective, pixel scale and fiducial." %
                        (measured, expected))
+        self._illumination = field.illumination(arr, dot)
+        if self._illumination:
+            self.eval_run.set_result("illumination", self._illumination)
         if measured < 80:
             self.log_main(
                 "WARNING: dot too small for circular MTF. Use the larger fiducial."
             )
-        if np.issubdtype(arr.dtype, np.integer) and np.mean(
-                arr == np.iinfo(arr.dtype).max) > .001:
+        clipped = diagnostics.clipped_fraction(arr, dot)
+        if clipped is not None and clipped > .001:
             self.log_main(
                 "WARNING: saturated pixels. Check exposure before comparing MTF."
             )
         self.eval_run.set_result(
-            "dot_check", dict(expected_px=expected, measured_px=measured))
+            "dot_check", dict(expected_px=expected, measured_px=measured,
+                              clipped_dot_fraction=clipped))
 
     def _capture(self, basename, step, roi=None, score_center=False, **tags):
         """
@@ -676,6 +682,8 @@ class ObjectiveEvalJob(ScriptJob):
                 "Dot still off center after correction. Check XY positioning.")
         extent = min(1 - 2 * (r + abs(check[a] - n / 2)) / n - .06
                      for a, n in (("x", w), ("y", h)))
+        offset = np.hypot(check["x"] - w / 2, check["y"] - h / 2)
+        extent = min(extent, field.safe_extent(self._illumination, r, offset))
         if extent < .1:
             self._fail("Not enough field around the dot. Use the smaller dot.")
         extent = min(extent, self.config["grid_extent"])

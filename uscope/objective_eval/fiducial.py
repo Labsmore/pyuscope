@@ -18,7 +18,18 @@ def locate(arr):
     u8 = cv2.convertScaleAbs(g,
                              alpha=255 / (hi - lo),
                              beta=-lo * 255 / (hi - lo))
-    _, mask = cv2.threshold(u8, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    threshold, mask = cv2.threshold(u8, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    # With a dark image-circle border, Otsu may separate the background
+    # from black instead of the much smaller bright target from background.
+    if threshold < 96 and cv2.countNonZero(mask) > .1 * mask.size:
+        level = cv2.mean(u8, mask=mask)[0]
+        if level < 128:
+            split, bright = cv2.threshold(u8[mask != 0], 0, 255,
+                                          cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+            if split > threshold and 0 < cv2.countNonZero(bright) < .25 * bright.size:
+                _, candidate = cv2.threshold(u8, split, 255, cv2.THRESH_BINARY)
+                if cv2.mean(u8, mask=candidate)[0] > level + 48:
+                    mask = candidate
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
                                    cv2.CHAIN_APPROX_NONE)
     if not contours:

@@ -177,6 +177,21 @@ def scale_check(run, stack):
     return out
 
 
+def clipped_fraction(arr, dot):
+    """Fraction of disk pixels saturated in at least one channel."""
+    if not dot or not np.issubdtype(arr.dtype, np.integer):
+        return None
+    x, y = dot['x'], dot['y']
+    r = dot['diameter_px'] / 2
+    yy, xx = np.ogrid[max(0, int(y-r)):min(arr.shape[0], int(y+r)+1),
+                      max(0, int(x-r)):min(arr.shape[1], int(x+r)+1)]
+    pixels = arr[yy, xx][(xx-x)**2 + (yy-y)**2 <= r*r]
+    if not pixels.size:
+        return None
+    clipped = pixels == np.iinfo(arr.dtype).max
+    return float(np.mean(clipped.any(axis=1) if clipped.ndim == 2 else clipped))
+
+
 def controls(run):
     groups = defaultdict(list)
     for r in run.captures(step="control"):
@@ -188,10 +203,12 @@ def controls(run):
         check = fiducial.motion_check(
             dots, run.manifest['config']['motion_limit_px'])
         clipped = med(np.mean(f == np.iinfo(f.dtype).max) for f in frames)
-        reason = check['reason'] or ('clipping' if clipped > .001 else None)
+        disk = med(clipped_fraction(f, d) for f, d in zip(frames, dots))
+        reason = check['reason'] or (
+            'clipping' if max(clipped, disk or 0) > .001 else None)
         row = dict(exposure=recs[0]['exposure'],
                    span_px=check['span_px'],
-                   clipped=clipped,
+                   clipped=clipped, clipped_dot_fraction=disk,
                    reason=reason)
         if not reason:
             row['mtf50'] = med((fiducial.circular_mtf(f, d) or {}).get('mtf50')
@@ -305,3 +322,26 @@ def cached(run, a, force=False):
     result['stamp'] = stamp
     writej(path, result)
     return result
+
+
+def center_plane(positions, sites):
+    """Replay all valid dots at the sampled Z selected for center MTF."""
+    def valid(p):
+        return (not p.get("issue") and p.get("best_dz_um") is not None
+                and (p.get("circular_mtf") or {}).get("mtf50"))
+
+    center = next((p for p in positions.values()
+                   if p.get('field') == [0, 0] and valid(p)), None)
+    if not center or not center.get("sweep_scores"):
+        return {}
+    z = center["sweep_dz_um"][int(np.argmax(center["sweep_scores"]))]
+    values = {}
+    for key, p in positions.items():
+        if not valid(p):
+            continue
+        series = sites.get(key, {}).get('direction', {})
+        for dz, value in zip(series.get("z", []), series.get("mtf50_by_z", [])):
+            if value and abs(dz - z) < 1.e-5:
+                values[key] = value
+                break
+    return values

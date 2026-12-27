@@ -234,6 +234,65 @@ class TestDistortion(unittest.TestCase):
 
 
 class TestField(unittest.TestCase):
+    def test_vignetted_dot_and_clipping(self):
+        from uscope.objective_eval import diagnostics
+        a = np.zeros((900, 1200, 3), np.uint8)
+        cv2.circle(a, (600, 450), 380, (42,)*3, -1)
+        cv2.circle(a, (815, 420), 48, (190,)*3, -1)
+        d = fiducial.locate(a)
+        self.assertAlmostEqual(d["diameter_px"], 96, delta=2)
+        self.assertAlmostEqual(d["x"], 815, delta=1)
+        self.assertEqual(diagnostics.clipped_fraction(a, d), 0)
+        a[415:425, 810:820, 0] = 255
+        self.assertLess(np.mean(a == 255), .001)
+        self.assertGreater(diagnostics.clipped_fraction(a, d), .01)
+        self.assertIsNone(diagnostics.clipped_fraction(a, None))
+
+    def test_spokes_and_extent(self):
+        from uscope.objective_eval import field
+        dot = dict(x=400, y=300, diameter_px=80)
+        a = np.zeros((600, 800), np.uint16)
+        cv2.circle(a, (400, 300), 270, 16000, -1)
+        cv2.circle(a, (400, 300), 40, 60000, -1)
+        cv2.circle(a, (620, 300), 2, 0, -1)
+        result = field.illumination(a, dot)
+        self.assertAlmostEqual(result['cutoff_radius_px'], 270, delta=4)
+        self.assertAlmostEqual(result['area_fraction'], np.pi*270**2/a.size, places=3)
+        self.assertAlmostEqual(field.safe_extent(result, 40, 2), .4, delta=.01)
+        self.assertIsNone(field.illumination(a*0, dot))
+        uniform = field.illumination(np.full_like(a, 25000), dot)
+        self.assertEqual(uniform["crossings"], 0)
+        self.assertIsNone(uniform["cutoff_radius_px"])
+        self.assertEqual(field.safe_extent(uniform, 40, 2), 1)
+        self.assertIsNone(field.illumination(a, dict(dot, x=750)))
+
+    def test_center_plane(self):
+        from uscope.objective_eval.diagnostics import center_plane
+        p = dict(field=[0, 0], sweep_scores=[0, 5, 2], sweep_dz_um=[-1, 0, 1],
+                 best_dz_um=.2, circular_mtf=dict(mtf50=.2))
+        edge = dict(p, field=[1, 1])
+        series = dict(direction=dict(z=[0., 1.], mtf50_by_z=[.12, .19]))
+        positions = dict(c=p, a=edge, b=edge, d=dict(edge, issue="lost"))
+        sites = dict(c=series, a=series, b=dict(direction=dict(z=[1.],
+                     mtf50_by_z=[.19])), d=series)
+        self.assertEqual(center_plane(positions, sites), dict(a=.12, c=.12))
+        self.assertEqual(center_plane(dict(a=edge), sites), {})
+
+    def test_accepted_span(self):
+        from uscope.objective_eval import field
+        p = dict(frame_wh=[800, 600], area_fraction=.91, cutoff_radius_px=350)
+        def site(x, value):
+            return dict(feature_px=[x, 300], best_dz_um=1,
+                        field=[0 if x==400 else .7, 0], circular_mtf=dict(mtf50=value))
+        pos = dict(a=site(400,.2), b=site(100,.15), c=site(700,.18),
+                   d=dict(site(795,.03), issue='rejected'))
+        m = field.metrics(p, pos, [.25,.25], .7)
+        self.assertAlmostEqual(m["tested_span_um"], 150)
+        self.assertAlmostEqual(m["field50_diameter_um"], 175)
+        self.assertAlmostEqual(m["inscribed_field_um"], 150)
+        self.assertAlmostEqual(m["worst_edge_relative_pct"], 75)
+        self.assertIsNone(field.metrics(p, pos, None, .7)["tested_span_um"])
+
     def test_wide_grid(self):
         image = np.full((800,1200), 12, np.uint8)
         for i in range(-2,3):

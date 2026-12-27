@@ -402,6 +402,11 @@ class TestPushbroom(unittest.TestCase):
         # Stage +X => content moves toward -columns
         self.assertAlmostEqual(dx, -5.0, delta=0.3)
 
+    def test_blank_sweep(self):
+        image = np.tile(np.linspace(30, 42, 160, dtype=np.float32), (90, 1))
+        self.assertEqual(minimap.frame_shifts([image, image], [18.7],
+                                              min_contrast=20), [18.7])
+
     def test_frame_shifts_periodic(self):
         """A shift over a periodic pattern's period aliases without a guess"""
         rng = np.random.default_rng(1)

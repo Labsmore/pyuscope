@@ -348,7 +348,7 @@ class PushbroomRow:
         return width - far, width - near
 
 
-def frame_shifts(grays, expected=None, max_residual=None):
+def frame_shifts(grays, expected=None, max_residual=None, min_contrast=None):
     """
     X shift (pixels) of each frame relative to the one before
     grays: HxW float32 arrays, ex: from pushbroom_gray()
@@ -357,6 +357,7 @@ def frame_shifts(grays, expected=None, max_residual=None):
         only the overlap at the expected shift is correlated
     max_residual: use the expected shift when the image disagrees by more
         (ex: featureless area)
+    min_contrast: use the stage shift if either overlap is featureless
     Image content moves toward -columns as the stage moves +X
     """
     import cv2
@@ -368,6 +369,7 @@ def frame_shifts(grays, expected=None, max_residual=None):
     windows = {}
     ret = []
     for a, b, e in zip(grays, grays[1:], expected):
+        prediction = float(e)
         e = int(round(e))
         # Too little overlap to say anything better
         if abs(e) > width // 2:
@@ -377,7 +379,16 @@ def frame_shifts(grays, expected=None, max_residual=None):
             a, b = a[:, :width - e], b[:, e:]
         else:
             a, b = a[:, -e:], b[:, :width + e]
-        a, b = np.ascontiguousarray(a), np.ascontiguousarray(b)
+        if min_contrast is not None:
+            # Blank substrate and stationary illumination gradients can
+            # correlate at zero shift even during a fast, clean sweep.
+            # Keep the unrounded stage prediction in these gaps.
+            if any(np.ptp(cv2.blur(img, (7, 7))) < min_contrast
+                   for img in (a, b)):
+                ret.append(prediction)
+                continue
+        # phaseCorrelate applies its window in place on some OpenCV builds.
+        a, b = a.copy(), b.copy()
         window = windows.get(a.shape)
         if window is None:
             window = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)

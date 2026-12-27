@@ -19,6 +19,110 @@ One run = one objective. Run the tab once per objective (same slide, same
 camera settings, same exposure), then compare the run directories with
 `utils/objective_eval_compare.py`.
 
+## Live setup in Advanced → Fiducial
+
+Use **Fiducial check** to teach or revisit the MR400 positions.
+**Track XYZ** is checked by default in Alignment. Click **Start tracking**
+to move the stage. For a stationary view, uncheck **Track XYZ** and click
+**Start capture**. Grid, Auto and MTF always use stationary capture.
+
+The frame count and measurements update continuously. If the target leaves
+the frame, stationary capture retries automatically. **Stop capture** freezes the
+readings. Changing views stops capture. No images are saved by this preview.
+
+* **Alignment** defaults to **Fiducial** for a bright dot. Select **Grid**
+  for the fine MR400 grid or **Auto** to recognize either target.
+  In stationary mode, hold focus and illumination steady while adjusting
+  the hardware. Cyan shows the fitted reference
+  geometry. Amber exaggerates the measured deviation 30×. The bullseye
+  shows the median of up to five recent vectors in camera coordinates
+  (+X right, +Y down). **Set zero** subtracts a reference from the
+  bullseye and X/Y readout. The overlay always shows the raw deviation.
+  * Grid mode fits an ideal square grid to 16 locally measured crossings,
+    removing translation, rotation and uniform magnification. RMS and max
+    show residual errors in camera pixels. X taper is the fitted percent
+    change in column height from left to right. Y taper is the analogous
+    change in row width from top to bottom.
+  * Dot mode measures the radial distance from 50% to 10% of local contrast
+    along 144 rays. The first angular harmonic estimates how far and in
+    which direction the outer halo is displaced, in pixels. Reduce exposure
+    if the dot is clipped.
+  * In **Fiducial** mode, roughly center a visible bright dot and use
+    manual exposure. **Z ±** sets the normal sweep amplitude in microns
+    (default 6 µm). **Limit ±** sets the maximum travel in **millimeters**
+    from the starting Z, including the sweep. It defaults to 0.100 mm
+    and can be set up to 5 mm. For a 2 mm adjustment, allow more than
+    2 mm of travel on each side. Check physical clearance over the whole
+    interval before clicking **Start tracking**. The stage soft limits
+    cannot sense the slide, objective or tilt table.
+
+    The tracker measures sharpness during each upward and downward pass.
+    It subtracts camera latency from frame arrival times and interpolates
+    stage position. At each turnaround it allows delayed frames to arrive.
+    A local quadratic fit estimates the sharpest Z. The next pass follows
+    that peak, averaging nearby opposite-direction peaks to reduce timing
+    and backlash errors. The live view goes in and out of focus by design.
+    Sweep moves omit backlash take-up to stay inside the requested range.
+
+    If sharpness is still increasing at an endpoint, the sweep can extend
+    in that direction. Without a clear peak the sweep widens, up to the
+    limit. With no visible dot it keeps sweeping the interval until stopped.
+    Speed adapts from 1 to 10 mm/min. A single recognizable frame on a
+    fast pass can steer the next pass but cannot establish a halo reading.
+
+    The display shows the current Z move, the previous pass's best sharpness
+    and the next half-amplitude. Each reliable peak updates the halo score
+    and direction arrow. The bullseye uses up to three recent peak vectors.
+    A pass without a peak or below 65% of the best sharpness clears the
+    halo history. Motion blur, frame timing and backlash affect this relative
+    alignment cue. The log records endpoints, valid frames and center updates.
+
+    Each moving frame updates a filtered XY velocity request. Corrections
+    start beyond 4% of the shorter image dimension and stop inside 3%,
+    subject to stage resolution. The requested velocity ramps at up to
+    6 µm/s² toward a maximum of 4 µm/s. The stage interpolates XY and Z
+    together over the next pass, with no separate calibration moves or
+    backlash take-up. Stage steps and the pause at each Z reversal can
+    still be visible. The controller starts from the configured image scale
+    and stage origin and estimates camera rotation from the corrections.
+    If the dot disappears, the controller clears the XY request. Passes
+    longer than 1.8 seconds hold XY fixed to avoid continuing on stale
+    measurements. XY travel is limited to the smaller of 100 µm or 20% of
+    the short image dimension per axis from the start. If observed dot
+    motion disagrees with the expected XY response, **XY paused** appears
+    and Z autofocus continues. A centered dot at a verified focus peak
+    re-enables XY. You can also stop, recenter and restart tracking.
+
+    **Stop capture** finishes short passes and returns to the last valid
+    center when available. On long traverses it interrupts motion. Changing
+    tabs, a microscope stop or a tracking fault cancels without a return move.
+  * These are relative cues. A telecentric system can show little taper
+    even with substantial tilt. Target errors, focus, illumination and
+    aberrations can all affect the display. Compare the same feature at
+    the same framing. A centered indicator alone cannot establish level.
+* **MTF** measures a bright circular fiducial at current focus. Leave dark
+  background around the entire dot. Fiducial check can saturate the dot
+  for tracking. **Auto setup** starts capture and adjusts exposure once
+  using the brightest channel inside the dot. Select **Continuous auto
+  exposure** to keep adjusting as the iris changes. Both modes leave gain
+  alone and exclude settling frames from the scores. Stopping capture or
+  unchecking continuous mode restores the prior exposure settings. For a
+  fixed-exposure comparison, use the one-time setup. **Set reference**
+  takes the median of up to five recent valid frames for each channel.
+  Min and Max track valid MTF50 readings per channel since **Start capture**
+  or **Reset min/max**. Resetting the range keeps the reference and leaves
+  capture running. **Stop capture** freezes the range. The graph shows
+  normalized contrast versus cycles per camera pixel. Live measurements
+  use the current streaming camera geometry before software gain, software
+  white balance or flat-field correction. Check resolution and crop when
+  comparing with a full-sensor objective evaluation.
+
+Argus saves exposure mode, manual exposure and camera gain for the
+microscope periodically and on exit. The same settings apply across tabs.
+Temporary overrides during camera operations and changing readings under
+auto exposure are excluded. Software gain changes the preview but cannot recover clipped camera
+data.
+
 ## Comprehensive 20× test and PDF reports
 
 In **Expert → Objective eval**, enter the installed objective's label, serial,

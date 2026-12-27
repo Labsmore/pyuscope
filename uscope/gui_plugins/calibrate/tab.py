@@ -1453,7 +1453,7 @@ class CalRunWidget(QWidget):
     """
     TAB_TABLES, TAB_LOG = range(2)
 
-    def __init__(self, ac, name, tab, parent=None):
+    def __init__(self, ac, name, tab, parent=None, standalone=False):
         super().__init__(parent)
         self.ac = ac
         self.name = name
@@ -1471,7 +1471,10 @@ class CalRunWidget(QWidget):
         header = QHBoxLayout()
         self.back_pb = QPushButton("← Back")
         self.back_pb.setToolTip("Return to the list of calibrations")
-        self.back_pb.clicked.connect(self.tab.show_menu)
+        if standalone:
+            self.back_pb.hide()
+        else:
+            self.back_pb.clicked.connect(self.tab.show_menu)
         header.addWidget(self.back_pb)
         title_l = QLabel(cal.title)
         font = title_l.font()
@@ -2010,8 +2013,7 @@ class CalRunWidget(QWidget):
                                            quality=quality,
                                            host=self.host,
                                            options=self.options(tune=tune),
-                                           xy_sleep=self.tab.prepare.
-                                           xy_sleep())
+                                           xy_sleep=self.tab.xy_sleep())
         self.progress.setValue(0)
         self.unapplied = False
         for panel in self.value_panels.values():
@@ -2539,7 +2541,7 @@ class CalibrateTab(ArgusTab):
         self.stack.addWidget(self.prepare_scroll)
         # name => QScrollArea holding the page
         self.page_scrolls = {}
-        for name in all_cals():
+        for name in self.menu_cals():
             page = CalRunWidget(self.ac, name, tab=self)
             self.pages[name] = page
             # Pages can be taller than the screen (ex: many objectives):
@@ -2552,6 +2554,15 @@ class CalibrateTab(ArgusTab):
         layout = QVBoxLayout()
         layout.addWidget(self.stack)
         self.setLayout(layout)
+
+    def xy_sleep(self):
+        return self.prepare.xy_sleep()
+
+    def menu_cals(self):
+        # Custom layouts without Fiducial still need access to the check.
+        separate = "Fiducial" in self.ac.tabs
+        return {name: cal for name, cal in all_cals().items()
+                if not (separate and name == "fiducial")}
 
     def _menu_widget(self):
         layout = QGridLayout()
@@ -2571,7 +2582,7 @@ class CalibrateTab(ArgusTab):
             "slide.")
         description_l.setWordWrap(True)
         layout.addWidget(description_l, 1, 2)
-        for row, (name, cal) in enumerate(all_cals().items(), start=2):
+        for row, (name, cal) in enumerate(self.menu_cals().items(), start=2):
             pb = QPushButton(cal.title)
             pb.setToolTip(cal.description)
             pb.clicked.connect(
@@ -2594,7 +2605,7 @@ class CalibrateTab(ArgusTab):
             description_l.setWordWrap(True)
             layout.addWidget(description_l, row, 2)
         layout.setColumnStretch(2, 1)
-        layout.setRowStretch(len(all_cals()) + 2, 1)
+        layout.setRowStretch(len(self.menu_cals()) + 2, 1)
         menu = QWidget()
         menu.setLayout(layout)
         scroll = QScrollArea()
@@ -2611,6 +2622,9 @@ class CalibrateTab(ArgusTab):
         self.prepare.refresh()
 
     def show_page(self, name):
+        if name == "fiducial" and name not in self.page_scrolls:
+            self.ac.mw.show_tab("Fiducial").tabs.setCurrentIndex(0)
+            return
         page = self.pages[name]
         page.update_buttons()
         page.refresh_targets()

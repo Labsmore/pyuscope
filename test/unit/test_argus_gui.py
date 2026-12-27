@@ -52,7 +52,7 @@ MAIN_TABS = [
 PLANNER_TABS = ["XY3P", "XY2P", "Die", "Wafer"]
 PANORAMA_TABS = PLANNER_TABS + ["Stitching"]
 PANORAMA_EXPERT_TABS = ["Batch"]
-ADVANCED_TABS = ["Calibrate", "GRBL", "Objective eval", "Scripting"]
+ADVANCED_TABS = ["Calibrate", "Fiducial", "GRBL", "Objective eval", "Scripting"]
 
 
 class TestArgusGui(unittest.TestCase):
@@ -493,6 +493,167 @@ class TestArgusGui(unittest.TestCase):
                      "objectives", "optics", "calibration", "instruments"):
             self.assertIsNotNone(self.mw.get_tab(name), name)
         self.assertIsNone(self.mw.get_tab("nonexistent"))
+
+    def test_fiducial_pages(self):
+        cal = self.mw.get_tab("Calibrate")
+        tab = self.mw.get_tab("Fiducial")
+        self.assertNotIn("fiducial", cal.page_scrolls)
+        self.assertNotIn("fiducial", cal.state_labels)
+        self.assertIs(cal.pages["fiducial"], tab.check)
+        self.assertTrue(tab.check.back_pb.isHidden())
+        self.assertTrue(tab.capture_bar.isHidden())
+        try:
+            tab.tabs.setCurrentIndex(2)
+            self.assertIs(tab.capture_bar.parentWidget(), tab.tabs.currentWidget())
+            tab.tabs.setCurrentIndex(1)
+            self.assertIs(tab.capture_bar.parentWidget(), tab.tabs.currentWidget())
+            self.assertFalse(tab.capture_bar.isHidden())
+        finally:
+            tab.tabs.setCurrentIndex(0)
+        self.assertTrue(tab.capture_bar.isHidden())
+        self.assertEqual([tab.tabs.tabText(i) for i in range(tab.tabs.count())],
+                         ["Fiducial check", "Alignment", "MTF"])
+        cal.set_running(tab.check)
+        try:
+            self.assertFalse(cal.pages["white_balance"].run_pbs[0].isEnabled())
+        finally:
+            cal.set_running(None)
+        self.assertTrue(cal.pages["white_balance"].run_pbs[0].isEnabled())
+
+    def test_mtf_range(self):
+        from uscope.gui_plugins.calibrate.fiducial import MtfPage
+        page = MtfPage()
+        for value in (.11, .19, .15):
+            fits = dict(Combined=dict(mtf50=value, sectors=8),
+                        Green=dict(mtf50=.3-value) if value != .19 else None)
+            page.display(dict(fits=fits, size=(256, 256), dot=dict(diameter_px=95)))
+        page.invalidate("Dot lost")
+        self.assertEqual([page.scores.item(0, i).text() for i in (1, 2, 3)],
+                         ["—", "0.1100", "0.1900"])
+        self.assertEqual([page.scores.item(2, i).text() for i in (2, 3)],
+                         ["0.1500", "0.1900"])
+        page.reset()
+        self.assertFalse(page.ranges)
+
+    def test_fiducial_live(self):
+        from types import SimpleNamespace
+        import cv2
+        import numpy as np
+        tab = self.mw.show_tab("Fiducial")
+        a = np.full((256, 256, 3), 20, np.uint8)
+        cv2.circle(a, (128, 128), 48, (210, 200, 190), -1)
+        frame = SimpleNamespace(data=cv2.GaussianBlur(a, (0, 0), 1))
+        try:
+            with patch("uscope.gui_plugins.calibrate.fiducial.FrameWorker.read_frame",
+                       return_value=frame) as read:
+                tab.tabs.setCurrentIndex(2)
+                from PyQt5.QtTest import QTest
+
+                def wait_for(condition):
+                    deadline = time.monotonic() + 4
+                    while not condition() and time.monotonic() < deadline:
+                        QTest.qWait(15)
+                    self.assertTrue(condition(), tab.stream_status.text())
+
+                QTest.qWait(100)
+                read.assert_not_called()
+                read.side_effect = [ValueError("lost dot"), frame, frame, frame]
+                tab.start_button.click()
+                wait_for(lambda: tab.frames >= 2)
+                read.side_effect = None
+                self.assertTrue(all(tab.mtf.current.values()), tab.mtf.status.text())
+                self.assertFalse(tab.mtf.grab().isNull())
+                tab.mtf.set_reference()
+                self.assertIn("Green", tab.mtf.reference)
+                self.assertIn("Green", tab.mtf.ranges)
+                tab.mtf.reset_range.click()
+                self.assertFalse(tab.mtf.ranges)
+                self.assertIn("Green", tab.mtf.reference)
+                wait_for(lambda: bool(tab.mtf.ranges))
+                tab.stop_button.click()
+                before = read.call_count
+                QTest.qWait(150)
+                self.assertEqual(read.call_count, before)
+                self.assertTrue(tab.mtf.current)
+                self.assertTrue(tab.mtf.ranges)
+                tab.start_button.click()
+                self.assertFalse(tab.mtf.ranges)
+                self.assertIsNotNone(tab.worker)
+                tab.stop_button.click()
+                wait_for(lambda: tab.worker is None)
+                self.assertEqual(tab.frames, 0)
+                model = self.mw.ac.imager_properties
+                old = model.get_exposure()
+                tab.mtf.setup.click()
+                wait_for(lambda: tab.frames >= 1)
+                self.assertFalse(tab.metering)
+                tab.mtf.continuous.setChecked(True)
+                self.assertTrue(tab.metering)
+                dim = SimpleNamespace(data=frame.data // 2)
+                read.return_value = dim
+                wait_for(lambda: model.get_exposure() > old)
+                self.assertFalse(tab.mtf.current)
+                read.return_value = frame
+                wait_for(lambda: bool(tab.mtf.current))
+                tab.mtf.continuous.setChecked(False)
+                self.assertEqual(model.get_exposure(), old)
+                self.assertIsNone(tab.exposure_op)
+                self.assertTrue(tab.timer.isActive())
+                tab.tabs.setCurrentIndex(1)
+                level = tab.alignment
+                self.assertTrue(level.track.isChecked())
+                self.assertEqual(tab.start_button.text(), "Start tracking")
+                self.assertIsNone(tab.tracker)
+                level.track.click()
+                self.assertEqual(tab.start_button.text(), "Start capture")
+                tab.start_button.click()
+                wait_for(lambda: tab.frames >= 2)
+                self.assertEqual(level.mode.currentText(), "Fiducial")
+                self.assertEqual(level.current["kind"], "halo")
+                level.zero.click()
+                self.assertTrue(level.plot.data["zeroed"])
+                self.assertFalse(level.grab().isNull())
+                level.clear.click()
+                self.assertFalse(level.plot.data["zeroed"])
+                grid = np.full((400, 400, 3), 12, np.uint8)
+                for x in range(60, 400, 90):
+                    cv2.line(grid, (x, 0), (x + 4, 330), (210,)*3, 5)
+                    cv2.line(grid, (0, x), (340, x - 4), (210,)*3, 5)
+                level.mode.setCurrentText("Auto")
+                read.return_value = SimpleNamespace(data=grid)
+                wait_for(lambda: level.current and level.current["kind"] == "grid")
+                self.assertIn("Taper", tab.stream_status.text())
+                read.return_value = frame
+                wait_for(lambda: level.current and level.current["kind"] == "halo")
+                self.assertIn("Halo", tab.stream_status.text())
+                level.mode.setCurrentText("Grid")
+                self.assertFalse(level.track.isEnabled())
+                wait_for(lambda: "Retrying" in tab.stream_status.text())
+                self.assertFalse(level.current)
+                level.mode.setCurrentText("Fiducial")
+                wait_for(lambda: level.current and level.current["kind"] == "halo")
+                self.assertIn("Stationary", tab.stream_status.text())
+                self.assertEqual(level.travel.value(), .1)
+                level.travel.setValue(2.5)
+                with patch("uscope.gui_plugins.calibrate.fiducial.FiducialTracker") as job:
+                    job.return_value.start.side_effect = RuntimeError("test startup failure")
+                    level.track.click()
+                    job.assert_not_called()
+                    self.assertFalse(tab.timer.isActive())
+                    tab.start_button.click()
+                    job.assert_called_once_with(tab.ac, tab.tracking_host, 6., 2500.)
+                self.assertFalse(tab.timer.isActive())
+                self.assertIsNone(tab.tracker)
+                level.mode.setCurrentText("Auto")
+                self.assertFalse(level.track.isEnabled())
+                tab.tabs.setCurrentIndex(0)
+                self.assertFalse(tab.timer.isActive())
+                self.assertFalse(tab.mtf.current)
+                tab.reset()
+                self.assertFalse(tab.mtf.reference)
+        finally:
+            tab.tabs.setCurrentIndex(0)
+            self.mw.show_tab("Main")
 
     def test_imager_idle_exposure(self):
         from uscope.operations import IMAGER

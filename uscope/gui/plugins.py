@@ -113,6 +113,7 @@ class GuiPlugin:
     ORDER_IMAGER = 60
     ORDER_XYSTITCH = 65
     ORDER_CALIBRATE = 68
+    ORDER_FIDUCIAL = 69
     ORDER_GRBL = 70
     ORDER_OBJECTIVE_EVAL = 80
     ORDER_DEFAULT = 85
@@ -315,6 +316,7 @@ LAYOUTS = {
         "Imager",
         "RingLight",
         "Calibrate",
+        "Fiducial",
         "Scripting",
     ],
 }

@@ -214,7 +214,7 @@ class TestCameraLayout(LayoutTest):
         self.assertEqual(self.shown_tabs(),
                          ["Main", "Snapshots", "Measure", "Imager", "Advanced"])
         self.assertEqual(self.group_tabs("Advanced"),
-                         ["Calibrate", "Scripting"])
+                         ["Calibrate", "Fiducial", "Scripting"])
         self.mw.expertView.setChecked(False)
         self.mw.expertViewTriggered()
         self.assertEqual(self.shown_tabs(),

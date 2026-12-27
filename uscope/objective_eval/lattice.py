@@ -121,7 +121,8 @@ def find_roi(image, um_per_pixel):
         if 64 < side < min(w, h):
             # The complete pattern has five lines. Try adjacent quadrants
             # when a large sensor sees the grid centered on its middle line.
-            for dx, dy in [(0, 0), (-1, -1), (1, 1), (-1, 1), (1, -1)]:
+            for dx, dy in [(0, 0), (-1, -1), (1, 1), (-1, 1), (1, -1),
+                           (0, -1), (0, 1), (-1, 0), (1, 0)]:
                 x = (w - side) // 2 + dx * (side // 8)
                 y = (h - side) // 2 + dy * (side // 8)
                 roi = (x, y, side, side)

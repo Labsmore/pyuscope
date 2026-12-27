@@ -1,7 +1,4 @@
-"""
-Calibrate tab: collect / analyze / apply calibrations
-The tab itself is in tab.py; this file only describes it
-"""
+"""Advanced calibration and fiducial tools."""
 
 from uscope.gui.plugins import GROUP_ADVANCED, GuiPlugin
 
@@ -11,4 +8,9 @@ GUI_PLUGINS = [
               expert_only=True,
               group=GROUP_ADVANCED,
               order=GuiPlugin.ORDER_CALIBRATE),
+    GuiPlugin("Fiducial",
+              tab=".fiducial:FiducialTab",
+              expert_only=True,
+              group=GROUP_ADVANCED,
+              order=GuiPlugin.ORDER_FIDUCIAL),
 ]

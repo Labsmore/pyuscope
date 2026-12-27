@@ -478,7 +478,7 @@ class TargetParam(InfoParam):
     key = cal_target.KEY
     title = "Calibration target"
     help = ("Selected calibration slide and the stage positions of its "
-            "features. Set on Calibrate => Fiducial check.")
+            "features. Set on Advanced => Fiducial => Fiducial check.")
 
 
 PARAMS = [

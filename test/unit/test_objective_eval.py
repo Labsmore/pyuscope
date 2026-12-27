@@ -355,6 +355,23 @@ class TestDot(unittest.TestCase):
         cv2.circle(arr, (x, y), 48, 200, -1)
         return blur(arr, sigma)
 
+    def test_live_mtf(self):
+        from uscope.objective_eval.live import mtf_frame
+        gray = self.dot()
+        rgb = np.stack([gray, self.dot(sigma=2), gray], axis=-1)
+        fits = mtf_frame(rgb, meter=True)['fits']
+        self.assertGreater(mtf_frame(rgb // 2, meter=True)['factor'], 1)
+        self.assertGreater(fits['Red']['mtf50'], fits['Green']['mtf50'])
+        self.assertAlmostEqual(fits['Combined']['mtf50'],
+                               fiducial.circular_mtf(rgb)['mtf50'], places=3)
+        self.assertEqual(len(fits['Combined']['response']), 129)
+        with self.assertRaisesRegex(ValueError, "clipped"):
+            rgb[100:140, 100:140, 0] = 255
+            mtf_frame(rgb)
+        self.assertLess(mtf_frame(rgb, meter=True)["factor"], 1)
+        with self.assertRaises(ValueError):
+            mtf_frame(self.dot(0))
+
     def test_fit_and_mtf(self):
         sharp = self.dot(95, 132)
         fit = fiducial.locate(sharp.astype(np.uint16) * 256)
@@ -566,6 +583,342 @@ class TestStationary(unittest.TestCase):
             cv2.line(a, (p + dx, 0), (p + dx + 4, 330), 210, 5)
             cv2.line(a, (0, p), (340, p - 4), 210, 5)
         return blur(a, sigma)
+
+    def test_live_alignment(self):
+        from uscope.objective_eval import live
+        data = live.grid_frame(self.grid(), None)
+        self.assertEqual(data["fit"]["energy"].size, 48)
+
+    def test_live_taper(self):
+        from uscope.objective_eval import level
+        row, col = np.indices((4, 4)) - 1.5
+        points = np.stack([100*col, 100*row], axis=-1)
+        rotation = np.array([[.8, .6], [-.6, .8]])
+        ideal = level.grid_error(points @ rotation + [350, 500])
+        self.assertAlmostEqual(ideal["rms"], 0.)
+        np.testing.assert_allclose(ideal["vector"], 0., atol=1e-10)
+        points[..., 1] *= 1 + col*.002
+        points[..., 0] *= 1 - row*.001
+        distorted = level.grid_error(points)
+        np.testing.assert_allclose(distorted["vector"], [.6, -.3], atol=.0001)
+        self.assertGreater(distorted["rms"], 0.)
+        image = self.grid()
+        grid = level.measure(image, None)
+        self.assertEqual(grid["kind"], "grid")
+        self.assertEqual(grid["points"].shape, (4, 4, 2))
+        with self.assertRaises(ValueError):
+            level.measure(np.zeros_like(image), None, grid["roi"])
+
+    def test_live_halo(self):
+        from uscope.objective_eval import level
+        # Translating the dot must not create an offset. Changing the edge
+        # width on just one side must shift the readout in that direction.
+        y, x = np.indices((300, 300))
+        x, y = x-135, y-170
+        r = np.hypot(x, y)
+        for dx, dy in [(0, 0), (.5, 0), (0, -.5)]:
+            width = 1 + (dx*x + dy*y) / np.maximum(1, r)
+            image = (30 + 170/(1 + np.exp((r-75)/width))).astype(np.uint8)
+            measured = level.measure(image, None)
+            self.assertEqual(measured["kind"], "halo")
+            np.testing.assert_allclose(measured["vector"], [2*dx, 2*dy], atol=.06)
+            self.assertFalse(measured["clipped"])
+        image[r < 74] = 255
+        self.assertTrue(level.measure(image, None)["clipped"])
+
+    def test_target_lock(self):
+        from uscope.objective_eval import level
+        grid = self.grid()
+        dot = TestDot.dot()
+        self.assertEqual(level.measure(grid, None, mode="Grid")["kind"], "grid")
+        self.assertEqual(level.measure(dot, None, mode="Fiducial")["kind"], "halo")
+        with self.assertRaises(ValueError):
+            level.measure(grid, None, mode="Fiducial")
+        with self.assertRaises(ValueError):
+            level.measure(dot, None, mode="Grid")
+
+    def test_tracking(self):
+        self.run_tracking(stalled=False)
+
+    def test_xy_mismatch_keeps_autofocus_running(self):
+        self.run_tracking(stalled=True)
+
+    def run_tracking(self, stalled):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from uscope.objective_eval.tracking import FiducialTracker
+        session = Mock()
+        host = Mock()
+        session.imager_properties.auto_exposure_enabled.return_value = False
+        session.motion.epsilon.return_value = dict(x=.00025, y=.00025, z=.000125)
+        session.objective_config.return_value = {"um_per_pixel": 1.}
+        session.usc.imager.scalar.return_value = 1.
+        pos = dict(x=0., y=0., z=0.)
+        session.motion_thread.pos.side_effect = pos.copy
+        session.usc.imager.frame_latency.return_value = 0.
+        session.usc.motion.origin.return_value = "ul"
+        pending = []
+        clock = [100.]
+        def move(p, block=False, backlash=True, callback=None, done=None, velocity=None):
+            if "z" in p:
+                self.assertFalse(backlash)
+            if block:
+                pos.update(p)
+            else:
+                self.assertGreater(velocity, 0.)
+                for fraction in np.linspace(0, 1, 10)[1:]:
+                    point = {k: pos[k]+fraction*(v-pos[k]) for k, v in p.items()}
+                    pending.append((point, callback, done))
+        session.motion_thread.move_absolute.side_effect = move
+        yy, xx = np.indices((256, 256))
+        drift = np.array([4., -3.])
+        frames = []
+        tracker = FiducialTracker(session, host, 4.)
+        tracker.sleep = Mock()
+
+        def capture(**kwargs):
+            clock[0] += .075
+            if pending:
+                point, callback, done = pending.pop(0)
+                pos.update(point)
+                status = session.motion_thread.motion.register_status_cb.call_args.args[0]
+                status(dict(pos=pos.copy()))
+                if not pending:
+                    callback(None, None, None)
+                    done.set()
+            # A rotated camera, with best focus initially outside the sweep.
+            dx, dy = drift if stalled else drift + np.array([pos["y"], -pos["x"]])*1000
+            radius = np.hypot(xx - 128 - dx, yy - 128 - dy)
+            focus = 9. if stalled and tracker.xy and tracker.xy.pause_reason else 6.5
+            blur = 1. + .05 * (pos["z"]*1000 - focus)**2
+            arr = (25 + 175/(1 + np.exp((radius-54)/blur))).astype(np.uint8)
+            return SimpleNamespace(data=arr, t_arrival=clock[0])
+
+        def report(job, data):
+            if data is None:
+                return
+            frames.append(data)
+            if len(frames) == 5:
+                self.assertTrue(all(set(c.args[0]) == {"z"} for c in
+                                    session.motion_thread.move_absolute.call_args_list))
+                drift[:] += [14., -7.]
+            if len(frames) == 24:
+                tracker.finish.set()
+
+        tracker.imager().get.side_effect = capture
+        host.sample.emit.side_effect = report
+        from unittest.mock import patch
+        with patch("uscope.objective_eval.tracking.time.time", side_effect=lambda: clock[0]):
+            tracker.run()
+        self.assertTrue(tracker.succeeded(), tracker.error)
+        self.assertEqual(len(frames), 24)
+        moves = [c.args[0] for c in session.motion_thread.move_absolute.call_args_list]
+        self.assertTrue(all("z" in p for p in moves))
+        self.assertTrue(any("x" in p or "y" in p for p in moves))
+        heights = [p["z"] for p in moves]
+        self.assertEqual(heights[0], .004)
+        self.assertGreater(max(heights), .0065)
+        self.assertTrue(all(abs(z) <= .020 for z in heights))
+        self.assertEqual(heights[-1], frames[-1]["focus_mm"])
+        self.assertEqual({frame["direction"] for frame in frames}, {-1, 1})
+        if stalled:
+            self.assertIn("XY paused", tracker.xy.pause_reason)
+            self.assertTrue(all(set(p) == {"z"} for p in moves[-5:]))
+            self.assertAlmostEqual(heights[-1]*1000, 9., delta=.5)
+            tracker.xy.observe(None, clock[0])
+            tracker.xy.confirm_center(drift)
+            self.assertTrue(tracker.xy.pause_reason)
+            tracker.xy.confirm_center(np.zeros(2))
+            self.assertIsNone(tracker.xy.pause_reason)
+            return
+        self.assertLessEqual(np.linalg.norm(frames[-1]["offset"]), .04*256)
+        self.assertGreater(np.linalg.norm(frames[-1]["offset"]), 1.)
+        self.assertAlmostEqual(frames[-1]["focus_mm"]*1000, 6.5, delta=.5)
+        session.motion_thread.move_absolute.reset_mock()
+        tracker.imager().get.side_effect = lambda **kw: SimpleNamespace(
+            data=np.zeros((256, 256), np.uint8))
+        tracker.reset()
+        tracker.run()
+        self.assertIn("fiducial", tracker.error)
+        session.motion_thread.move_absolute.assert_not_called()
+
+    def test_tracking_refocus_after_adjustment(self):
+        from unittest.mock import Mock
+        from uscope.objective_eval.tracking import FiducialTracker
+        for shift in (-.028, .028, -2.4, 2.4):
+            job = FiducialTracker(Mock(), Mock(), 6., travel_um=3000.)
+            job.se = Mock()
+            job.eps = {"z": .000125}
+            job.origin = {"z": 0.}
+            job.z = 0.
+            job.latency = .2
+            job.center_band = 10
+            readings, moves = [], []
+            target = 0.
+
+            def direct(z):
+                self.assertLessEqual(abs(z), 3.)
+                job.z = z
+
+            def sweep(end, frames):
+                moves.append(end)
+                self.assertLess(len(moves), 55, moves)
+                trace = []
+                # 13 fps. No dot is recognizable far from focus.
+                count = max(4, round(13*abs(end-job.z)/job.scan_rate))
+                for z in np.linspace(job.z, end, count):
+                    t = len(frames)
+                    trace.append((t, z))
+                    if abs(z-target) > (.011 if abs(shift) > 1 else .045):
+                        frames.append((t, dict(missing=True)))
+                    else:
+                        frames.append((t, dict(sharpness=1/(1+((z-target)/.005)**2),
+                                               offset=np.zeros(2), vector=np.zeros(2), width=1.)))
+                direct(end)
+                return trace
+
+            def report(_, reading):
+                nonlocal target
+                if reading is None:
+                    return
+                readings.append(reading)
+                if len(readings) == 1:
+                    target = shift
+                elif abs(reading["focus_mm"]-shift) < .001:
+                    job.finish.set()
+
+            job.direct_z = direct
+            job.sweep = sweep
+            job.host.sample.emit.side_effect = report
+            job.follow(0., .006)
+            self.assertAlmostEqual(readings[-1]["focus_mm"], shift, delta=.001)
+            self.assertEqual(job.z, readings[-1]["focus_mm"])
+
+    def test_continuous_focus_feedback(self):
+        from unittest.mock import Mock
+        from uscope.objective_eval.tracking import FiducialTracker
+        job = FiducialTracker(Mock(), Mock(), 6., travel_um=2000.)
+        job.se = Mock()
+        job.eps = {"z": .000125}
+        job.origin = {"z": 0.}
+        job.z = 0.
+        job.latency = .2
+        job.center_band = 10
+        moves, centers = [], []
+
+        def measure(end):
+            moves.append(end)
+            i = len(moves)
+            target = i*.0005
+            start, job.z = job.z, end
+            if i == 21:
+                job.finish.set()
+            return [(z, dict(sharpness=1/(1+((z-target)/.005)**2),
+                             offset=np.zeros(2), vector=np.zeros(2), width=1.))
+                    for z in np.linspace(start, end, 25)]
+
+        job.measure_pass = measure
+        job.direct_z = Mock()
+        job.host.sample.emit.side_effect = lambda _, r: centers.append(r and r["focus_mm"])
+        job.follow(0., .006)
+        self.assertEqual(len(centers), 20)
+        np.testing.assert_allclose(centers[2:], np.arange(3, 21)*.0005, atol=.0005)
+        self.assertGreater(moves[-1]-moves[0], .008)
+        self.assertGreater(moves[-2]-moves[1], .008)
+
+    def test_tracking_continues_when_dot_disappears(self):
+        from unittest.mock import Mock
+        from uscope.objective_eval.tracking import FiducialTracker
+        job = FiducialTracker(Mock(), Mock(), 6., travel_um=2000.)
+        job.se = Mock()
+        job.eps = {"z": .000125}
+        job.origin = {"z": 0.}
+        job.z = 0.
+        moves = []
+
+        def measure(end):
+            moves.append(end)
+            job.z = end
+            if len(moves) == 20:
+                job.finish.set()
+            return [(end, dict(missing=True))]
+
+        job.measure_pass = measure
+        job.follow(0., .006)
+        np.testing.assert_allclose(np.abs(moves[-6:]), 2.)
+        np.testing.assert_allclose(np.abs(np.diff(moves[-6:])), 4.)
+        self.assertTrue(all(c.args[1] is None for c in job.host.sample.emit.call_args_list))
+
+    def test_sweep_peak(self):
+        from uscope.objective_eval.tracking import pass_samples, sweep_peak
+        trace = [(0., .003), (1., .001), (2., -.001), (3., -.003)]
+        frames = [(t, dict(sharpness=10-(t-1.6)**2, offset=np.zeros(2),
+                           width=1., vector=np.array([t, -t])))
+                  for t in np.arange(-1., 4., .5)]
+        samples = pass_samples(trace, frames)
+        self.assertEqual(len(samples), 7)
+        result, direction = sweep_peak(samples)
+        self.assertEqual(direction, 0)
+        self.assertAlmostEqual(result["focus_mm"], -.0002)
+        np.testing.assert_allclose(result["vector"], [1.6, -1.6])
+        self.assertEqual(sweep_peak(samples[3:]), (None, 1))
+        with self.assertRaisesRegex(ValueError, "Too few"):
+            sweep_peak(samples[:2])
+
+    def test_sweep_camera_failure(self):
+        from unittest.mock import Mock
+        from uscope.objective_eval.tracking import FiducialTracker
+        job = FiducialTracker(Mock(), Mock(), 6.)
+        job.se = Mock()
+        job.origin = {"z": 0.}
+        job.z = .006
+        job.sample = Mock(side_effect=ValueError("lost dot"))
+        mt = job.session.motion_thread
+        with self.assertRaisesRegex(ValueError, "lost dot"):
+            job.sweep(-.006, [])
+        mt.halt_move.assert_called_once_with(block=True)
+        mt.motion.unregister_status_cb.assert_called_once_with(
+            mt.motion.register_status_cb.call_args.args[0])
+        mt.move_absolute.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "travel limit"):
+            job.sweep(-.021, [])
+        mt.move_absolute.assert_called_once()
+
+    def test_xy_velocity(self):
+        from uscope.objective_eval.tracking import XYController
+        xy = XYController(dict(x=1., y=2.), dict(x=.00125, y=.00125),
+                          80, .08, np.diag([-5000., 5000.]))
+        for i in range(20):
+            xy.observe(np.array([60., -15.]), i*.075)
+            self.assertEqual(xy.command(.75), {})
+        for i in range(20, 42):
+            before = xy.velocity.copy()
+            xy.observe(np.array([130., -75.]), i*.075)
+            self.assertLessEqual(np.linalg.norm(xy.velocity-before), .006*.075+1e-10)
+            self.assertLessEqual(np.linalg.norm(xy.velocity), .0040001)
+        move = xy.command(.75)
+        self.assertGreater(move["x"], 1.)
+        self.assertGreater(move["y"], 2.)
+        self.assertLessEqual(move["x"], 1.00375)
+        self.assertEqual(xy.command(10.), {})
+        xy.observe(None, 3.2)
+        self.assertEqual(xy.command(.75), {})
+
+    def test_tracking_limits(self):
+        from unittest.mock import Mock
+        from uscope.objective_eval.tracking import FiducialTracker, XYController
+        job = FiducialTracker(Mock(), Mock(), 4.)
+        job.origin = dict(x=1., y=2., z=-45.)
+        job.se = Mock()
+        with self.assertRaisesRegex(ValueError, "travel limit"):
+            job.direct_z(-44.979)
+        job.session.motion_thread.move_absolute.assert_not_called()
+        xy = XYController(job.origin, dict(x=.001, y=.001), 10, .08, -np.eye(2)*1000)
+        xy.position[0] += .08
+        for i in range(12):
+            xy.observe(np.array([100., 0.]), i*.1)
+        with self.assertRaisesRegex(ValueError, "travel limit"):
+            xy.command(.75)
 
     def test_geometry(self):
         f = lattice.measure(self.grid())

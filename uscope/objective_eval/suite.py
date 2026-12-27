@@ -11,6 +11,16 @@ DIV = "div_0p01mm"
 BIG = "fiducial_0p15mm"
 
 
+def focus_offsets(positions):
+    """Use relative heights only. Absolute Z belongs to the installed lens."""
+    heights = [(positions.get(k) or {}).get("z") for k in (DOT, DIV, BIG)]
+    if not all(v is not None and math.isfinite(v) for v in heights):
+        raise ValueError("Teach focus Z at both dots and the fine division first")
+    dot, div, big = heights
+    return dict(crosshairs=div-dot, ruler_x=div-dot, ruler_y=div-dot,
+                dot150=big-dot, dot70=0.)
+
+
 def validate(job):
     if job.target != "MR400" or job.autofocus_enabled or job.objective.get(
             "magnification") != 20:
@@ -29,6 +39,8 @@ def validate(job):
         if abs(dot["x"] - p["x"] - dist) > 1 or abs(dot["y"] - p["y"]) > 1:
             raise ValueError(
                 "Check MR400 orientation and registration (dots toward +X)")
+    if job.config.get("relative_z"):
+        focus_offsets(job.positions)
     if job.config['flat_grid']:
         rectangle = job.config.get('flat_rectangle')
         if not rectangle or len(rectangle) != 2 or any(
@@ -97,34 +109,52 @@ def collect(job):
     """Acquire all auxiliary data in the parent run. No calibration writes."""
     cfg = job.config
     sites = locations(job.positions, job.eval_run.manifest['field']['center'])
-    for pos in sites.values():
-        job.session.motion.check_valid_position(pos)
+    offsets = focus_offsets(job.positions) if cfg.get("relative_z") else {}
+    focus = {k: job.z0 + offsets.get(k, 0.) for k in sites}
+    stacks = {k: sequence.z_list(z, cfg['z_range_um'], cfg['z_step_um'])
+              for k, z in focus.items()}
+    for key, pos in sites.items():
+        for z in (stacks[key][0], stacks[key][-1]):
+            job.session.motion.check_valid_position(dict(pos, z=z))
     job.eval_run.manifest["suite_sites"] = sites
+    job.eval_run.manifest["suite_focus_mm"] = focus
     job.eval_run.save()
-    job.check_running()
-    job.move_absolute(sites["crosshairs"])
-    job.sleep(1.5)
-    job._stationary()
-    # Sample seven Z levels inside the operator's chosen sweep envelope.
-    zs = sequence.z_list(job.z0, cfg['z_range_um'], cfg['z_step_um'])
-    for key in ('ruler_x', 'ruler_y', 'dot150', 'dot70'):
+    # Traverse at the highest reference focus, then descend at each site.
+    travel = max(focus.values())
+
+    def visit(key):
         job.check_running()
+        job.move_absolute({"z": travel})
         job.move_absolute(sites[key])
+        job.move_absolute({"z": focus[key]})
+
+    visit("crosshairs")
+    job.sleep(cfg.get("tracking_settle_s", 1.5))
+    job._stationary()
+    # Score a local region on wide sensors to exclude unrelated rulers.
+    w, h = job._wh
+    upp = job._objective_config().get("um_per_pixel")
+    side = min(w, h, round(210 / upp)) if upp else min(w, h)
+    roi = ((w - side) // 2, (h - side) // 2, side, side)
+    for key in ('ruler_x', 'ruler_y', 'dot150', 'dot70'):
+        visit(key)
+        zs = stacks[key]
         for i, idx in enumerate(
                 np.rint(np.linspace(0,
                                     len(zs) - 1, 7)).astype(int)):
             job.check_running()
             job._progress("MR400 %s %d/7" % (key, i + 1))
             job.move_absolute({"z": zs[idx]})
-            job.sleep(1.5)
+            job.sleep(cfg.get("tracking_settle_s", 1.5))
             for j in range(3):
                 job.check_running()
                 job._capture("scale_%s_%d_%d" % (key, i, j),
                              "scale",
+                             roi=roi if key.startswith("ruler") else None,
+                             score_center=True,
                              target=key,
                              level=i,
                              index=j)
-        job.move_absolute({"z": job.z0})
     # Use the sharpest measured dot level rather than a potentially stale Z.
     levels = {}
     for rec in job.eval_run.captures(step="scale", target="dot70"):

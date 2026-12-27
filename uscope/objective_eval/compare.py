@@ -377,7 +377,7 @@ def analyze_stationary(run):
     for (dz, _), records in sorted(groups.items()):
         if dz not in samples or samples[dz]["reason"]:
             samples[dz] = lattice.burst(
-                [lattice.measure(_load(run, r)) for r in records],
+                [lattice.measure(_load(run, r), r.get("roi")) for r in records],
                 config["motion_limit_px"])
     return lattice.summarize(samples, planned)
 

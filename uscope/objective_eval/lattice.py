@@ -113,12 +113,32 @@ def scores(g, geom):
     return np.array(result)
 
 
-def measure(image):
-    g = gray(image)
+def find_roi(image, um_per_pixel):
+    """Frame four adjacent lines of the MR400 at native sampling."""
+    h, w = image.shape[:2]
+    if um_per_pixel and um_per_pixel > 0:
+        side = round(200 / um_per_pixel)
+        if 64 < side < min(w, h):
+            # The complete pattern has five lines. Try adjacent quadrants
+            # when a large sensor sees the grid centered on its middle line.
+            for dx, dy in [(0, 0), (-1, -1), (1, 1), (-1, 1), (1, -1)]:
+                x = (w - side) // 2 + dx * (side // 8)
+                y = (h - side) // 2 + dy * (side // 8)
+                roi = (x, y, side, side)
+                if min(x, y, w - side - x, h - side - y) >= 0 and measure(image, roi):
+                    return roi
+    return (0, 0, w, h) if measure(image) else None
+
+
+def measure(image, roi=None):
+    x, y, w, h = roi or (0, 0, image.shape[1], image.shape[0])
+    g = gray(image[y:y+h, x:x+w])
     geom = geometry(g)
     if geom is None: return None
     value = scores(g, geom)
     if value is None: return None
+    geom["points"] += [x, y]
+    geom["center"] += [x, y]
     return dict(**geom, energy=value[..., 0])
 
 

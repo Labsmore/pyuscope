@@ -24,6 +24,7 @@ DEFAULT_CONFIG = {
     "steps": list(STEPS),
     "dot_mode": False,
     "unprocessed": True,
+    "relative_z": False,
     "stationary": False,
     "comprehensive": False,
     "flat_grid": False,

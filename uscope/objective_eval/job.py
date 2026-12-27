@@ -290,6 +290,15 @@ class ObjectiveEvalJob(ScriptJob):
 
         if config["comprehensive"]:
             suite.validate(self)
+            if config.get("relative_z"):
+                # Check the complete envelope before the first stage move.
+                z = self._xyz()["z"]
+                for dz in set(suite.focus_offsets(self.positions).values()):
+                    levels = sequence.z_list(z + dz, config["z_range_um"],
+                                             config["z_step_um"])
+                    for limit in (levels[0] - SWEEP_PREMOVE_STEPS * config["z_step_um"] / 1000,
+                                  levels[-1]):
+                        self.session.motion.check_valid_position({"z": limit})
         meta = self._imager_meta()
         if config["dot_mode"] or config["stationary"]:
             mag = objcfg.get("magnification")
@@ -370,7 +379,8 @@ class ObjectiveEvalJob(ScriptJob):
                                   step="reference",
                                   pos=here)
         self._frames_done += 1
-        if lattice.measure(arr) is None:
+        roi = lattice.find_roi(arr, self._objective_config().get("um_per_pixel"))
+        if roi is None:
             if self.config["comprehensive"]:
                 self.log_main("WARNING: crosshairs not framed, skipping stack")
                 self.eval_run.set_result("stationary",dict(reason="grid not framed"))
@@ -379,21 +389,23 @@ class ObjectiveEvalJob(ScriptJob):
                 "Center and focus four complete MR400 lines per axis before starting"
             )
         cfg = self.config
-        zs = sequence.z_list(self.z0, cfg["z_range_um"], cfg["z_step_um"])
+        focus = here["z"]
+        self.eval_run.manifest["stationary_roi"] = list(roi)
+        zs = sequence.z_list(focus, cfg["z_range_um"], cfg["z_step_um"])
         samples = {}
         for j, z in enumerate(zs):
             self.check_running()
             self._progress("Stationary MR400 grid %d/%d" % (j + 1, len(zs)))
             self.move_absolute({"z": z})
-            self.sleep(TRACK_SETTLE_S)
+            self.sleep(self.config.get("tracking_settle_s", TRACK_SETTLE_S))
             pos = self._xyz()
-            dz = round((pos["z"] - self.z0) * 1000, 6)
+            dz = round((pos["z"] - focus) * 1000, 6)
             if dz in samples: self._fail("Repeated Z position")
             for attempt in range(cfg["stationary_attempts"]):
                 self.check_running()
                 frames = [self._frame() for _ in range(3)]
                 result = lattice.burst(
-                    [lattice.measure(arr) for _, arr in frames],
+                    [lattice.measure(arr, roi) for _, arr in frames],
                     cfg["motion_limit_px"])
                 quality = {
                     k: result[k]
@@ -405,6 +417,7 @@ class ObjectiveEvalJob(ScriptJob):
                                               (j, attempt, i),
                                               captured=cap,
                                               step="stationary",
+                                              roi=list(roi),
                                               pos=pos,
                                               dz_um=dz,
                                               attempt=attempt,
@@ -420,7 +433,7 @@ class ObjectiveEvalJob(ScriptJob):
         summary = lattice.summarize(samples, len(zs))
         self.eval_run.set_result("stationary", summary)
         self._metric(dict(summary, type="stationary"))
-        self.move_absolute({"z": self.z0})
+        self.move_absolute({"z": focus})
         if summary["reason"]:
             if self.config["comprehensive"]:
                 self.log_main("WARNING: crosshairs: " + summary["reason"])
@@ -494,7 +507,7 @@ class ObjectiveEvalJob(ScriptJob):
         cap, arr = self._frame()
         pos = self._xyz()
         score_roi = roi
-        if score_center and not self.config["dot_mode"]:
+        if score_center and roi is None and (not self.config["dot_mode"] or step == "scale"):
             score_roi = analysis.center_roi(arr.shape[1], arr.shape[0],
                                             CENTER_SCORE_FRACTION)
         raw, norm = analysis.focus_score(arr, score_roi)

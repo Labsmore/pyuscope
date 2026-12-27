@@ -176,6 +176,8 @@ class TestObjectiveEvalGui(unittest.TestCase):
         self.assertTrue(tab.config()["comprehensive"])
         self.assertTrue(tab.raw_cb.isEnabled())
         self.assertTrue(tab.grid_extent_sb.isEnabled())
+        self.assertFalse(tab.relative_z_cb.isChecked())
+        tab.relative_z_cb.setChecked(True)
         tab.settle_sb.setValue(.55)
         self.assertEqual(tab.config()["tracking_settle_s"], .55)
         self.assertFalse(tab.autofocus_cb.isEnabled())
@@ -191,6 +193,10 @@ class TestObjectiveEvalGui(unittest.TestCase):
         self.assertFalse(tab.config()["flat_grid"])
         tab.set_config(config)
         self.assertEqual(tab.config(),config)
+        cache = {}
+        tab._cache_save(cache)
+        tab._cache_load(cache)
+        self.assertFalse(tab.relative_z_cb.isChecked())
 
     def test_stationary_preset(self):
         tab = self.tab

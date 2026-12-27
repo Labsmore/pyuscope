@@ -234,6 +234,17 @@ class TestDistortion(unittest.TestCase):
 
 
 class TestField(unittest.TestCase):
+    def test_wide_grid(self):
+        image = np.full((800,1200), 12, np.uint8)
+        for i in range(-2,3):
+            cv2.line(image,(600+i*100,190),(600+i*100,610),200,6)
+            cv2.line(image,(390,400+i*100),(810,400+i*100),200,6)
+        roi = lattice.find_roi(image, .5)
+        self.assertIsNotNone(roi)
+        fit = lattice.measure(image, roi)
+        np.testing.assert_allclose(fit["pitch"], 100, atol=.3)
+        np.testing.assert_allclose(fit["center"], [550,350], atol=.5)
+
     def test_frame_mode_and_geometry(self):
         from unittest.mock import Mock
         from uscope.objective_eval.job import ObjectiveEvalJob

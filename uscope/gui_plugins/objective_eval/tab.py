@@ -221,6 +221,13 @@ class ObjectiveEvalTab(ArgusTab):
             "processing still applies. Sweep ROI only limits analysis.")
         layout.addWidget(self.raw_cb, row, 0, 1, 4)
         row += 1
+        self.relative_z_cb = QCheckBox("Use taught relative Z for MR400 rulers and large dot")
+        self.relative_z_cb.toggled.connect(lambda _v: self._update_estimate())
+        self.relative_z_cb.setToolTip(
+            "For a tilted slide. Focus and teach all three targets first. "
+            "Verify clearance over the full Z range before starting.")
+        layout.addWidget(self.relative_z_cb, row, 0, 1, 4)
+        row += 1
         self.autofocus_cb = QCheckBox(
             "Autofocus at the start and at each feature")
         self.autofocus_cb.setChecked(True)
@@ -533,6 +540,7 @@ class ObjectiveEvalTab(ArgusTab):
             self.clear_n_sb.value(),
             "unprocessed": self.raw_cb.isChecked(),
             "tracking_settle_s": self.settle_sb.value(),
+            "relative_z": self.suite_cb.isChecked() and self.relative_z_cb.isChecked(),
             "comprehensive": self.suite_cb.isChecked(),
             "flat_grid": self.suite_cb.isChecked() and self.flat_grid_cb.isChecked(),
             "stationary":
@@ -572,6 +580,7 @@ class ObjectiveEvalTab(ArgusTab):
         self.autofocus_cb.setChecked(bool(autofocus))
         self.raw_cb.setChecked(config["unprocessed"])
         self.settle_sb.setValue(config["tracking_settle_s"])
+        self.relative_z_cb.setChecked(config["relative_z"])
         self.suite_cb.setChecked(config["comprehensive"])
         self.flat_grid_cb.setChecked(config["flat_grid"])
         self.stationary_cb.setChecked(config["stationary"])
@@ -673,7 +682,17 @@ class ObjectiveEvalTab(ArgusTab):
         self.estimate_l.setToolTip(
             "Excludes probe images, extra targets and retries")
         if self.suite_cb.isChecked():
-            self.estimate_l.setText("%u frames plus retries" % total)
+            label = "%u frames plus retries" % total
+            if self.relative_z_cb.isChecked():
+                try:
+                    offsets = suite.focus_offsets(
+                        cal_target.positions(self._microscope().cal_store))
+                    label += ("\nΔZ large dot %+.1f, fine %+.1f µm" %
+                              (offsets['dot150'] * 1000,
+                               offsets['crosshairs'] * 1000))
+                except ValueError as e:
+                    label += "\n" + str(e)
+            self.estimate_l.setText(label)
             return
         self.estimate_l.setText("%u frames (%s)" %
                                 (total, ", ".join("%s %u" % (k, v)
@@ -703,7 +722,8 @@ class ObjectiveEvalTab(ArgusTab):
         if "objective" in j:
             self.set_identity(j["objective"])
         if "config" in j:
-            self.set_config(j["config"])
+            # Reconfirm taught heights on each session / fixture change.
+            self.set_config(dict(j["config"], relative_z=False))
 
     def _cache_sn_save(self, cachej):
         cachej[CACHE_KEY] = {"clear_pos": self.clear_pos}
@@ -853,6 +873,7 @@ class ObjectiveEvalTab(ArgusTab):
         comprehensive = self.suite_cb.isChecked()
         self.raw_cb.setEnabled(not running)
         self.settle_sb.setEnabled(not running)
+        self.relative_z_cb.setEnabled(comprehensive and not running)
         self.flat_grid_cb.setEnabled(comprehensive and not running)
         for w in (self.stationary_cb, self.defaults_pb, self.dot_preset_pb,
                   self.suite_cb):

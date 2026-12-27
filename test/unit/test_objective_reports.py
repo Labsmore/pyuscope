@@ -129,6 +129,18 @@ class TestSuite(unittest.TestCase):
         with self.assertRaises(ValueError):
             suite.locations(positions, dict(x=94, y=112))
 
+    def test_relative_z(self):
+        positions = {suite.DOT: dict(z=-43), suite.BIG: dict(z=-43.2),
+                     suite.DIV: dict(z=-43.41)}
+        offsets = suite.focus_offsets(positions)
+        self.assertAlmostEqual(offsets['ruler_x'], -.41)
+        self.assertAlmostEqual(offsets['crosshairs'], -.41)
+        self.assertAlmostEqual(offsets['dot150'], -.2)
+        self.assertEqual(offsets['dot70'], 0)
+        positions[suite.DIV].clear()
+        with self.assertRaises(ValueError):
+            suite.focus_offsets(positions)
+
     def test_controls_restore(self):
         job = Mock()
         job._exposure.return_value = 30

@@ -161,6 +161,7 @@ def scale_check(run, stack):
         shifts = []
         for r in levels[best]:
             a = analysis.load_image(run.abspath(r))
+            a = analysis.crop(a, r.get("roi"))
             fit = scale.estimate(a, name)
             fits[name].append(fit)
             if fit and name.startswith('ruler_'):

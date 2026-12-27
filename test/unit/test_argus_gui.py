@@ -1318,7 +1318,62 @@ class TestArgusGui(unittest.TestCase):
             widget.sweep_speed.setCurrentIndex(1)
             pc = {}
             self.mw.ac.mw.update_pconfig(pc)
-            self.assertEqual(pc["pushbroom"], {"fovs": .25})
+            self.assertEqual(pc["pushbroom"], {"fovs": .25, "axis": "x"})
+            self.assertTrue(widget.sweep_axis.isEnabled())
+            widget.sweep_axis.setCurrentIndex(1)
+            self.assertTrue(widget.bidirectional_cb.isEnabled())
+            widget.bidirectional_cb.setChecked(True)
+            saved = {}
+            widget._cache_save(saved)
+            widget.sweep_axis.setCurrentIndex(0)
+            widget.bidirectional_cb.setChecked(False)
+            widget._cache_load(saved)
+            widget._update_pconfig(pc)
+            self.assertEqual(pc["pushbroom"], {"fovs": .25, "axis": "y",
+                                               "bidirectional": True})
+            widget.sweep_speed.setCurrentIndex(widget.sweep_speed.findData(8))
+            widget._update_pconfig(pc)
+            self.assertEqual(pc["pushbroom"]["fovs"], 8)
+            widget.sweep_axis.setCurrentIndex(0)
+            self.assertEqual(widget.sweep_speed.currentData(), 2)
+            self.assertFalse(widget.sweep_auto.isEnabled())
+            from uscope.cal.store import CalEntry
+            profile = dict(sensor=dict(kind="global-like"), modes=[
+                dict(axis="y", fovs=n, bidirectional=True, long_swath=n == 1)
+                for n in (12, 8, 6, 2, 1)])
+            entry = CalEntry("imager.pushbroom", profile,
+                             scope=dict(self.mw.ac.camera_mode(), objective="Other objective"))
+            with patch.object(widget, "_sweep_entry", return_value=entry):
+                widget._refresh_sweep()
+                self.assertTrue(widget.sweep_auto.isEnabled())
+                self.assertIn("Other objective", widget.sweep_status.text())
+                self.assertIn("background", widget.sweep_status.styleSheet())
+                widget.sweep_auto.setChecked(True)
+                self.assertFalse(widget.sweep_axis.isEnabled())
+                self.assertEqual(widget._sweep_config()["auto"], 3)
+                widget.sweep_level.setValue(5)
+                self.assertTrue(widget._sweep_config()["long_swath"])
+                widget.sweep_auto.setChecked(False)
+                self.assertTrue(widget.sweep_axis.isEnabled())
+            original = self.mw.ac.camera_mode()
+            changes = [original]
+            def selected():
+                return CalEntry("imager.pushbroom", profile, scope=dict(
+                    wh=[1280, 720] if widget.sweep_level.value() <= 3 else [1920, 1080],
+                    encoding="raw" if widget.sweep_level.value() == 5 else "mjpeg"))
+            with patch.object(widget, "_sweep_entry", side_effect=selected), \
+                    patch.object(self.mw.ac, "camera_mode", side_effect=lambda: changes[-1]), \
+                    patch.object(self.mw.ac, "apply_camera_mode", side_effect=changes.append):
+                widget.sweep_level.setValue(3)
+                widget.sweep_auto.setChecked(True)
+                self.assertIn("1280 × 720 MJPEG", widget.sweep_status.text())
+                widget.sweep_level.setValue(4)
+                self.assertIn("1920 × 1080 MJPEG", widget.sweep_status.text())
+                widget.sweep_level.setValue(5)
+                self.assertEqual(widget._sweep_config()["camera"],
+                                 dict(wh=[1920, 1080], encoding="raw"))
+                widget.sweep_auto.setChecked(False)
+                self.assertEqual(changes[-1], original)
             self.assertIn("pushbroom", pc["ipp"]["stitch_engines"])
             with patch.object(self.mw.ac, "capture_modifier_pconfig",
                               return_value={"n": 2}), patch.object(
@@ -1327,6 +1382,7 @@ class TestArgusGui(unittest.TestCase):
                 warn.assert_called_once()
             widget.pushbroom_cb.setChecked(False)
             self.assertFalse(widget.sweep_speed.isEnabled())
+            self.assertFalse(widget.bidirectional_cb.isEnabled())
             pc = {}
             widget._update_pconfig(pc)
             self.assertNotIn("pushbroom", pc)

@@ -1255,20 +1255,75 @@ class PanoramaScanWidget(AWidget):
         sweep = QHBoxLayout()
         self.pushbroom_cb = QCheckBox("Pushbroom")
         self.pushbroom_cb.setToolTip(
-            "Sweep horizontal rows at the selected resolution. Use short "
-            "exposures to limit blur. Requires equal left and right Y and Z, "
-            "without HDR, stacking or image stabilization.")
+            "Sweep at the selected camera resolution with fixed focus along "
+            "each pass. Use short exposures. Disable HDR, focus stacking "
+            "and image stabilization.")
         sweep.addWidget(self.pushbroom_cb)
+        self.sweep_axis = QComboBox()
+        self.sweep_axis.addItem("X · Rows", "x")
+        self.sweep_axis.addItem("Y · Columns", "y")
+        self.sweep_axis.setToolTip(
+            "Y sweeps take narrow horizontal strips to reduce rolling shutter "
+            "skew. Speed is measured along the selected axis.")
+        self.sweep_axis.setCurrentIndex(
+            max(0, self.sweep_axis.findData(self.ac.usc.imager.pushbroom_axis())))
+        self.sweep_axis.setEnabled(False)
+        sweep.addWidget(self.sweep_axis)
         self.sweep_speed = QComboBox()
-        for speed in (0.1, 0.25, 0.5, 1, 2):
+        for speed in (0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 12):
             self.sweep_speed.addItem("%g fields/s" % speed, speed)
+        self.sweep_speed.setToolTip(
+            "Fields per second, capped at stage speed. For fast Y sweeps "
+            "use a high frame rate and a short manual exposure.")
         self.sweep_speed.setCurrentIndex(2)
+        self.sweep_axis.currentIndexChanged.connect(self._update_sweep_speeds)
+        self._update_sweep_speeds()
         self.sweep_speed.setEnabled(False)
-        self.pushbroom_cb.toggled.connect(self.sweep_speed.setEnabled)
         self.pushbroom_cb.toggled.connect(self.autofocus_cb.setDisabled)
         sweep.addWidget(self.sweep_speed)
+        self.bidirectional_cb = QCheckBox("Bidirectional")
+        self.bidirectional_cb.setToolTip(
+            "Alternate sweep direction between lines to reduce return travel. "
+            "Check alignment in both directions before a large scan.")
+        self.bidirectional_cb.setEnabled(False)
+        sweep.addWidget(self.bidirectional_cb)
         sweep.addStretch()
         layout.addLayout(sweep)
+        self._before_auto = None
+        self._auto_camera = None
+        self._switching_camera = False
+        self._camera_error = ""
+        self.sweep_auto = QCheckBox("Auto")
+        self.sweep_auto.setToolTip("Select a calibrated camera stream and sweep speed for this level.")
+        self.sweep_level = QSlider(Qt.Horizontal)
+        self.sweep_level.setTracking(False)
+        self.sweep_level.setRange(1, 5)
+        self.sweep_level.setValue(3)
+        self.sweep_level.setTickInterval(1)
+        self.sweep_level.setPageStep(1)
+        self.sweep_level.setTickPosition(QSlider.TicksBelow)
+        self.sweep_level.setAccessibleName("Pushbroom quality")
+        self.sweep_label = QLabel()
+        self.sweep_status = QLabel()
+        self.sweep_status.setWordWrap(True)
+        self.sweep_options = QWidget()
+        options = QVBoxLayout(self.sweep_options)
+        options.setContentsMargins(0, 0, 0, 0)
+        targets = QHBoxLayout()
+        for widget in (self.sweep_auto, QLabel("1 Fast"), self.sweep_level,
+                       QLabel("5 Quality"), self.sweep_label):
+            targets.addWidget(widget)
+        options.addLayout(targets)
+        options.addWidget(self.sweep_status)
+        layout.addWidget(self.sweep_options)
+        self.sweep_options.setVisible(False)
+        self.pushbroom_cb.toggled.connect(self.sweep_options.setVisible)
+        self.pushbroom_cb.toggled.connect(self._refresh_sweep)
+        self.sweep_auto.toggled.connect(self._refresh_sweep)
+        self.sweep_level.valueChanged.connect(self._refresh_sweep)
+        self.sweep_timer = QTimer(self)
+        self.sweep_timer.timeout.connect(self._refresh_sweep)
+        self.sweep_timer.start(1000)
 
         def process_gb():
             layout = QVBoxLayout()
@@ -1401,6 +1456,11 @@ class PanoramaScanWidget(AWidget):
             self.eta_l.setText(format_eta(progress.get("remaining_time")))
 
     def scan_running_changed(self, running):
+        self.pushbroom_cb.setEnabled(not running)
+        self.sweep_auto.setEnabled(not running)
+        self.sweep_level.setEnabled(not running)
+        if not running:
+            self._refresh_sweep()
         self.go_pause_pb.setText("Pause" if running else "Scan")
         if not running:
             self.eta_l.setText("")
@@ -1549,8 +1609,28 @@ class PanoramaScanWidget(AWidget):
                                     "Turn off HDR, focus stacking and image "
                                     "stabilization before using pushbroom.")
                 return False
-            scan_settings += "\nPushbroom at " + self.sweep_speed.currentText()
+            sweep = self._sweep_config()
+            scan_settings += "\nPushbroom %s at %g fields/s" % (
+                sweep["axis"].upper(), sweep["fovs"])
+            if sweep.get("auto"):
+                scan_settings += ", Auto %d" % sweep["auto"]
+                if "camera" in sweep:
+                    from uscope.cal.pushbroom import mode_label
+                    scan_settings += ", " + mode_label(sweep["camera"])
+                name = sweep["calibrated_objective"]
+                if name and name != self.ac.microscope.get_active_objective():
+                    warning += "\nPushbroom calibrated for %s" % name
+                    mb_type = QMessageBox.warning
+            if sweep.get("bidirectional"):
+                scan_settings += ", bidirectional"
+            readout = sweep.get("readout_ms", self.ac.usc.imager.pushbroom_readout_ms())
+            if readout:
+                scan_settings += f" (rolling shutter correction {abs(readout):g} ms)"
             warning += "\nContinuous motion can blur detail. Use a short exposure."
+            if sweep["fovs"] > 2:
+                warning += ("\nFast sweep. Check frame rate and focus on a "
+                            "small area first. Aim for at least three frames "
+                            "per field.")
         if wafer:
             scan_settings += "\nNo autofocus at the bounding corners"
         elif die_mode:
@@ -1620,9 +1700,125 @@ class PanoramaScanWidget(AWidget):
         ippj["write_snapshot_grid"] = self.snapshot_grid_cb.isChecked()
         ippj["keep_intermediates"] = self.keep_intermediate_cb.isChecked()
 
+    def _sweep_entry(self):
+        from uscope.cal.pushbroom import choose_profile
+        if getattr(self.ac, "imager", None):
+            return choose_profile(self.ac, self.sweep_level.value())
+
+    def _refresh_sweep(self):
+        if self._switching_camera or self.ac.is_planner_running():
+            return
+        self._switching_camera = True
+        try:
+            self._refresh_sweep_controls()
+        finally:
+            self._switching_camera = False
+
+    def _refresh_sweep_controls(self):
+        from uscope.cal.pushbroom import LABELS, camera_mode, mode_label
+        enabled = self.pushbroom_cb.isChecked()
+        entry = self._sweep_entry() if enabled else None
+        self.sweep_auto.setEnabled(entry is not None)
+        if enabled and entry is None and getattr(self.ac, "imager", None):
+            self.sweep_auto.setChecked(False)
+        auto = enabled and entry is not None and self.sweep_auto.isChecked()
+        if self._auto_camera or auto:
+            selector = self.ac.resolution_selector()
+            if selector and selector.temporary:
+                return  # autofocus will put the capture resolution back
+            current = self.ac.camera_mode()
+            if self._auto_camera and current != self._auto_camera:
+                # Honor a manual selection from the Video menu.
+                self._auto_camera = self._before_auto = None
+                self.sweep_auto.setChecked(False)
+                auto = False
+            target = camera_mode(entry) if auto else self._before_auto
+            if target:
+                try:
+                    if current != target:
+                        self.ac.apply_camera_mode(target)
+                    if auto:
+                        self._before_auto = self._before_auto or current
+                        self._auto_camera = target
+                    else:
+                        self._before_auto = self._auto_camera = None
+                    self._camera_error = ""
+                except Exception as e:
+                    self._camera_error = f"Camera switch failed: {e}"
+                    self.ac.log(self._camera_error)
+                    self.sweep_auto.setChecked(False)
+                    auto = False
+                    if not enabled or target == self._before_auto:
+                        self._before_auto = self._auto_camera = None
+        self.sweep_level.setEnabled(auto)
+        for control in (self.sweep_axis, self.sweep_speed, self.bidirectional_cb):
+            control.setEnabled(enabled and not auto)
+        level = self.sweep_level.value()
+        self.sweep_label.setText("%d · %s" % (level, LABELS[level - 1]))
+        mismatch = False
+        if entry is None:
+            text = ("Auto unavailable for this camera mode. Run Advanced → "
+                    "Calibrate → Pushbroom performance.")
+        else:
+            name = entry.scope.get("objective")
+            active = self.ac.microscope.get_active_objective()
+            mismatch = bool(name and name != active)
+            text = "Calibrated for %s" % (name or "this model")
+            if mismatch:
+                text += " · Using a different objective (%s)" % active
+            elif auto and entry.value.get("motion"):
+                # Compare the observed field width, accounting for crop.
+                measured = entry.value["motion"]["x"].get("x_view_mm")
+                current = self.ac.objective_config().get("x_view")
+                if measured and current:
+                    measured *= (self.ac.usc.imager.final_wh()[0] /
+                                 entry.value["processed_wh"][0])
+                    if abs(current / measured - 1.) > .1:
+                        mismatch = True
+                        text += (" · Check scale, %.3f mm configured, "
+                                 "~%.3f mm measured" % (current, measured))
+            if auto:
+                text += " · " + mode_label(camera_mode(entry))
+                m = entry.value["modes"][level - 1]
+                text += " · %s · %g fields/s · %s" % (
+                    m["axis"].upper(), m["fovs"],
+                    "bidirectional" if m["bidirectional"] else "one way")
+                if m.get("long_swath"):
+                    text += " · long swaths"
+                if entry.value.get("exposure"):
+                    text += " · Tested exposure %s" % entry.value["exposure"]
+        if self._camera_error:
+            mismatch = True
+            text = self._camera_error
+        self.sweep_status.setStyleSheet(
+            "background:#ffdf74; color:#352800; padding:3px" if mismatch else "")
+        self.sweep_status.setText(text)
+
+    def _sweep_config(self):
+        from uscope.cal.pushbroom import camera_mode, settings
+        if self.sweep_auto.isChecked():
+            entry = self._sweep_entry()
+            if not entry or self.ac.camera_mode() != camera_mode(entry):
+                raise ValueError("Pushbroom Auto camera mode is not active")
+            return settings(entry, self.sweep_level.value(),
+                            self.ac.usc.imager.final_wh())
+        result = dict(fovs=self.sweep_speed.currentData(),
+                      axis=self.sweep_axis.currentData())
+        if self.bidirectional_cb.isChecked():
+            result["bidirectional"] = True
+        return result
+
+    def _update_sweep_speeds(self):
+        vertical = self.sweep_axis.currentData() == "y"
+        for i in range(self.sweep_speed.count()):
+            if self.sweep_speed.itemData(i) > 2:
+                self.sweep_speed.model().item(i).setEnabled(vertical)
+        if not vertical and self.sweep_speed.currentData() > 2:
+            self.sweep_speed.setCurrentIndex(self.sweep_speed.findData(2))
+
     def _update_pconfig(self, pconfig):
         if self.pushbroom_cb.isChecked():
-            pconfig["pushbroom"] = {"fovs": self.sweep_speed.currentData()}
+            pconfig["pushbroom"] = self._sweep_config()
         # Serialized into pprocess.py CLI option
         ippj = pconfig.setdefault("ipp", {})
         self.update_ippj(ippj)
@@ -1641,6 +1837,10 @@ class PanoramaScanWidget(AWidget):
             "pushbroom": self.pushbroom_cb.isChecked(),
             "pushbroom_stitch": self.stitch_engine_cbs["pushbroom"].isChecked(),
             "pushbroom_speed": self.sweep_speed.currentData(),
+            "pushbroom_bidirectional": self.bidirectional_cb.isChecked(),
+            "pushbroom_axis": self.sweep_axis.currentData(),
+            "pushbroom_auto": self.sweep_auto.isChecked(),
+            "pushbroom_level": self.sweep_level.value(),
             "keep_intermediate": self.keep_intermediate_cb.isChecked(),
             "html": self.html_cb.isChecked(),
             "quick_stitch": self.quick_stitch_cb.isChecked(),
@@ -1664,8 +1864,15 @@ class PanoramaScanWidget(AWidget):
         self.autofocus_cb.setChecked(
             j.get("autofocus", self.ac.microscope.has_z()))
         self.pushbroom_cb.setChecked(j.get("pushbroom", False))
+        axis = j.get("pushbroom_axis", self.ac.usc.imager.pushbroom_axis())
+        self.sweep_axis.setCurrentIndex(max(0, self.sweep_axis.findData(axis)))
+        self.bidirectional_cb.setChecked(j.get("pushbroom_bidirectional", False))
         index = self.sweep_speed.findData(j.get("pushbroom_speed", 0.5))
         self.sweep_speed.setCurrentIndex(index if index >= 0 else 2)
+        self._update_sweep_speeds()
+        self.sweep_level.setValue(j.get("pushbroom_level", 3))
+        self.sweep_auto.setChecked(j.get("pushbroom_auto", False))
+        self._refresh_sweep()
         self.keep_intermediate_cb.setChecked(j.get("keep_intermediate", True))
         self.html_cb.setChecked(j.get("html", False))
         self.quick_stitch_cb.setChecked(j.get("quick_stitch", False))

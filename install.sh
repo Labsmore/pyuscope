@@ -43,6 +43,9 @@ if [ ! -x "$UV" ] ; then
     UV=$(command -v uv)
 fi
 
+# The plugin runs uv through /usr/bin/env in this same shell.
+export PATH="$(dirname "$UV"):$PATH"
+
 # 2024-02-23 rpi install
 # Debian GNU/Linux 12 (bookworm)
 linux_distribution=$(lsb_release -d |cut -d ':' -f2 |xargs)
@@ -99,8 +102,15 @@ install_gst_plugin_toupcam() {
         echo "toupcam GStreamer plugin already installed, skipping build (use --force-toupcam to rebuild)"
         return
     fi
-    git submodule init
-    git submodule update --remote
+    if ! compgen -G 'gst-plugin-toupcam/toupcamsdk/*.zip' >/dev/null ; then
+        echo "Toupcam SDK missing. Place toupcamsdk_<version>.zip in gst-plugin-toupcam/toupcamsdk/ and rerun ./install.sh --force-toupcam." >&2
+        if $force_toupcam ; then
+            return 1
+        fi
+        echo "Continuing without Toupcam support." >&2
+        return 0
+    fi
+    git submodule update --init -- gst-plugin-toupcam
     pushd gst-plugin-toupcam
     # Keep the plugin's uv run scripts independent of pyuscope's .venv.
     UV_NO_PROJECT=1 ./install.sh

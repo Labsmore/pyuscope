@@ -207,7 +207,7 @@ class Book:
             ('Nominal magnification', fmt(r['nominal_mag'], 1) + '×'),
             ('Exposure control', fmt(r['exposure'], 0)),
             ('Ruler scale (µm/px)', fmt(r['scale_um_px'], 5)),
-            ('Field of view (µm)', fmt(r['field_width_um'], 1) + ' × ' +
+            ('Frame (µm)' + ('*' if r.get('field_scale_source') == 'provisional rulers' else ''), fmt(r['field_width_um'], 1) + ' × ' +
              fmt(r['field_height_um'], 1)),
             ('Field median MTF50 (lp/mm)', fmt(r['mtf50_lp_mm'], 0)),
             ('Field MTF50 R / G / B (cy/px)',
@@ -337,12 +337,16 @@ class Book:
             ('Native / selected size (px)', pair(im.get('native_width'), im.get('native_height'))
              + ' / ' + pair(im.get('width'), im.get('height'))),
             ('Crop L / R / T / B (px)', ' / '.join(value(crop.get(k)) for k in ('left', 'right', 'top', 'bottom'))),
-            ('Stored full frame (px)', actual),
+            ('Stored frame (px) / capture', actual + ' / ' +
+             {'raw': 'Unprocessed', 'processed': 'Processed'}.get(im.get('capture_mode'), 'Unknown')),
             ('Exposure / automatic', value(im.get('exposure')) + ' / ' + value(im.get('auto_exposure'))),
-            ('Camera gain / software gain', controls('Gain') + ' / ' + value(im.get('software_gain'))),
+            ('Camera gain / software gain', value(props.get('Gain', props.get('expoagain'))) + ' / ' +
+             ('Bypassed' if im.get('capture_mode') == 'raw' else value(im.get('software_gain')))),
             ('Gamma / sharpness / contrast', controls('Gamma', 'Sharpness', 'Contrast')),
             ('White balance temperature / auto', controls('White Balance Temperature', 'Auto White Balance Temperature')),
-            ('Software white balance gains', value(im.get('white_balance_gains'))),
+            ('Software white balance gains', 'Bypassed' if im.get('capture_mode') == 'raw'
+             else value(im.get('white_balance_gains'))),
+            ('Camera WB gains R / G / B', controls('White balance (red)', 'White balance (green)', 'White balance (blue)')),
             ('Grid / actual half-field fraction', pair(cfg.get('grid_n'), cfg.get('grid_n')) +
              ' / ' + fmt((m.get('field') or {}).get('grid_extent')) if 'grid' in cfg.get('steps', []) else '—'),
             ('Z step / sweep half-range (µm)', fmt(cfg.get('z_step_um'), 3) + ' / ' + fmt(cfg.get('z_range_um'))),
@@ -352,7 +356,7 @@ class Book:
             ('Acquisition software', value((m.get('pyuscope') or {}).get('description'))),
             ('Analysis / diagnostic versions', value(q.a.get('analysis_version')) + ' / ' +
              value(q.d.get('stamp', {}).get('version')))]
-        y = self.table(107, ['Setting', 'Recorded value'], rows, 19, first=205)
+        y = self.table(107, ['Setting', 'Recorded value'], rows, 18, first=205)
         self.text(M, y + 25, 'Interpreting this run', 13, INK, True)
         y = self.para(y + 45, 'A dash indicates an unavailable setting. Processing can alter edge contrast. '
                       'These records do not establish which corrections ran on each frame.', 9.5)
@@ -500,6 +504,48 @@ class Book:
             746,
             'Splits use independently located peaks. Red minus blue uses a fit to half-height contours. Check partial peak coverage before interpreting a split. Dashes indicate missing or rejected results.',
             9.5)
+
+    def illumination(self, q):
+        r = q.row
+        profile = q.m['results']['illumination']
+        self.start('Usable field', run_title(q),
+                   'Illumination and sharpness have different limits. The plotted points show where focus was sampled.')
+        self.chart(plots.illumination, q, 'illumination', 104)
+        def unit(v, suffix, digits=1):
+            return fmt(v, digits) + suffix if v is not None else '—'
+        cutoff = r['field50_diameter_px']
+        rows = [
+            ('Area above half background level', unit(r['illuminated_pct'], '%', 2)),
+            ('Directions with a 50% crossing', f"{profile['crossings']} / {profile['spokes']}"),
+            ('First cutoff, equivalent diameter', (unit(cutoff, ' px', 0) +
+              '   /   ' + unit(r['field50_diameter_um'], ' µm')) if cutoff else 'Beyond sampled area'),
+            ('Projected cutoff diameter at sensor', unit(r['field50_sensor_mm'], ' mm', 2)),
+            ('Sensor diagonal', unit(r['sensor_diagonal_mm'], ' mm', 2)),
+            ('Centered circle fully in frame', unit(r['inscribed_field_um'], ' µm')),
+            ('Largest span between accepted MTF sites', unit(r['tested_span_um'], ' µm')),
+            ('Worst MTF50 at center focus', unit(r['center_plane_worst_mtf50'], ' cy/px', 3) +
+             '   /   %d sites' % r['center_plane_sites']),
+            ('Lowest outer MTF50 relative to center', unit(r['worst_edge_relative_pct'], '%')),
+            ('Largest outer focus offset from center', unit(r['center_to_edge_focus_range_um'], ' µm')),
+            ('Field scale', r.get('field_scale_source') or 'Unavailable')]
+        y = self.table(306, ['Field measurement', 'Result'], rows, 18, first=284)
+        self.text(M, y+24, 'How to read the boundary', 13, INK, True)
+        y = self.para(y+44, 'The reported diameter is twice the shortest radius where the MR400 background '
+                      'falls below half its near-axis level across neighboring directions. The center dot is '
+                      'excluded from the reference. Unseen directions are limited by the sensor.', 9.5)
+        y = self.para(y+14, 'This estimate includes the lamp, microscope, camera response and target. '
+                      'It cannot establish the rated objective field number. A flat target can provide an '
+                      'independent check. The largest tested span only describes the sampled dot centers.', 9.5)
+        if r.get('field_scale_source') == 'provisional rulers':
+            y = self.para(y+14, '* The two rulers agree, but a separate scale check raised a warning. '
+                          'Dimensions are provisional. See Independent checks.', 9.5, RUST)
+        focus = q.m.get('suite_focus_mm') or {}
+        if focus and 'dot70' in focus:
+            self.text(M, y+28, 'Target focus compensation', 12, INK, True)
+            self.para(y+46, 'Sweep centers relative to the small dot  •  ' +
+                      '     '.join(label + ' ' + fmt((focus[key] - focus['dot70'])*1000, 1) + ' µm'
+                                   for key, label in [('dot150', 'Large dot'), ('crosshairs', 'Crosshairs')]
+                                   if key in focus), 9.5)
 
     def auxiliary(self, q):
         r = q.row
@@ -701,6 +747,9 @@ class Book:
                 ('Green dot X - Y focus (µm)', 'green_split_um', 2),
                 ('Red - blue focus (µm)', 'axial_rb_um', 2)]),
             ('Illumination', [
+                ('Area above half level (%)', 'illuminated_pct', 1),
+                ('50% diameter at sensor (mm)', 'field50_sensor_mm', 2),
+                ('50% field diameter (µm)', 'field50_diameter_um', 0),
                 ('Flat spread before (%)', 'flat_before_pct', 2),
                 ('Flat spread after (%)', 'flat_after_pct', 2)]),
             ('Measurement quality', [
@@ -739,7 +788,7 @@ class Book:
                 rows.append([label] + values)
             y = self.table(
                 y, [heading] + [q.code
-                                for q in group], rows, 13.1, first=155, muted=muted) + 4
+                                for q in group], rows, 12.45, first=155, muted=muted) + 4
         self.text(M, y + 14, 'Objective key', 13, INK, True)
         y = self.key(group, y + 25)
         self.para(
@@ -809,6 +858,8 @@ def publish(paths,
             if item.d['sites']:
                 book.transfer(item)
                 book.optical(item)
+            if (item.m.get('results') or {}).get('illumination'):
+                book.illumination(item)
             if item.cfg.get('dot_mode') and item.row['planned_sites']:
                 book.coverage(item)
             if item.d['crosshairs'] or item.d.get('scale') or item.d.get(

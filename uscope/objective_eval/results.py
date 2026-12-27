@@ -1,13 +1,15 @@
 """Report inputs and matched comparisons. No hardware dependencies."""
 from pathlib import Path
 import json
+import math
 from types import SimpleNamespace
 
 from uscope.objective_eval.campaign import (paired, _midpoint, _delta,
                                              registered_dot, same_start, site_metrics)
 from uscope.objective_eval.compare import analyze_run
-from uscope.objective_eval.diagnostics import MTF_CHANNELS, cached, med, grid_stats
+from uscope.objective_eval.diagnostics import MTF_CHANNELS, cached, center_plane, med, grid_stats
 from uscope.objective_eval.run import EvalRun
+from uscope.objective_eval import field
 
 
 def supplements(spec):
@@ -165,7 +167,33 @@ def load(path, links=None, force=False):
     crop = im.get('crop') or {}
     w = (im.get('width') or 0) - crop.get('left', 0) - crop.get('right', 0)
     h = (im.get('height') or 0) - crop.get('top', 0) - crop.get('bottom', 0)
+    w, h = im.get("stored_wh") or (w, h)
     positions = grid.get('positions', {})
+    # If the two rulers agree but an auxiliary check failed, expose a
+    # provisional field scale without authorizing derived NA or calibrated MTF.
+    field_axes = sc.get("ruler_um_per_pixel")
+    if (not field_axes or len(field_axes) != 2 or min(field_axes) <= 0
+            or max(field_axes) / min(field_axes) > 1.01
+            or any("ruler" in warning and not warning.startswith("dot")
+                   for warning in sc.get("warnings", []))):
+        field_axes = None
+    profile = (m.get("results") or {}).get("illumination")
+    if field_axes and not scale and profile:
+        notes.append("Field dimensions use agreeing rulers provisionally. "
+                     "Independent scale checks did not all pass.")
+    field_values = field.metrics(profile, positions, field_axes, a.get("grid_extent"))
+    fixed = center_plane(positions, color) if profile else {}
+    field_values['center_plane_sites'] = len(fixed) if profile else None
+    field_values['center_plane_worst_mtf50'] = min(fixed.values(), default=None)
+    pitch = im.get('native_pixel_pitch_um')
+    native_wh = [im.get('native_width'), im.get('native_height')]
+    native = (profile and im.get('capture_mode') == 'raw'
+              and pitch and pitch > 0 and profile['frame_wh'] == native_wh)
+    diameter = field_values['field50_diameter_px']
+    field_values['sensor_diagonal_mm'] = (
+        math.hypot(*native_wh) * pitch / 1000 if native else None)
+    field_values['field50_sensor_mm'] = (
+        diameter * pitch / 1000 if native and diameter else None)
     pairs = site_metrics(positions)
     edges = {k: v for k, (_, v) in pairs.items() if v is not None}
     mtf = med(edges.values())
@@ -206,8 +234,12 @@ def load(path, links=None, force=False):
         exposure=im.get('exposure'),
         frames=len(run.captures()),
         scale_um_px=scale,
-        field_width_um=w * axes[0] if w and scale else None,
-        field_height_um=h * axes[1] if h and scale else None,
+        field_width_um=w * field_axes[0] if w and field_axes else None,
+        field_height_um=h * field_axes[1] if h and field_axes else None,
+        field_scale_source=("checked" if scale else "provisional rulers"
+                            if field_axes else None),
+        capture_mode=im.get("capture_mode"),
+        **field_values,
         mtf50_cy_px=mtf,
         worst_mtf50=min(edges.values(), default=None),
         corner_mtf50=med(corners),

@@ -345,3 +345,52 @@ def estimates(group, path):
         axis.set(xticks=range(len(group)), xticklabels=[q.code for q in group],
                  xlim=(-.5, len(group) - .5))
     return save(fig, path)
+
+
+def illumination(item, path):
+    '''Native sensor footprint and measured local-focus sharpness.'''
+    import cv2
+    from uscope.objective_eval import analysis
+    profile = item.m['results']['illumination']
+    w, h = profile['frame_wh']
+    fig, (ax, bx) = _panels()
+    frame = next(iter(item.run.captures(step='center')), None)
+    if frame:
+        image = analysis.load_image(item.run.abspath(frame))
+        gray = analysis.to_gray(cv2.resize(image, (540, max(1, round(540*h/w))),
+                                           interpolation=cv2.INTER_AREA))
+        ax.imshow(gray / profile['reference_level'], extent=(0, w, h, 0),
+                  cmap='cividis', vmin=0, vmax=1.15, aspect='equal')
+    ax.grid(False)
+    ax.set(xlim=(0, w), ylim=(h, 0), xlabel='Sensor X (px)', ylabel='Sensor Y (px)',
+           title='Background and dot centers')
+    radius = profile.get('cutoff_radius_px')
+    if radius:
+        t = np.linspace(0, 2*np.pi, 720)
+        ax.plot(w/2 + radius*np.cos(t), h/2 + radius*np.sin(t), '--', color='white')
+    from uscope.objective_eval import diagnostics
+    positions = (item.a.get('grid') or {}).get('positions', {})
+    fixed = diagnostics.center_plane(positions, item.d.get('sites', {}))
+    for key, p in positions.items():
+        if not p.get('feature_px'):
+            continue
+        x, y = p['feature_px']
+        mtf = (p.get('circular_mtf') or {}).get('mtf50')
+        ax.scatter(x, y, s=42, color=TEAL if mtf else RUST, edgecolors='white')
+        r = np.hypot(x - w/2, y - h/2)
+        if mtf:
+            bx.scatter(r, mtf, s=44, color=TEAL, edgecolors='white', zorder=3)
+        if key in fixed:
+            bx.scatter(r, fixed[key], marker='+', s=53, color=INK, zorder=4)
+    if positions:
+        bx.scatter([], [], color=TEAL, label='Local focus')
+    if fixed:
+        bx.scatter([], [], marker='+', color=INK, label='Center focus')
+    if radius:
+        bx.axvline(radius, ls='--', color=RUST, label='First 50% falloff')
+    if radius or positions:
+        bx.legend(loc='lower left', frameon=False, fontsize=8)
+    bx.set(xlabel='Distance from frame center (px)', ylabel='MTF50 (cycles/px)',
+           title='Sharpness across the field', xlim=(0, np.hypot(w, h)/2))
+    bx.set_ylim(bottom=0)
+    return save(fig, path)

@@ -33,7 +33,24 @@ with the stage, with the small dot toward positive X. Teach the fine division
 and both dot centers on the MR400 panel. Keep the same registration when
 swapping objectives. Verify XY clearance over the slide and focus the 70 µm
 dot manually before starting. Verify the displayed Z range including the
-two-step preload below the sweep. The preset ignores saved Z coordinates.
+two-step preload below the sweep. By default the preset ignores saved Z.
+
+On a tilted fixture, **Use taught relative Z for MR400 rulers and large dot**
+shifts the auxiliary sweeps by the saved focus differences from the small dot.
+Focus and teach all three points with one lens. Re-teach after moving or
+leveling the slide. Confirm the displayed offsets and clearance along the
+entire travel path before enabling this option each session. Stage travel
+limits cannot detect collisions. The current small-dot focus anchors every
+run, so changing objectives does not reuse an absolute focus height.
+
+**Unprocessed full sensor (maximum resolution)** is on by default. The job
+requests the largest advertised mode, temporarily disables the normal crop,
+checks incoming dimensions and saves complete frames, including Z sweeps.
+It bypasses pyuscope scaling, gain, white balance and flat-field correction.
+The camera may still demosaic, sharpen or change tone and color. RGB capture
+does not imply Bayer data. Check brightness and fix camera exposure and
+white balance at the intended resolution. Uncheck to use the normal processed
+path. The job restores the previous resolution and crop on exit.
 Use the same camera mode, exposure, white balance, illumination and stage
 reference across runs. Keep the 70 µm dot entirely in view.
 
@@ -42,9 +59,10 @@ The preset combines these steps in one run directory.
 1. Capture reference frames, probe stage direction, center the small dot, then
    sweep a 3 × 3 field with a repeat center visit and motion-gated triplets.
 2. Transfer the measured XY correction to the other targets. The MR400
-   offsets in `suite.locations` assume a nearly aligned slide and the 20×
-   field used here (roughly 0.22 mm). A stationary Z stack measures four
-   bright lines per axis near DIV 0.01 mm. Failed geometry or insufficient
+   offsets in `suite.locations` assume a nearly aligned slide at 20×.
+   On a wide sensor the stationary stack looks for four lines per axis
+   near DIV 0.01 mm in a roughly 200 µm window, shifting it to isolate four
+   of five lines when needed. Ruler analysis uses a roughly 210 µm window. Failed geometry or insufficient
    coverage leaves this check unavailable without discarding the dot results.
    The comprehensive preset allows four attempts at a given Z. The standalone
    stationary preset defaults to two. Scripts may set `stationary_attempts`
@@ -254,9 +272,10 @@ Leave the slide square to the stage. For an initial comparison of 20× objective
    mismatch stops the run before autofocus or stage probes. Saturation produces
    a warning. For a grid larger than 1×1 the job probes local X and Y
    motion, recenters the dot and reduces the requested extent if needed to
-   keep the disk visible. The fitted ellipse centers determine stage direction
+   keep the disk and its measurement margin within the frame and observed
+   illumination boundary. The fitted ellipse centers determine stage direction
    and the per-run scale used for positioning. The reported probe scales are
-   checks only. Physical MTF units still use the configured pixel scale.
+   checks only. The comprehensive report uses independently checked rulers for lp/mm.
    Neither taught positions nor calibration values are updated.
 5. Compare runs with the command below. Check the center focus shift, failed
    retries and missing sites before interpreting field curvature. Repeat weak
@@ -380,9 +399,9 @@ Steps are individually selectable. All stage moves go through
      6 µm: ~21 frames, sized for a 5x / 0.14 NA objective whose depth of
      field is ~30 µm). Moves always run from low to high Z after a
      pre-move below the range so backlash is taken up in one direction.
-     Frames are cropped to `sweep_crop` of the frame (default 0.4) around
-     the located feature to keep the disk usage sane; the crop rectangle is
-     in the manifest. `sweep_crop = 1` keeps full frames.
+     Sweep ROI (`sweep_crop`) limits the focus calculation around the
+     located feature. In processed mode it also limits stored sweep images.
+     The manifest records the analysis rectangle.
    A live focus score per frame and the fitted best Z / curve width per
    position show in the tab.
 5. **clear** (brightness / vignetting): move to clear glass: a taught
@@ -392,11 +411,35 @@ Steps are individually selectable. All stage moves go through
    exposure. The job warns if the frame doesn't look featureless.
 6. Return to the origin, restore the camera's auto exposure state.
 
-Disk: at 20 MP, step 4 with the defaults is 9 full frames plus 9 × 21 crops
-of 0.4² ≈ 16% of a frame, i.e. ≈ 40 full frame equivalents, plus ~10 frames
-from the other steps. PNG, lossless, 8 bit RGB unless the capture format
-is 16 bit / raw, in which case `CapturedImage.save()` writes the native
-depth.
+Full-sensor mode stores lossless PNGs. Reserve space for every frame plus
+the sibling archive. On the LIP-X1 with a BigEye10000KPA and OBJ-035,
+a trial used 3704 × 2778 RGB, 76 ms exposure, minimum gain, fixed camera
+white balance, 0.78 grid extent, 0.18 sweep ROI, ±12 µm at 1.5 µm steps and
+0.55 s extra settling. This took about 16 minutes for 688 frames before
+report generation and about 5.8 GiB plus the archive. Check the histogram, burst motion and focus curves before
+reusing these settings on another system.
+
+### Reading the usable field
+
+The first dot frame provides a background signal reference just outside the
+dot. Across 360 directions the estimator requires three adjacent radial samples
+below half that level in three neighboring directions. The reported diameter
+is twice the shortest observed crossing radius. Directions ending at the
+sensor remain unmeasured. With no crossing the diameter stays unavailable.
+At preflight the job checks for saturated pixels within the disk. Even a
+small saturated target can occupy little of the sensor. The grid keeps the dot radius, centering error and a 28 px margin inside the
+observed limit. The rectangular frame can restrict the grid further.
+
+The report separates illuminated area, the largest centered circle within the
+frame and observed boundary, and the distance between the most widely
+separated accepted MTF sites. The projected diameter at the sensor requires a
+known pixel pitch at native resolution. Object-space field sizes can be
+provisional if both rulers agree but a separate scale check fails. Such a
+result still withholds calibrated MTF and derived NA. Background signal
+includes illumination, camera response and the target. Inspect the outer
+MTF values at local focus before deciding how much field to use. Compare
+with the center-focus series, which shows the same sampled Z across sites.
+A missing or rejected level is never interpolated to fill that series.
 
 ## Combined acquisitions
 

@@ -1,46 +1,62 @@
 #!/usr/bin/env -S uv run
-"""
-Running the full suite:
--GRBL controller attached (no microscope)
--E3ISPM20000KPA camera attached
--v4levice as /dev/video0 that supports 640x480 video
-    Ex: my X1 carbon has this as built in web camera
-"""
+"""Exercise the postprocessing CLI in disposable scan directories."""
 
-import unittest
 import os
+from pathlib import Path
 import shutil
 import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+from PIL import Image
+
+
+class TestPostprocess(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.scan = Path(tmp.name) / "test scan"
+        self.scan.mkdir()
+        self.world = np.random.default_rng(123).integers(
+            10, 240, (360, 480, 3), dtype=np.uint8)
+
+    def process(self):
+        return subprocess.run(
+            [sys.executable, "-m", "uscope.pprocess", "--microscope",
+             "mock-grbl", "--no-stitch", "--threads", "1", str(self.scan)],
+            env=dict(os.environ, PYUSCOPE_DATA_DIR=str(self.scan.parent / "data"),
+                     PYUSCOPE_CONFIG=str(self.scan.parent / "none.j5"),
+                     QT_QPA_PLATFORM="offscreen", OMP_NUM_THREADS="1"),
+            capture_output=True, text=True, timeout=60)
+
+    @unittest.skipUnless(shutil.which("enfuse") and shutil.which("align_image_stack"),
+                         "requires Enfuse and Hugin")
+    def test_stack_images(self):
+        from PIL import ImageFilter
+
+        image = Image.fromarray(self.world)
+        for i in range(3):
+            image.filter(ImageFilter.GaussianBlur(i * .5)).save(
+                self.scan / f"c000_r000_z{i:02d}.jpg")
+        result = self.process()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with Image.open(self.scan / "stack/c000_r000.jpg") as merged:
+            merged.load()
+        self.assertTrue((self.scan / "processing.json").exists())
 
 
 @unittest.skipUnless(os.path.isdir("test/stitch"),
                      "test/stitch data not present (run from repo root)")
 class TestCommon(unittest.TestCase):
-    def setUp(self):
-        """Call before every test case."""
-        print("")
-        print("")
-        print("")
-        print("Start " + self._testMethodName)
-        self.verbose = os.getenv("VERBOSE", "N") == "Y"
-        self.verbose = int(os.getenv("TEST_VERBOSE", "0"))
-        self.planner_dir = "/tmp/pyuscope/planner"
-        if os.path.exists("/tmp/pyuscope"):
-            shutil.rmtree("/tmp/pyuscope")
-        os.mkdir("/tmp/pyuscope")
-
-    def tearDown(self):
-        """Call after every test case."""
-
     def process_scan(self, directory):
-        subprocess.check_call(f"rm -rf {directory}/hdr", shell=True)
-        subprocess.check_call(f"rm -rf {directory}/stack", shell=True)
-        subprocess.check_call(f"rm -rf {directory}/correct", shell=True)
-        subprocess.check_call(f"./utils/pprocess.py {directory}",
-                              shell=True)
-        subprocess.check_call(f"rm -rf {directory}/hdr", shell=True)
-        subprocess.check_call(f"rm -rf {directory}/correct", shell=True)
-        subprocess.check_call(f"rm -rf {directory}/stack", shell=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            scan = Path(tmp) / Path(directory).name
+            shutil.copytree(directory, scan, ignore=shutil.ignore_patterns(
+                "hdr", "stack", "correct", "processing.json", "stitch.json"))
+            subprocess.check_call([sys.executable, "-m", "uscope.pprocess",
+                                   "--no-stitch", str(scan)])
 
     def test_hdr(self):
         self.process_scan("test/stitch/test-hdr_img1-hdr3")
@@ -48,7 +64,7 @@ class TestCommon(unittest.TestCase):
 
     def test_stack(self):
         self.process_scan("test/stitch/test-stack_img1-stack2")
-        self.process_scan("test-stack_img1-stack10")
+        self.process_scan("test/stitch/test-stack_img1-stack10")
 
 
 if __name__ == "__main__":

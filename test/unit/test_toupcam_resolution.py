@@ -335,6 +335,25 @@ class TestSelector(unittest.TestCase):
         self.assertFalse(sel.temporary)
         self.assertEqual(sel.override, (5440, 3648))
 
+    def test_runtime_capture_during_autofocus(self):
+        sel = self.selector({})
+        saved = (5440, 3648)
+        capture = (2736, 1824)
+        sel.set_override(saved)
+        sel.set_override(capture, runtime=True)
+        self.assertFalse(sel.temporary)
+        sel.set_override((1824, 1216), temporary=True)
+        self.assertTrue(sel.temporary)
+        self.assertEqual(sel.user_wh(), capture)
+        sel.set_override(sel.runtime_wh, temporary=True)
+        self.assertFalse(sel.temporary)
+        self.assertEqual(sel.selected_wh(), capture)
+        cache = {}
+        sel.cache_sn_save(cache)
+        self.assertEqual(cache["imager"]["resolution"]["width"], saved[0])
+        sel.set_override(saved, runtime=True)
+        self.assertIsNone(sel.runtime_wh)
+
     def test_temporary_default(self):
         # No user selection: the default is what captures use
         sel = self.selector({})

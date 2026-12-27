@@ -70,6 +70,37 @@ class SessionGeometry:
             return None
         return self.vidpip.imager_aplugin.encoding_selector()
 
+    def camera_mode(self):
+        """Remember the requested encoding, including automatic fallback."""
+        stream = self.encoding_selector()
+        return dict(wh=list(self.usc.imager.raw_wh()),
+                    encoding=stream.requested() if stream else None)
+
+    def apply_camera_mode(self, mode, allow_busy=()):
+        """Switch both stream parameters in one restart, without saving them."""
+        if self.camera_mode() == mode:
+            return
+        wh = tuple(mode["wh"])
+        enc = mode.get("encoding")
+        stream = self.encoding_selector()
+        if enc not in (None, "auto") and (
+                not stream or enc not in stream.available(wh)):
+            raise ValueError(f"Camera does not offer {enc} at {wh}")
+
+        def apply(r):
+            self.reconfigure_geometry(resolution=dict(r, encoding=enc),
+                                      allow_busy=allow_busy)
+            if self.camera_mode() != mode:
+                raise RuntimeError(f"Camera did not switch to {mode}")
+
+        selector = self.resolution_selector()
+        if selector and selector.can_select():
+            selector.set_override(wh, apply=apply, runtime=True)
+        elif wh == tuple(self.usc.imager.raw_wh()):
+            apply(dict(width=wh[0], height=wh[1], esize=None))
+        else:
+            raise ValueError(f"Camera cannot switch to {wh}")
+
     def set_camera_encoding(self, encoding, persist=True):
         """
         encoding: "raw", "mjpeg" or None for the default (microscope.j5 or auto)

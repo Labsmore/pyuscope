@@ -530,7 +530,7 @@ class GstImagerPipeline:
         if self.recorder is not None and self.recorder.is_recording():
             return "video recording"
         session = self.session
-        if session.is_planner_running():
+        if session.is_planner_running() and "scan" not in allow:
             return "scan"
         thread = getattr(session, "image_processing_thread", None)
         if (thread is not None and thread.autofocus_running

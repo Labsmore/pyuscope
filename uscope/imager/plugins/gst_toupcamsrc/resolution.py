@@ -305,6 +305,7 @@ class ResolutionSelector:
         self.how = None
         # User selection (wh)
         self.override = None
+        self.runtime_wh = None  # capture mode while pushbroom Auto is active
         # active differs from the user's selection for now (ex: autofocus)
         self.temporary = False
         # microscope.j5 values (imager j is updated with the selection)
@@ -396,17 +397,18 @@ class ResolutionSelector:
         """
         if not self.temporary:
             return self.selected_wh()
-        r, _how = self.resolve(self.override)
+        r, _how = self.resolve(self.runtime_wh or self.override)
         return r["width"], r["height"]
 
-    def set_override(self, wh, apply=None, temporary=False):
+    def set_override(self, wh, apply=None, temporary=False, runtime=False):
         """
         wh: (w, h) or None to restore the default (microscope.j5 or camera max)
         apply(r): switch the running camera to resolution r
             (ex: GstImagerPipeline.reconfigure_geometry). Raises on failure
         temporary: switch the camera but keep the user's selection
             (ex: lower resolution for autofocus)
-        Persisted by cache_sn_save()
+        runtime: capture resolution without changing the saved preference
+        Persisted by cache_sn_save() unless temporary or runtime
         """
         r, how = self.resolve(wh)
         if wh is not None:
@@ -416,16 +418,19 @@ class ResolutionSelector:
         self.active = r
         self.how = how
         if temporary:
-            self.temporary = r != self.resolve(self.override)[0]
+            self.temporary = r != self.resolve(self.runtime_wh or self.override)[0]
         else:
             self.temporary = False
-        if apply is not None and r != prev[0]:
+        if apply is not None and (runtime or r != prev[0]):
             try:
                 apply(r)
             except BaseException:
                 self.active, self.how, self.temporary = prev
                 raise
-        if not temporary:
+        if runtime:
+            self.runtime_wh = wh if r != self.resolve(self.override)[0] else None
+        elif not temporary:
+            self.runtime_wh = None
             self.override = wh
 
     def cache_sn_save(self, cachej_sn):

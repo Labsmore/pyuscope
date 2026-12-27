@@ -271,7 +271,7 @@ class ArgusCommon(QObject, SessionGeometry):
     # (enabled, (result list, threading.Event)), see set_crop_enabled()
     setCropEnabled = pyqtSignal(bool, object)
     # (wh, persist, (result list, threading.Event, allow_busy)), see set_camera_resolution()
-    setCameraResolution = pyqtSignal(object, bool, object)
+    setCameraGeometry = pyqtSignal(object, object, object)
     # Running / queued local stitches in one line, "" when idle
     localStitchChanged = pyqtSignal(str)
     # list of scan hconfigs, see ScriptingPlugin.run_planner_hconfig()
@@ -323,7 +323,7 @@ class ArgusCommon(QObject, SessionGeometry):
             print("ArgusCommon: checking threads")
         self.main_thread = threading.get_ident()
         self.setCropEnabled.connect(self._set_crop_enabled_slot)
-        self.setCameraResolution.connect(self._set_camera_resolution_slot)
+        self.setCameraGeometry.connect(self._camera_geometry_slot)
 
         try:
             self.microscope = Microscope(auto=False,
@@ -639,28 +639,27 @@ class ArgusCommon(QObject, SessionGeometry):
             ev.set()
 
     def set_camera_resolution(self, wh, persist=True, allow_busy=()):
-        """
-        Thread safe: the pipeline is reconfigured in the GUI thread
-        """
+        self._camera_geometry(lambda: SessionGeometry.set_camera_resolution(
+            self, wh, persist=persist, allow_busy=allow_busy))
+
+    def apply_camera_mode(self, mode, allow_busy=()):
+        self._camera_geometry(lambda: SessionGeometry.apply_camera_mode(
+            self, mode, allow_busy=allow_busy))
+
+    def _camera_geometry(self, change):
+        """Run pipeline changes in the GUI thread, including queued scans."""
         if threading.get_ident() == self.main_thread:
-            return super().set_camera_resolution(wh,
-                                                 persist=persist,
-                                                 allow_busy=allow_busy)
+            return change()
         box = []
         ev = threading.Event()
-        self.setCameraResolution.emit(wh, bool(persist),
-                                      (box, ev, tuple(allow_busy)))
+        self.setCameraGeometry.emit(change, box, ev)
         ev.wait()
-        if box and isinstance(box[0], Exception):
+        if box:
             raise box[0]
 
-    def _set_camera_resolution_slot(self, wh, persist, box_ev):
-        box, ev, allow_busy = box_ev
+    def _camera_geometry_slot(self, change, box, ev):
         try:
-            SessionGeometry.set_camera_resolution(self,
-                                                  wh,
-                                                  persist=persist,
-                                                  allow_busy=allow_busy)
+            change()
         except Exception as e:
             box.append(e)
         finally:

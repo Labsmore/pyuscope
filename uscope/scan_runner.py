@@ -317,6 +317,28 @@ class ScanRunner:
             deliver()
 
     def _run_hconfig(self, hconfig, dry):
+        target = hconfig["pconfig"].get("pushbroom", {}).get("camera")
+        if dry or not target:
+            return self._capture_hconfig(hconfig, dry)
+        previous = self.session.camera_mode()
+        try:
+            self.session.apply_camera_mode(target, allow_busy=("scan", ))
+        except Exception as e:
+            self.log(f"Cannot select pushbroom camera mode: {e}")
+            return dict(result="init_failure", hard_fail=True, exception=e)
+        result = None
+        try:
+            result = self._capture_hconfig(hconfig, dry)
+        finally:
+            try:
+                self.session.apply_camera_mode(previous, allow_busy=("scan", ))
+            except Exception as e:
+                self.log(f"Cannot restore camera after pushbroom: {e}")
+                if result is not None:
+                    result.update(hard_fail=True, exception=e)
+        return result
+
+    def _capture_hconfig(self, hconfig, dry):
         ret = {"result": None}
         hconfig["dry"] = dry
         try:

@@ -159,7 +159,8 @@ class CameraHold:
             return False
         with self.lock:
             if self.restore is None:
-                self.restore = (selector.override, current, log)
+                capture = getattr(selector, "runtime_wh", None) or selector.override
+                self.restore = (capture, current, log)
         tstart = time.time()
         before = self.luma()
         try:

@@ -31,7 +31,7 @@ def read_grid(scan, directory):
             raise ValueError("Invalid tile name")
         path = Path(directory) / name
         if not path.is_file():
-            raise FileNotFoundError(path)
+            raise FileNotFoundError(f"Missing pushbroom tile: {path}")
         key = info["col"], info["row"]
         pos = info["position"]
         if key in tiles:
@@ -123,7 +123,7 @@ def solve(tiles, pairs):
     index = {k: i for i, k in enumerate(keys)}
     if not pairs:
         if len(tiles) == 1:
-            return {keys[0]: np.zeros(2)}, dict(pairs=0, measured=0)
+            return {keys[0]: np.zeros(2, dtype=int)}, dict(pairs=0, measured=0)
         raise ValueError("No adjacent tiles")
     a, b, values = zip(*pairs)
     n = len(pairs)

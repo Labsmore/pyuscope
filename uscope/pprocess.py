@@ -249,7 +249,7 @@ def main(argv=None):
             if not run_scan(directory, args):
                 failed = True
         except Exception as exc:
-            if args.verbose and not isinstance(exc, (ValueError, RuntimeError)):
+            if args.verbose and not isinstance(exc, (ValueError, RuntimeError, FileNotFoundError)):
                 traceback.print_exc()
             print(f"Error processing {directory}: {exc}", file=sys.stderr)
             failed = True

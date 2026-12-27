@@ -218,6 +218,61 @@ class TestFiducial(unittest.TestCase):
         arr[10:40, 10:40] = 255
         self.assertIn("single_dot", self._fatal(arr)[1])
 
+    def test_overexposed(self):
+        for level in (128, 240, 255):
+            im = np.full((300, 400), level, np.uint8)
+            with np.errstate(all="raise"):
+                self.assertIn("bg_level", self._fatal(im)[1])
+                self.assertEqual(fiducial.dot_levels(im), (None, level, level))
+
+    def test_tune_bright_field(self):
+        from unittest.mock import Mock
+        for start in (10, 202, 453, 613):
+            ctx = Mock()
+            exposure = [start]
+            ctx.exposure.side_effect = lambda: exposure[-1]
+            ctx.get_auto_exposure.return_value = False
+            ctx.exposure_range.return_value = (1, 5000)
+            ctx.set_exposure.side_effect = exposure.append
+            ctx.image.side_effect = lambda: _fiducial(
+                dot=min(255, 5 * exposure[-1]),
+                bg=min(255, round(1.5 * exposure[-1])))
+            value = FiducialCal().auto_expose(ctx)
+            self.assertEqual(value, exposure[-1])
+            self.assertTrue(fiducial.analyze_image(ctx.image())["ok"])
+            if start > 100:
+                self.assertLess(exposure[1], start)
+            ctx.image.side_effect = lambda: _fiducial(dot=255, bg=255)
+            self.assertIsNone(FiducialCal().auto_expose(ctx))
+            self.assertEqual(exposure[-1], value)
+
+    def test_restore_on_failure(self):
+        from unittest.mock import Mock
+        ctx = Mock()
+        ctx.option.side_effect = lambda name, key, default: default
+        ctx.exposure.return_value = 202
+        ctx.get_auto_exposure.return_value = True
+        ctx.objective_config.return_value = {}
+        ctx.exposure_range.return_value = (1, 5000)
+        frame = Image.fromarray(_fiducial(dot=255, bg=255))
+        ctx.image.return_value = frame
+        ctx.image_captured.return_value = frame
+        frame.image = frame
+        cal = FiducialCal()
+        with tempfile.TemporaryDirectory() as d:
+            ds = Dataset.create(d, "fiducial")
+            cal.collect(ctx, ds)
+            self.assertFalse(cal.analyze(ds).ok)
+            ctx.set_exposure.assert_called_with(202)
+            ctx.set_auto_exposure.assert_called_with(True)
+            ctx.autofocus.assert_not_called()
+            ctx.move_absolute.assert_not_called()
+            ctx.image.side_effect = [frame, frame, RuntimeError("lost video")]
+            with self.assertRaisesRegex(RuntimeError, "lost video"):
+                cal.collect(ctx, ds)
+            ctx.set_exposure.assert_called_with(202)
+            ctx.set_auto_exposure.assert_called_with(True)
+
     def test_analyze_dataset(self):
         d = tempfile.mkdtemp()
         ds = Dataset.create(d, "fiducial", meta={})

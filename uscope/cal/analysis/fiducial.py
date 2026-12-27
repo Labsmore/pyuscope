@@ -71,8 +71,11 @@ def dot_levels(im, threshold=THRESHOLD):
     gray = _to_u8(_as_gray(im))
     comps, labels = _components(gray, threshold)
     bg = float(np.median(gray))
-    if not comps:
-        # Nothing above threshold: use the brightest blurred region instead
+    # Once most of the field exceeds threshold, the largest component
+    # is the background. Measuring only the remaining dark pixels gives
+    # misleading feedback or an empty set. A single dot occupies <50%.
+    if not comps or comps[0]["area"] >= gray.size / 2:
+        # Nothing reliably isolated: use the brightest blurred region instead
         peak = float(cv2.GaussianBlur(gray, (15, 15), 0).max())
         return None, bg, peak
     mask = labels == comps[0]["label"]
@@ -80,7 +83,6 @@ def dot_levels(im, threshold=THRESHOLD):
     if not mask.any():
         mask = labels == comps[0]["label"]
     dot = float(np.median(gray[mask]))
-    bg = float(np.median(gray[labels == 0]))
     return dot, bg, dot
 
 
@@ -136,6 +138,13 @@ def analyze_image(im, threshold=THRESHOLD, move_fraction=MOVE_FRACTION):
     specks = len(comps) - len(big)
     ret["n_blobs"] = len(big)
     ret["n_specks"] = specks
+
+    if big and big[0]["area"] >= gray.size / 2:
+        ret.update(bg_level=float(np.median(gray)), ok=False)
+        issues.append(Issue(
+            "bg_level", True, "Bright region covers most of the frame",
+            "Reduce exposure or illumination until the dot is isolated"))
+        return ret
 
     if not big:
         peak = float(cv2.GaussianBlur(gray, (15, 15), 0).max())

@@ -151,43 +151,47 @@ class FiducialCal(Calibration):
         return exp
 
     def auto_expose(self, ctx, max_iter=8):
-        """
-        Adjust exposure until the dot is saturated (or as bright as the
-        background allows). Returns the final exposure or None
-        """
+        """Keep the field dark and choose a measured, usable exposure."""
         exp = self._manual_exposure(ctx)
         if exp is None:
             return None
+        start = exp
         rng = ctx.exposure_range()
+        seen = set()
+        best = None
         for i in range(max_iter):
             ctx.check_running()
             dot, bg, peak = fid.dot_levels(self._settled_image(ctx))
             ctx.log("  exposure %s: dot %s, background %0.0f" %
                     (exp, "-" if dot is None else "%0.0f" % dot, bg))
-            if dot is None:
-                factor = min(4.0, max(1.5, fid.DOT_TARGET / max(peak, 1.0)))
-            elif dot >= fid.DOT_SATURATED:
-                if bg <= fid.BG_MAX:
-                    break
-                factor = max(0.25, 0.7 * fid.BG_MAX / max(bg, 1.0))
+            seen.add(exp)
+            # A saturated field must always drive exposure DOWN, even
+            # when the dot cannot be distinguished from the background.
+            limit = .9 * fid.BG_MAX / max(bg, 1.)
+            if bg > fid.BG_MAX:
+                factor = max(.25, limit)
             else:
-                factor = min(4.0, max(0.25, fid.DOT_TARGET / max(dot, 1.0)))
-                if bg > 0 and factor > 0.9 * fid.BG_MAX / bg:
-                    # Background limited: as bright as it can go
-                    factor = 0.9 * fid.BG_MAX / bg
-                    if abs(factor - 1.0) < 0.05:
-                        ctx.log("  background limits exposure: improve "
-                                "target contrast")
-                        break
+                if dot is not None and dot >= fid.DOT_MIN:
+                    best = exp
+                    if dot >= fid.DOT_SATURATED or limit < 1.10:
+                        return exp
+                if dot is None and peak - bg < 8 and exp >= start * 4:
+                    break
+                factor = min(4., limit, fid.DOT_TARGET / max(peak, 1.))
+                if dot is None and factor < 1:
+                    break
             new = int(round(_clamp(exp * factor, rng)))
-            if new == exp:
-                ctx.log("  exposure limit reached")
+            if new in seen or i + 1 == max_iter:
                 break
             ctx.set_exposure(new)
             exp = new
-        else:
-            ctx.log("  exposure did not converge")
-        return exp
+        chosen = best if best is not None else start
+        if exp != chosen:
+            ctx.set_exposure(chosen)
+        if best is None:
+            ctx.log("No usable dot exposure. Restored %s. Check illumination "
+                    "and target contrast." % start)
+        return best
 
     def auto_expose_features(self, ctx, max_iter=8):
         """
@@ -351,6 +355,22 @@ class FiducialCal(Calibration):
 
     def collect(self, ctx, ds, quality=Quality.QUICK):
         opts = self.option_values(ctx)
+        if not opts["auto_exposure"] or track.ctx_mode(ctx, self.name) != track.FIDUCIAL:
+            return self._collect(ctx, ds, quality, opts)
+        start = ctx.exposure()
+        auto = ctx.get_auto_exposure()
+        completed = False
+        try:
+            self._collect(ctx, ds, quality, opts)
+            completed = not ds.manifest.get("exposure_failed")
+        finally:
+            if not completed:
+                if start is not None:
+                    ctx.set_exposure(start)
+                if auto is not None:
+                    ctx.set_auto_exposure(auto)
+
+    def _collect(self, ctx, ds, quality, opts):
         mode = track.ctx_mode(ctx, self.name)
         expose = (self.auto_expose_features
                   if mode == track.FEATURES else self.auto_expose)
@@ -366,8 +386,13 @@ class FiducialCal(Calibration):
 
         if opts["auto_exposure"]:
             ctx.progress(0.1, "Auto exposure")
-            expose(ctx)
-        if opts["center"]:
+            tuned = expose(ctx)
+            if (mode == track.FIDUCIAL and tuned is None and
+                    ds.manifest["exposure_start"] is not None):
+                ds.manifest["exposure_failed"] = True
+                ctx.log("Skipping centering and focus without a usable dot")
+                self._settled_image(ctx)
+        if opts["center"] and not ds.manifest.get("exposure_failed"):
             if mode == track.FIDUCIAL:
                 ctx.progress(0.25, "Centering")
                 ds.manifest["centering"] = self.center(ctx)
@@ -378,7 +403,7 @@ class FiducialCal(Calibration):
                     ctx.origin = ctx.pos()
             else:
                 ctx.log("Stage features: nothing to center")
-        if opts["autofocus"]:
+        if opts["autofocus"] and not ds.manifest.get("exposure_failed"):
             if ctx.has_z():
                 ctx.progress(0.4, "Autofocus")
                 ctx.autofocus(block=True)
@@ -433,6 +458,10 @@ class FiducialCal(Calibration):
         im0, m0 = images[0], frames[0]
 
         issues = {}
+        if ds.manifest.get("exposure_failed"):
+            issues["exposure"] = fid.Issue(
+                "exposure", True, "Could not isolate a bright dot on a dark field",
+                "Original exposure restored. Check lighting and target contrast")
         for m in frames:
             for issue in m["issues"]:
                 issues.setdefault(issue.name, issue)

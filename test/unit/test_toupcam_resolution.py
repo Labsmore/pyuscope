@@ -45,6 +45,18 @@ SN = "TP2210101618037715CAC72D6E44CF4"
 
 
 class TestParse(unittest.TestCase):
+    def test_geometry_restore_does_not_trigger_white_balance(self):
+        from unittest.mock import Mock
+        from uscope.imager.plugins.gst_toupcamsrc.properties import TTProperties, PROP_DISP_AUTO_WB
+        props = TTProperties.__new__(TTProperties)
+        cache = {"disp": {PROP_DISP_AUTO_WB: False, "White balance (red)": -59}}
+        props.disp2prop = cache["disp"]
+        props.auto_exposure_disp_properties = lambda: []
+        props.disp_prop_write = Mock()
+        props.recover_video_crash(cache)
+        props.disp_prop_write.assert_called_once_with("White balance (red)", -59)
+        self.assertIn(PROP_DISP_AUTO_WB, cache["disp"])
+
     def test_parse(self):
         info = tres.parse_info(INFO)
         self.assertEqual(info["serial"], SN)

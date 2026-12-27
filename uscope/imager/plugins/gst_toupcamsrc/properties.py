@@ -82,6 +82,13 @@ class TTProperties(GstImagerProperties):
         if fmt:
             self.capture_format_changed(fmt)
 
+    def recover_video_crash(self, prop_cache):
+        # awb-rgb is a one-shot trigger, even writing False starts a new
+        # calibration. Restore RGB gains directly after a geometry change.
+        disp = dict(prop_cache["disp"])
+        disp.pop(PROP_DISP_AUTO_WB, None)
+        super().recover_video_crash(dict(prop_cache, disp=disp))
+
     def capture_format_changed(self, fmt):
         self.raw_mode = pixel_format.is_raw(fmt)
         self.update_wb_enabled()

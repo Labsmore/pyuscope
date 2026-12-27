@@ -33,7 +33,7 @@ from uscope.imager.image_sequence import CapturedImage
 from uscope.imager.imager import MockImager
 from uscope.joystick import Joystick
 from uscope.microscope import Microscope, MicroscopeStop
-from uscope.motion.grbl import (GRBL, GRBLSer, GrblAlarm, GrblError, GrblStats,
+from uscope.motion.grbl import (Estop, GrblHal, HomingFailed, GRBL, GRBLSer, GrblAlarm, GrblError, GrblStats,
                                 Timeout, LimitSwitchActive, settings_rates,
                                 settings_commands, check_rc_commands)
 from uscope.motion.hal import (AxisExceeded, MotionAlarm, MotionCritical,
@@ -1071,6 +1071,9 @@ class FakeSerial:
         self.timeout = 0.05
         self.tx = []
 
+    def close(self):
+        pass
+
     def readline(self):
         if self.lines:
             return self.lines.pop(0)
@@ -1137,6 +1140,56 @@ class GrblProtocolTestCase(unittest.TestCase):
     def test_homing_keeps_alarm_line(self):
         gs = self.make_gs(["ALARM:9", "ok"])
         self.assertEqual(gs.txrxs("$H", trim_data=False), ["ALARM:9"])
+
+    def test_home_contact_then_idle(self):
+        gs = self.make_gs(["<Home|MPos:0,0,0|Pn:Z>", "ok", "<Idle|MPos:0,0,0>"])
+        gs.h()
+        self.assertEqual(gs.serial.tx, [b"$H\r", b"?"])
+
+    def test_home_fault_keeps_code(self):
+        for lines in (["ALARM:9", "ok", "Grbl 1.1h", "[MSG:Check Limits]"],
+                      ["ALARM:9", "[MSG:Check Limits]", "ok"],
+                      ["[MSG:Check Limits]", "ALARM:9", "ok"]):
+            gs = self.make_gs(lines + ["<Alarm|MPos:-720,-720,-48|Pn:X>"])
+            with self.assertRaisesRegex(HomingFailed, "ALARM:9.*Could not find.*Pn:X"):
+                gs.h()
+            self.assertEqual(gs.serial.tx, [b"$H\r", b"?"])
+
+    def test_home_no_retry_or_homed_flag(self):
+        hal = mock.Mock()
+        hal._home_with_progress.side_effect = HomingFailed("ALARM:8")
+        with self.assertRaisesRegex(HomingFailed, "ALARM:8"):
+            GrblHal.home(hal, force=True)
+        hal._home_with_progress.assert_called_once()
+        hal.set_is_homed.assert_not_called()
+
+    def test_home_requires_clear_idle(self):
+        for status in ("Alarm", "Home", "Idle|Pn:X", "Idle|Pn:YZ"):
+            gs = self.make_gs(["ok", f"<{status}|MPos:0,0,0>"])
+            with self.assertRaises(HomingFailed):
+                gs.h()
+
+    def test_home_late_alarm_and_restart(self):
+        for line in ("ALARM:8", "Grbl 1.1h"):
+            gs = self.make_gs(["ok", line, "<Idle|MPos:0,0,0>"])
+            with self.assertRaises(HomingFailed):
+                gs.h()
+
+    def test_home_x_limit_preflight(self):
+        gs = self.make_gs(["<Alarm|MPos:0,0,0|Pn:X>"])
+        hal = mock.Mock(grbl=GRBL(gs=gs, probe=False))
+        with self.assertRaisesRegex(LimitSwitchActive, "Pn:X"):
+            GrblHal.assert_not_limit_switch(hal)
+        self.assertEqual(gs.serial.tx, [b"?"])
+
+    def test_home_messages(self):
+        gs = self.make_gs(["[MSG:Check Limits]", "ok", "<Alarm|MPos:0,0,0>"])
+        with self.assertRaises(LimitSwitchActive):
+            gs.h()
+        gs = self.make_gs(["[MSG:Estop is activated!]", "ALARM:9",
+                           "[MSG:Check Limits]", "ok"])
+        with self.assertRaisesRegex(Estop, "Emergency stop"):
+            gs.h()
 
     def test_recover_limit_switch_is_not_critical(self):
         """Regression: limit switch message during recovery killed the GUI"""

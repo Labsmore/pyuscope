@@ -34,7 +34,7 @@ class Timeout(GrblException):
     pass
 
 
-class HomingFailed(GrblException):
+class HomingFailed(GrblException, MotionAlarm):
     pass
 
 
@@ -85,6 +85,20 @@ def alarm_msg_exception(s):
         return GrblAlarm(
             "Controller halted (ex: hard limit) and needs a reset")
     return None
+
+
+def homing_alarm(line, previous):
+    """Keep the first numbered fault across reset messages. Estop wins."""
+    message = alarm_msg_exception(line)
+    if type(message) is Estop:
+        return message
+    if previous is not None and not isinstance(previous, LimitSwitchActive):
+        return previous
+    if line.startswith("ALARM:"):
+        return HomingFailed(alarm_line_str(line))
+    if line.startswith("Grbl "):
+        return previous or HomingFailed("Controller restarted during homing")
+    return previous or message
 
 
 def default_port():
@@ -796,17 +810,25 @@ class GRBLSer:
         ret = []
         # Raised once the response completes so the next command starts in sync
         alarm = None
+        homing = out == "$H" and trim_data
         tstart = time.time()
         while True:
             if time.time() - tstart > timeout:
                 self.stats.inc("timeouts")
                 self.stats.event("timeout", command=out)
+                if homing and alarm:
+                    raise alarm
                 raise Timeout(f"Timed out after {timeout} sec")
             l = self.readline().strip()
             self.verbose and print("rx '%s'" % (l, ))
             if not l:
                 continue
-            elif l == "ok":
+            if homing:
+                print(f"GRBL homing received {l!r}")
+                if l.startswith("Grbl "):
+                    alarm = homing_alarm(l, alarm)
+                    continue
+            if l == "ok":
                 self.stats.inc("oks")
                 self.stats.rx("command", time.time() - tstart)
                 if alarm:
@@ -818,9 +840,11 @@ class GRBLSer:
                     raise alarm
                 raise GrblError(l)
             elif self.async_line(l):
+                if homing:
+                    alarm = homing_alarm(l, alarm)
+                    continue
                 alarm = alarm_msg_exception(l) or alarm
                 if l.startswith("ALARM:"):
-                    # Raw callers want it (ex: h() detects failed homing)
                     if not trim_data:
                         ret.append(l)
                     elif not alarm:
@@ -944,7 +968,7 @@ class GRBLSer:
         """
         return self.txrxs("$#", timeout=max(self.ser_timeout, LONG_TIMEOUT))
 
-    def question(self):
+    def question(self, pending=None):
         """
         <Idle|MPos:0.000,0.000,0.000|FS:0,0|WCO:0.000,0.000,0.000>
         <Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>
@@ -958,7 +982,11 @@ class GRBLSer:
             # Skip blank lines (ex: stray newline before the status report)
             # and unsolicited messages (ex: ALARM:1 right after a limit trip)
             # The status report itself still says Alarm
-            if l and not self.async_line(l):
+            if l and (self.async_line(l) or
+                      (pending is not None and l.startswith("Grbl "))):
+                if pending is not None:
+                    pending.append(l)
+            elif l:
                 if not (l[0] == "<" and l[-1] == ">"):
                     # trim_status_line rejects it below
                     self.stats.inc("garbled_status_lines")
@@ -985,34 +1013,40 @@ class GRBLSer:
         return self.txrx("$G")
 
     def h(self, timeout=None):
-        """
-        2023-09-04
-        timeout was 120, but now that it homes in one pass needs to be longer
-        Move to 180
-
-        run homing cycle
-        Can take a long time, easily 85 seconds
-        Doesn't seem to be a way to get status while its running
-        
-        From homed positioned it took about 85 seconds to re-home
-        
-        from really far on z
-        actually crashed and rebooted...
-        10 or 15 sec
-        output
-            ALARM:9
-            ok
-            
-            Grbl 1.1h ['$' for help]
-            [MSG:'$H'|'$X' to unlock]
-        """
+        """GRBL can acknowledge a failed $H with ALARM:n followed by ok."""
         if timeout is None:
             timeout = 240
+        failure = None
+        try:
+            self.txrxs("$H", timeout=timeout)
+        except (HomingFailed, LimitSwitchActive) as e:
+            failure = e
 
-        lines = self.txrxs("$H", trim_data=False, timeout=timeout)
-        for line in lines:
-            if line.find("ALARM") >= 0:
-                raise HomingFailed()
+        # LIP-X1 can send its restart banner and Check Limits *after* ok.
+        # Record those with this home, never against the next command.
+        pending = []
+        try:
+            status = self.question(pending=pending)
+        except Exception as e:
+            if failure:
+                raise HomingFailed(f"{failure}. Status unavailable: {e}") from e
+            raise HomingFailed(f"Could not verify homing: {e}") from e
+        finally:
+            for line in pending:
+                print(f"GRBL homing received {line!r}")
+        print(f"GRBL post-home status: {status}")
+        for line in pending:
+            failure = homing_alarm(line, failure)
+        if type(failure) is Estop:
+            raise failure
+        fields = status.split("|")
+        pins = next((f for f in fields if f.startswith("Pn:")), "Pn:none")
+        if failure or fields[0] != "Idle" or any(c in pins[3:] for c in "XYZ"):
+            reason = failure or "Unexpected status after homing"
+            msg = f"{reason}. Controller state {fields[0]}, {pins}"
+            if isinstance(failure, LimitSwitchActive):
+                raise LimitSwitchActive(msg)
+            raise HomingFailed(msg)
 
     def i(self):
         """
@@ -1547,13 +1581,16 @@ class GRBL:
         """Return current absolute machine position (as opposed to WCS)"""
         return self.qstatus()["MPos"]
 
-    def limit_switch_triggered(self):
+    def active_limit_pins(self):
         # https://github.com/Labsmore/pyuscope/issues/297
         # Some X1s report Y some report Z but we don't know why
         # TODO: look into GRBL code to see if more info
         # Several pins can be reported at once (ex: Pn:XY)
         pins = self.qstatus().get("Pn", "")
-        return "Y" in pins or "Z" in pins
+        return "".join(pin for pin in pins if pin in "XYZ")
+
+    def limit_switch_triggered(self):
+        return bool(self.active_limit_pins())
 
     def check_cancel(self):
         """Raise (ex: MicroscopeStop) if the motion in progress was cancelled"""
@@ -2167,8 +2204,9 @@ class GrblHal(MotionHAL):
     def assert_not_limit_switch(self):
         # X1 doesn't spam limit switch trip estop
         # Need to manually check for it
-        if self.grbl.limit_switch_triggered():
-            raise LimitSwitchActive(LIMIT_SWITCH_MSG)
+        pins = self.grbl.active_limit_pins()
+        if pins:
+            raise LimitSwitchActive(f"Active limit input Pn:{pins}. {LIMIT_SWITCH_MSG}")
 
     def can_home(self):
         return self.microscope.usc.motion.limit_switches() != False
@@ -2240,24 +2278,19 @@ class GrblHal(MotionHAL):
             self.ask_home()
 
         tstart = time.time()
-        # TLDR: gearbox means we need ot home several times
-        # 2023-04-19: required 7 cycles in worst case...hmm add more wiggle room for now
-        # related to 8/5 adjustment?
-        # 2023-09-17: all systems should do proper homing now
-        # maybe keep one retry in here
-        for homing_try in range(2):
-            print("Sending home command %u" % (homing_try + 1, ))
-            try:
-                max_home_time = self.microscope.usc.motion.j.get(
-                    "max_home_time", 180)
-                self._home_with_progress(max_home_time)
-                break
-            except HomingFailed:
-                print("Homing timed out, nudging again")
-                self.grbl.stats.inc("homing_failures")
-                self.grbl.stats.event("homing_failure", attempt=homing_try + 1)
-        else:
-            raise HomingFailed("Failed to home despite several attempts :(")
+        # A failed $H can be followed by a reboot and delayed Check Limits
+        # message. Never launch another cycle on an unknown switch state.
+        print("Sending home command")
+        max_home_time = self.microscope.usc.motion.j.get("max_home_time", 180)
+        try:
+            self._home_with_progress(max_home_time)
+        except Exception as e:
+            elapsed = time.time() - tstart
+            print(f"Homing failed after {elapsed:.1f} sec: {exc_str(e)}")
+            self.grbl.stats.inc("homing_failures")
+            self.grbl.stats.event("homing_failure", error=exc_str(e),
+                                  elapsed=elapsed)
+            raise
         deltat = time.time() - tstart
         print("Homing successful after %0.1f sec. Ready to use!" % (deltat, ))
         self.set_is_homed()

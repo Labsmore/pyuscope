@@ -14,7 +14,7 @@ from uscope.operations import ALL, OperationBusy, Operations
 from uscope.scan_runner import ScanRunner
 from uscope.kinematics import Kinematics
 from uscope.motion.hal import HomingAborted
-from uscope.motion.grbl import LimitSwitchActive, Estop
+from uscope.motion.grbl import Estop, HomingFailed
 from uscope.imager.camera_check import CameraNotFound
 from uscope.imager.geometry import SessionGeometry
 from uscope.subsystem import Subsystem
@@ -330,17 +330,9 @@ class ArgusCommon(QObject, SessionGeometry):
                                          configure=False,
                                          name=microscope_name)
         # vm1 GRBL is queried during auto config
-        except Estop:
-            QMessageBox.critical(
-                None, "Error",
-                "Emergency stop is activated. Check estop button and/or power supply and then re-home",
-                QMessageBox.Ok, QMessageBox.Ok)
-            raise
-        except LimitSwitchActive:
-            QMessageBox.critical(
-                None, "Error",
-                "Limit switch tripped. Manually move away from limit switches and then re-home",
-                QMessageBox.Ok, QMessageBox.Ok)
+        except Estop as e:
+            QMessageBox.critical(None, "Error", str(e), QMessageBox.Ok,
+                                 QMessageBox.Ok)
             raise
         # As early as possible to catch startup messages
         self.log_widget = LogWidget(self)
@@ -479,17 +471,9 @@ class ArgusCommon(QObject, SessionGeometry):
         self.microscope.imager = self.imager
         try:
             self.microscope.configure()
-        except LimitSwitchActive:
-            QMessageBox.critical(
-                None, "Error",
-                "Limit switch tripped. Manually move away from limit switches and then re-home",
-                QMessageBox.Ok, QMessageBox.Ok)
-            raise
-        except Estop:
-            QMessageBox.critical(
-                None, "Error",
-                "Emergency stop is activated. Check estop button and/or power supply and then re-home",
-                QMessageBox.Ok, QMessageBox.Ok)
+        except (Estop, HomingFailed) as e:
+            QMessageBox.critical(None, "Error", str(e), QMessageBox.Ok,
+                                 QMessageBox.Ok)
             raise
 
         self.motion_thread.start()

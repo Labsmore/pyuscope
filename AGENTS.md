@@ -4,6 +4,14 @@
 * Never modify VERSION.md unless explicitly requested
 * When committing changes, split them into smaller, logically related commits where possible.
 
+## Repository-wide data storage
+
+These rules apply to every workflow and every type of output.
+
+* Store experimental data in `archive/`. Keep experiments out of `data/`.
+* Store production data in `data/` or its configured equivalent. Never save
+  production data to `archive/`.
+
 ## Experimental investigations
 
 When asked to conduct an experimental investigation, pursue comprehensive

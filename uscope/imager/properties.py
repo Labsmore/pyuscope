@@ -514,6 +514,10 @@ class ImagerProperties:
                 disp_name: self.disp_cache[disp_name]
                 for disp_name in disp_names if disp_name in self.disp_cache
             }
+        self.cal_save_user_values(vals)
+
+    def cal_save_user_values(self, vals):
+        """Merge only explicit user edits, independent of later camera state."""
         if not vals:
             return
         self.microscope.usc.imager.cal_update_data(source=self.source_name(),

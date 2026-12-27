@@ -9,6 +9,7 @@ import math
 from uscope.cal.analysis.color import effective_gains
 from uscope.cal.params import SoftwareGainParam
 from uscope.cal.store import CalEntry
+from uscope.operations import IMAGER, OperationBusy
 
 from PyQt5 import Qt
 from PyQt5.QtGui import *
@@ -37,7 +38,7 @@ class ICSDisplayer:
         if not self.cs.model.is_gui_driven(self.disp_name()):
             return
         self.cs.model.disp_prop_write(self.disp_name(), val)
-        self.cs.user_changed(self.disp_name())
+        self.cs.user_changed(self.disp_name(), val)
 
     def set_value(self, val):
         if val is None:
@@ -302,9 +303,11 @@ class ImagerControlScroll(QScrollArea):
         self.first_update = True
         self.disp2element = {}
         self.update_timer = None
-        # disp names the user changed since the last autosave
-        self.autosave_pending = set()
-        self.autosave_timer = QTimer()
+        # Snapshot edits at the user action. A script or camera readback may
+        # replace the live property cache before the timer fires.
+        self.autosave_pending = {}
+        self.last_exposure = None
+        self.autosave_timer = QTimer(self)
         self.autosave_timer.setSingleShot(True)
         self.autosave_timer.timeout.connect(self.autosave)
 
@@ -358,22 +361,68 @@ class ImagerControlScroll(QScrollArea):
         if element:
             element.setEnabled(val)
 
-    def user_changed(self, disp_name):
-        self.autosave_pending.add(disp_name)
+    def exposure_settings(self):
+        """Snapshot mode and manual settings together. Ignore auto readback."""
+        current = self.model.get_disp_properties_ts()
+        auto = self.model.auto_exposure_disp_properties()
+        keys = list(auto)
+        if not any(current.get(k) for k in auto):
+            exposure = self.model.get_exposure_disp_property()
+            keys.extend(name for name, prop in self.model.disp2prop.items()
+                        if not prop.get("ro") and
+                        (name == exposure or prop.get("units") == "gain_percent"
+                         or name.lower() == "gain"))
+        return {k: current[k] for k in keys if current.get(k) is not None}
+
+    def queue_exposure(self):
+        # The same camera model backs sliders, calibration and scripting.
+        # Don't checkpoint temporary overrides while a job owns the imager.
+        if self.last_exposure is None or self.ac.busy_message():
+            return
+        try:
+            self.ac.operations.check(resources={IMAGER})
+        except OperationBusy:
+            return
+        current = self.exposure_settings()
+        if current != self.last_exposure:
+            self.last_exposure = current
+            self.autosave_pending.update(current)
+
+    def user_changed(self, disp_name, value):
+        self.autosave_pending[disp_name] = value
         self.autosave_timer.start(self.AUTOSAVE_MS)
 
     def autosave(self):
-        disp_names = self.autosave_pending
-        self.autosave_pending = set()
+        self.autosave_timer.stop()
+        self.queue_exposure()
+        if not self.autosave_pending:
+            return
         try:
-            self.model.cal_save_user(disp_names)
+            self.model.cal_save_user_values(dict(self.autosave_pending))
         except Exception as e:
+            # Keep pending values for the next periodic flush.
             self.ac.log("WARNING: failed to save imager settings: %s" % (e, ))
+        else:
+            self.autosave_pending.clear()
+
+    def flush_user_settings(self):
+        """Called from the periodic Argus cache save and before shutdown."""
+        self.autosave()
+        if hasattr(self, "gain_slider") and self.gain_slider.slider.isSliderDown():
+            self.save_gain()
+
+    def load_initial_settings(self):
+        # Preserve changes made immediately after opening the controls.
+        self.autosave()
+        if not self.autosave_pending:
+            self.model.cal_load()
+        self.last_exposure = self.exposure_settings()
 
     def microscope_default(self):
         self.autosave_timer.stop()
-        self.autosave_pending = set()
+        self.autosave_pending.clear()
         self.model.cal_reset_user()
+        self.last_exposure = self.exposure_settings()
 
     def buttonLayout(self):
         layout = QHBoxLayout()
@@ -542,7 +591,7 @@ class ImagerControlScroll(QScrollArea):
         # Then read cal after a few polls at 500 ms
         self.update_timer.start(200)
         # Doesn't load reliably, add a delay
-        QTimer.singleShot(500, self.model.cal_load)
+        QTimer.singleShot(500, self.load_initial_settings)
 
     def enable_user_controls(self, enabled):
         """

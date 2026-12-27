@@ -494,6 +494,73 @@ class TestArgusGui(unittest.TestCase):
             self.assertIsNotNone(self.mw.get_tab(name), name)
         self.assertIsNone(self.mw.get_tab("nonexistent"))
 
+    def test_imager_idle_exposure(self):
+        from uscope.operations import IMAGER
+        ac = self.mw.ac
+        controls = ac.control_scroll
+        model = controls.model
+        original = model.get_disp_properties()
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                ac.usc.imager, "cal_fn_data",
+                return_value=os.path.join(folder, "imager_calibration.j5")):
+            try:
+                controls.load_initial_settings()
+                # Model writes from any tab, without a slider event.
+                model.set_disp_properties({"auto_exposure": False,
+                                           "auto_exposure_sw": False,
+                                           "exposure": 73698})
+                self.mw.cache_save()
+                saved = ac.usc.imager.cal_load()
+                self.assertFalse(saved["auto_exposure"])
+                self.assertEqual(saved["exposure"], 73698)
+                with ac.operations.reserve("temporary", "Metering", resources={IMAGER}):
+                    model.set_exposure(12000)
+                    self.mw.cache_save()
+                    self.assertEqual(ac.usc.imager.cal_load(), saved)
+                    model.set_exposure(73698)
+                with patch.object(model, "cal_save_user_values") as write:
+                    self.mw.cache_save()
+                    write.assert_not_called()
+                model.set_exposure(78000)
+                controls.flush_user_settings()
+                model.set_exposure(30000)
+                model.cal_load()
+                self.assertEqual(model.get_exposure(), 78000)
+                model.set_disp_properties({"auto_exposure": True})
+                self.mw.cache_save()
+                model.set_exposure(45000)
+                self.mw.cache_save()
+                saved = ac.usc.imager.cal_load()
+                self.assertTrue(saved["auto_exposure"])
+                self.assertEqual(saved["exposure"], 78000)
+            finally:
+                model.set_disp_properties({k: original[k] for k in
+                                           ("auto_exposure", "auto_exposure_sw", "exposure")})
+                controls.last_exposure = controls.exposure_settings()
+
+    def test_imager_user_flush(self):
+        controls = self.mw.ac.control_scroll
+        model = controls.model
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                self.mw.ac.usc.imager, "cal_fn_data",
+                return_value=os.path.join(folder, "imager_calibration.j5")):
+            controls.user_changed("Brightness", 17)
+            controls.user_changed("Gain", 123)
+            self.mw.cache_save()
+            self.assertFalse(controls.autosave_pending)
+            self.assertFalse(controls.autosave_timer.isActive())
+            controls.user_changed("Brightness", 19)
+            with patch.object(model, "cal_save_user_values", side_effect=OSError):
+                controls.autosave()
+            self.assertEqual(controls.autosave_pending, {"Brightness": 19})
+            controls.autosave()
+            saved = self.mw.ac.usc.imager.cal_load()
+            self.assertEqual(saved["Brightness"], 19)
+            self.assertEqual(saved["Gain"], 123)
+            with patch.object(model, "set_disp_properties") as restore:
+                model.cal_load()
+                restore.assert_called_once_with(saved)
+
     def test_white_balance_actions(self):
         page = self.mw.get_tab("Calibrate").pages["white_balance"]
         self.assertEqual([b.text() for b in page.run_pbs],
@@ -589,6 +656,8 @@ class TestArgusGui(unittest.TestCase):
                 slider.setValue(10000)
                 self.assertEqual(ac.vidpip.live_wb_gains, [20, 10, 5])
                 self.assertEqual(ac.usc.imager.software_gain(), 2.5)
+                self.mw.cache_save()
+                self.assertEqual(ac.usc.imager.software_gain(), 10.)
                 slider.slider.setSliderDown(False)
                 self.assertEqual(ac.usc.imager.software_gain(), 10.)
                 store.set(CalEntry(key=key, value=1.5))

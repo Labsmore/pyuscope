@@ -721,6 +721,7 @@ class ArgusCommon(QObject, SessionGeometry):
 
     # TODO: refactor these into subsystem interface
     def cache_sn_save(self, cachej):
+        self.control_scroll.flush_user_settings()
         self.microscope.cache_sn_save(cachej)
         imagerj = cachej.setdefault("imager", {})
         # Only persist an explicit override so that microscope.j5 changes

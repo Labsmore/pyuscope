@@ -407,7 +407,7 @@ class BacklashMM(MotionModifier):
     def move_absolute_pre(self, pos, options={}):
         if self.recursing:
             return
-        if options.get("continuous_sweep"):
+        if options.get("continuous_sweep") or options.get("backlash") is False:
             # An overshoot and return would put reversed motion in the
             # frame stream. The next ordinary move must take up backlash.
             self.pending_compensation = {}

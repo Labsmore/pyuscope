@@ -75,6 +75,24 @@ class TestCommon(unittest.TestCase):
 
 class MotionHALTestCase(TestCommon):
 
+    def test_direct_sweep(self):
+        motion = self.configure_mock(self.make_microscope(),
+                                     backlash=dict(x=.1, y=.1, z=.1),
+                                     backlash_compensation={"z": -1},
+                                     soft_limits={"z": (0., 10.)})
+        moves = []
+        original = motion._move_absolute
+        def record(pos):
+            moves.append(pos["z"])
+            return original(pos)
+        motion._move_absolute = record
+        motion.move_absolute({"z": 1.}, {"backlash": False})
+        self.assertEqual(moves, [1.])
+        with self.assertRaises(AxisExceeded):
+            motion.move_absolute({"z": 11.}, {"backlash": False})
+        motion.move_absolute({"z": 2.})
+        self.assertEqual(moves, [1., 2.1, 2.])
+
     def test_backlash_recursing_reset(self):
         """A failed compensation move must not disable compensation"""
         microscope = self.make_microscope()

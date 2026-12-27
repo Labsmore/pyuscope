@@ -1800,6 +1800,9 @@ class CalRunWidget(QWidget):
         """What calibration values are used for right now"""
         microscope = self.ac.microscope
         ret = {}
+        if self.name == "pushbroom":
+            from uscope.cal.pushbroom import active_encoding
+            ret["encoding"] = active_encoding(self.ac)
         try:
             ret["objective"] = microscope.objective_state.name()
             ret["objectives"] = microscope.objective_state.names()

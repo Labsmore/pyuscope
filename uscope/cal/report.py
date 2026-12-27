@@ -55,6 +55,9 @@ def write_report(session, path=None):
             lines.append("%s: %s  %s" %
                          (title, "PASS" if result.ok else "FAIL",
                           result.message or ""))
+            if result.extra.get("report_lines"):
+                lines.extend("    " + line for line in result.extra["report_lines"])
+                continue
             for k, v in result.values.items():
                 if isinstance(v, float):
                     lines.append("    %s: %0.6g" % (k, v))

@@ -20,7 +20,7 @@ from uscope import version
 SCHEMA_VERSION = 1
 
 # Keys used for scope matching, in increasing specificity
-SCOPE_FIELDS = ("axis", "objective", "pixel_format", "wh", "gain")
+SCOPE_FIELDS = ("axis", "objective", "pixel_format", "wh", "gain", "encoding")
 
 
 def _cal_store(microscope):

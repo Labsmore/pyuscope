@@ -4,6 +4,7 @@ _REGISTRY = None
 
 
 def _build():
+    from uscope.cal.calibrations.pushbroom import PushbroomCal
     from uscope.cal.calibrations.fiducial import FiducialCal
     from uscope.cal.calibrations.scale import ScaleCal
     from uscope.cal.calibrations.backlash_xy import BacklashXYCal
@@ -21,6 +22,7 @@ def _build():
     cals = [
         FiducialCal(),
         ScaleCal(),
+        PushbroomCal(),
         BacklashXYCal(),
         RepeatXYCal(),
         DarkFrameCal(),

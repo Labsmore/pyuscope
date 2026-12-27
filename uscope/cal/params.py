@@ -460,6 +460,20 @@ class IlluminationParam(InfoParam):
     help = "Per pixel gain map. Measured by Flat field."
 
 
+class PushbroomParam(InfoParam):
+    key = "imager.pushbroom"
+    group = "Imager"
+    title = "Pushbroom performance"
+    help = "MR400 motion measurements and five automatic sweep presets."
+
+    def format(self, value):
+        if not value:
+            return ""
+        mode = value["modes"][2]
+        return "%s, balanced %s %g fields/s" % (
+            value["sensor"]["kind"], mode["axis"].upper(), mode["fovs"])
+
+
 class TargetParam(InfoParam):
     key = cal_target.KEY
     title = "Calibration target"
@@ -477,6 +491,7 @@ PARAMS = [
     WhiteBalanceParam(),
     SoftwareGainParam(),
     ResponseParam(),
+    PushbroomParam(),
     DarkParam(),
     IlluminationParam(),
     TargetParam(),

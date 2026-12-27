@@ -160,6 +160,12 @@ class EvalRun:
         if not basename.endswith(IMAGE_EXT):
             basename += IMAGE_EXT
         fn = os.path.join(self.images_dir, basename)
+        if (captured is not None and captured.data is None
+                and captured.exif_bytes is None and captured.image.mode in ("RGB", "L")):
+            # At 10 MP, OpenCV's default lossless PNG writer is much faster
+            # than Pillow. Keep native depth and EXIF on the normal save path.
+            array = np.asarray(captured.image)
+            captured = None
         if captured is not None:
             captured.save(fn)
         elif image is not None:

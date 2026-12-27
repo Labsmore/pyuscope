@@ -44,7 +44,8 @@ class TestSuite(unittest.TestCase):
                     archive_directory(root)
             self.assertEqual(archive.read_bytes(), before)
             self.assertEqual(set(Path(folder).iterdir()), {root, archive})
-            archive_directory(root)
+            with patch("shutil.which", return_value=None):
+                archive_directory(root)
             self.assert_archive(root)
 
     def test_archive_failure_preserves_successful_report(self):

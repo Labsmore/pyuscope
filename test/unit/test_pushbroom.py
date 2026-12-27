@@ -127,8 +127,12 @@ class FakeMotionThread:
                       block=False,
                       callback=None,
                       done=None,
-                      velocity=None):
-        self.queue.put((lambda: self.move(pos, velocity), callback, done))
+                      velocity=None,
+                      continuous_sweep=False):
+        if continuous_sweep:
+            self.queue.put((lambda: self.leg(pos, velocity), callback, done))
+        else:
+            self.queue.put((lambda: self.move(pos, velocity), callback, done))
 
     def halt_move(self, block=False, callback=None, done=None):
         self.halting = True
@@ -346,6 +350,35 @@ class TestHelpers(unittest.TestCase):
 
 
 class TestPanorama(unittest.TestCase):
+    def test_sweep_backlash(self):
+        from uscope.motion.hal import BacklashMM
+        modifier = BacklashMM.__new__(BacklashMM)
+        modifier.recursing = False
+        modifier.compensated = dict(x=True, y=True)
+        modifier.move_absolute_pre({"y": 1}, {"continuous_sweep": True})
+        modifier.move_absolute_post(True)
+        self.assertEqual(modifier.compensated, dict(x=True, y=False))
+
+    def test_seam_motion(self):
+        from uscope.planner.pushbroom import refine_positions, seam_shift
+        world = np.random.default_rng(53).integers(0, 256, (310, 620, 3),
+                                                   dtype=np.uint8)
+        a, b = world[:300, :512], world[3:303, 50:562]
+        for sign, first, second in [(1, a, b), (-1, b, a)]:
+            shift = seam_shift(first[:, :, 0], second[:, :, 0], 47 * sign)
+            np.testing.assert_allclose(shift, [50 * sign, 3 * sign], atol=.1)
+        xs = [0., 50.]
+        proxy = [(0, a), (1, b)]
+        centers, offsets = refine_positions(proxy, dict(start=0, end=50), 512, xs)
+        np.testing.assert_allclose(centers, xs)
+        np.testing.assert_allclose(offsets, [-1.5, 1.5], atol=.1)
+        # Reject a convincing match that disagrees with the stage.
+        self.assertEqual(refine_positions(proxy, dict(start=0, end=40), 512,
+                                          [0., 40.]), ([0., 40.], []))
+        for gray in (np.zeros((300, 512), np.uint8),
+                     np.tile(a[:300, :8, 0], (1, 64))):
+            self.assertIsNone(seam_shift(gray, gray, 48))
+
     def test_retile(self):
         from uscope.planner.pushbroom import render
         from uscope.imager.image_sequence import CapturedImage
@@ -365,6 +398,99 @@ class TestPanorama(unittest.TestCase):
                                               world[:, n*55:n*55+100])
         with self.assertRaisesRegex(ValueError, "Gap"):
             list(render(frames[::11], xs[::11], row, tiles, 1))
+
+    def test_vertical_retile(self):
+        from uscope.planner.pushbroom import render
+        from uscope.imager.image_sequence import CapturedImage
+        world = np.random.default_rng(33).integers(0, 256, (192, 128, 3),
+                                                   dtype=np.uint8)
+        for direction in (1, -1):
+            ys = list(range(0, 121, 12))[::direction]
+            frames = [(t, CapturedImage(Image.fromarray(world[120-y:192-y])))
+                      for t, y in enumerate(ys)]
+            row = dict(start=ys[0], end=ys[-1], axis="y", x=2)
+            tiles = [(dict(x=2, y=y), None, None) for y in (120, 60, 0)]
+            fitted = [ys[0] - direction * 2.2, *ys[1:-1],
+                      ys[-1] - direction * 1.7]
+            images = list(render(frames, fitted, row, tiles, 72))
+            for i, cap in enumerate(images):
+                np.testing.assert_array_equal(np.asarray(cap.image),
+                                              world[i*60:i*60+72])
+
+    def test_readout(self):
+        from uscope.planner.pushbroom import corrected_strip
+        # A ramp encodes the actual world X coordinate of each raw pixel
+        # in sweep coordinates. Undo shear for rows, stretch for columns.
+        y, x = np.mgrid[:120, :200]
+        for travel in (-12., 12.):
+            for axis in ("x", "y"):
+                phase = y / 120 - .5 if axis == "x" else .5 - x / 200
+                raw = np.clip(np.rint(x + travel * phase), 0, 255)
+                im = Image.fromarray(raw.astype(np.uint8)).convert("RGB")
+                fixed = corrected_strip(im, 50, 150, 0., 0., travel, axis)
+                np.testing.assert_allclose(np.asarray(fixed)[:, :, 0],
+                                           x[:, 50:150], atol=1)
+
+    def test_rectify_moving_previews(self):
+        from uscope.planner.pushbroom import readout_fractions, rectify_preview
+        times = [.5, 1., 1.5]
+        y = np.arange(200, dtype=np.float32)[:, None]
+        rgb = np.broadcast_to(y[:, :, None], (200, 30, 3))
+        for sign in [-1, 1]:
+            timeline = types.SimpleNamespace(ts=[0., 2.],
+                                             xys=[(0, 0), (0, 20*sign)])
+            fractions = readout_fractions([(t, None) for t in times],
+                                          timeline, .026, -.016, 1.)
+            np.testing.assert_allclose(fractions, [0, -.16*sign, 0])
+            raw = (rgb - 100) * (1 - fractions[1]) + 100
+            corrected = rectify_preview(raw, fractions[1])
+            np.testing.assert_allclose(corrected[24:-24], rgb[24:-24], atol=.05)
+
+            timeline.xys = [(0, 0), (20*sign, 0)]
+            fractions = readout_fractions([(t, None) for t in times],
+                                          timeline, .026, .016, 1., "x")
+            horizontal = rgb.transpose(1, 0, 2)
+            raw = (horizontal - 100) * (1 + fractions[1]) + 100
+            corrected = rectify_preview(raw, fractions[1], "x")
+            np.testing.assert_allclose(corrected[:, 24:-24],
+                                       horizontal[:, 24:-24], atol=.05)
+
+    def test_sensor_timing(self):
+        from uscope.config import USCImager
+        imager = types.SimpleNamespace(
+            j={}, raw_wh=lambda: (1280, 720), cropped_wh=lambda: (960, 540),
+            videoflip_method=lambda: "rotate-180")
+        read = USCImager.pushbroom_readout_ms
+        self.assertEqual(read(imager), 0.)
+        imager.j["rolling_shutter_ms"] = {"1280x720": 16}
+        self.assertEqual(read(imager), -12.)
+        imager.videoflip_method = lambda: None
+        self.assertEqual(read(imager), 12.)
+        imager.raw_wh = lambda: (1920, 1080)
+        self.assertEqual(read(imager), 0.)
+
+    def test_column_constraints(self):
+        from uscope.planner.pushbroom import validate
+        points = dict(ll=dict(x=1, y=1), ul=dict(x=1, y=5), lr=dict(x=4, y=1))
+        cfg = {"points-xy3p": {"corners": points}, "imager": {},
+               "pushbroom": {"axis": "y"}}
+        validate(cfg)
+        points["ul"]["z"] = 1
+        with self.assertRaisesRegex(ValueError, "LL and UL"):
+            validate(cfg)
+        del points["ul"]["z"]
+        points["ul"]["x"] = 2
+        with self.assertRaises(ValueError):
+            validate(cfg)
+        points["ul"]["x"] = 1
+        cfg["pushbroom"].update(fovs=12, bidirectional=True)
+        validate(cfg)
+        cfg["pushbroom"]["axis"] = "x"
+        with self.assertRaisesRegex(ValueError, "Y columns"):
+            validate(cfg)
+        cfg["pushbroom"]["axis"] = "z"
+        with self.assertRaisesRegex(ValueError, "axis"):
+            validate(cfg)
 
     def test_optical_check(self):
         from uscope.planner.pushbroom import optical_positions
@@ -430,6 +556,50 @@ class TestPanorama(unittest.TestCase):
         self.assertEqual(list(sweeper.capture([1, 2, 3])), [1, 2, 3])
         self.assertEqual(sweeper.args["velocity"], 2)
 
+    def test_masked_columns_and_long_rows(self):
+        from uscope.planner.pushbroom import PanoramaSweeper
+        sweep = PanoramaSweeper.__new__(PanoramaSweeper)
+        obj = types.SimpleNamespace
+        sweep.planner = obj(motion=obj(pos=lambda: {}))
+        sweep.size = (1280, 720)
+        sweep.readout = -.0156
+        sweep.limit = 100
+        sweep.extended = False
+        sweep.direction = -1
+        sweep.args = dict(x_view=1.)
+        chunks = []
+
+        def capture(tiles):
+            chunks.append([tile[2] for tile in tiles])
+            return [None] * len(tiles)
+
+        sweep.capture = capture
+        points = obj(gen_pos_ll_ul=lambda: iter(grid), itered_xy_points=0,
+                     filename_part=lambda c, r: str((c, r)))
+        sweep.axis = "y"
+        grid = [(dict(x=c, y=-r), None, (c, r)) for c, r in
+                [(1, 1), (2, 1), (3, 0), (2, 0), (1, 0), (0, 0)]]
+        list(sweep.iterate(points))
+        self.assertEqual(chunks, [[(0, 0)], [(1, 0), (1, 1)],
+                                  [(2, 0), (2, 1)], [(3, 0)]])
+        chunks.clear()
+        sweep.args["bidirectional"] = True
+        list(sweep.iterate(points))
+        self.assertEqual(chunks, [[(0, 0)], [(1, 1), (1, 0)],
+                                  [(2, 0), (2, 1)], [(3, 0)]])
+        chunks.clear()
+        sweep.axis = "x"
+        grid = [(dict(x=.75*c, y=0), None, (c, 0)) for c in range(13)]
+        list(sweep.iterate(points))
+        self.assertEqual([len(chunk) for chunk in chunks], [5, 5, 3])
+        self.assertEqual([c for chunk in chunks for c, _ in chunk],
+                         list(reversed(range(13))))
+
+        chunks.clear()
+        sweep.extended = True
+        list(sweep.iterate(points))
+        self.assertEqual([len(chunk) for chunk in chunks], [9, 4])
+
     def test_continuous(self):
         from uscope.planner.pushbroom import PanoramaSweeper
         from uscope.imager.image_sequence import CapturedImage
@@ -462,6 +632,19 @@ class TestPanorama(unittest.TestCase):
             np.asarray(out[0][1]["sweep_image"].image)[:, :48],
             np.asarray(out[1][1]["sweep_image"].image)[:, -48:])
         self.assertEqual(mt.motion.status_cbs, [])
+
+        planner.pc.j["pushbroom"].update(axis="y", bidirectional=True)
+        original = tiles
+        tiles = [(dict(x=2., y=y), None, (0, i))
+                 for i, y in enumerate((1.4, 1.9, 2.4))]
+        out = list(PanoramaSweeper(planner).iterate(points))
+        self.assertEqual([s["row"] for _, s in out], [2, 1, 0])
+        np.testing.assert_array_equal(
+            np.asarray(out[0][1]["sweep_image"].image)[-22:],
+            np.asarray(out[1][1]["sweep_image"].image)[:22])
+        self.assertEqual(mt.motion.status_cbs, [])
+        planner.pc.j["pushbroom"]["axis"] = "x"
+        tiles = original
 
         # Stop during motion, before the next tile can be produced.
         def cancel():

@@ -128,6 +128,35 @@ class USCImager:
     def processing_timeout(self):
         return self._processing_timeout
 
+    def pushbroom_axis(self):
+        return self.j.get("pushbroom_axis", "x")
+
+    def pushbroom_latency(self):
+        """Initial arrival lag for fitting moving previews, in seconds."""
+        w, h = self.raw_wh()
+        modes = self.j.get("pushbroom_latency_ms", {})
+        if f"{w}x{h}" in modes:
+            return .001 * float(modes[f"{w}x{h}"])
+        return self.frame_latency()
+
+    def pushbroom_readout_ms(self):
+        """Signed top-to-bottom readout time in the processed image.
+
+        Calibrate each sensor mode separately. A change in delivered FPS
+        alone does not establish sensor line timing.
+        """
+        modes = self.j.get("rolling_shutter_ms")
+        if not modes:
+            return 0.
+        w, h = self.raw_wh()
+        duration = float(modes.get(f"{w}x{h}", 0.))
+        flip = self.videoflip_method()
+        if flip in ("rotate-180", "vertical-flip"):
+            duration *= -1
+        elif flip not in (None, "none", "horizontal-flip"):
+            return 0.
+        return duration * self.cropped_wh()[1] / h
+
     def frame_latency(self):
         """
         Seconds from exposure until a frame reaches the capture sink

@@ -50,6 +50,12 @@ lip-m2 optics with lip-vm1 camera and motion
         },
 
         "videoflip_method": "rotate-180",
+        // HY-800B readout measured in motion against stationary images.
+        // Full raw frame, before rotation. Other modes are uncalibrated.
+        "rolling_shutter_ms": {"1280x720": 15.6, "1920x1080": 15.6},
+        // Arrival delay relative to GRBL feedback for moving frames.
+        "pushbroom_latency_ms": {"1280x720": 26, "1920x1080": 26},
+        "pushbroom_axis": "y",
     },
 
     "optics": {

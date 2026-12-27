@@ -136,6 +136,11 @@ def get_planner(microscope,
     motion = microscope.motion_ts()
     if "pushbroom" in pconfig:
         from uscope.planner.pushbroom import validate
+        sweep = pconfig["pushbroom"]
+        if "readout_ms" not in sweep:
+            readout = microscope.usc.imager.pushbroom_readout_ms()
+            if readout:
+                sweep["readout_ms"] = readout
         validate(pconfig, imager)
         if not any(k in pconfig for k in ("points-xy2p", "points-xy3p")):
             raise ValueError("Pushbroom requires a local XY panorama")

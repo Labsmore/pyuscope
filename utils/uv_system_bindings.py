@@ -5,6 +5,7 @@ import argparse
 import importlib.util
 import os
 import subprocess
+import sysconfig
 from pathlib import Path
 
 
@@ -29,11 +30,19 @@ def environment_site_packages(environment):
         [
             os.fspath(python),
             "-c",
-            "import sysconfig; print(sysconfig.get_path('purelib'))",
+            "import sysconfig; print(sysconfig.get_config_var('SOABI')); "
+            "print(sysconfig.get_path('purelib'))",
         ],
         text=True,
     )
-    return Path(output.strip())
+    abi, path = output.splitlines()
+    system_abi = sysconfig.get_config_var("SOABI")
+    if abi != system_abi:
+        raise SystemExit(
+            f"{python} uses {abi}, but system bindings require {system_abi}. "
+            "Create the environment with uv venv --python /usr/bin/python3."
+        )
+    return Path(path)
 
 
 def module_source(name):

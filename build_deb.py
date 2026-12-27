@@ -232,6 +232,8 @@ def main():
         run(
             "uv",
             "venv",
+            "--python",
+            "/usr/bin/python3",
             virtual_environment,
         )
         sync_environment = os.environ.copy()
@@ -242,6 +244,8 @@ def main():
         run(
             "uv",
             "sync",
+            "--python",
+            "/usr/bin/python3",
             "--frozen",
             "--no-install-project",
             "--no-install-package",

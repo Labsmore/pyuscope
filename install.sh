@@ -73,8 +73,9 @@ install_pyuscope() {
     fi
 
     # Reuse an existing .venv instead of prompting to replace it
-    "$UV" venv --allow-existing
-    "$UV" sync
+    # Native gi and Qt bindings must use the distribution Python ABI.
+    "$UV" venv --allow-existing --python /usr/bin/python3
+    "$UV" sync --python /usr/bin/python3
     /usr/bin/python3 utils/uv_system_bindings.py .venv
 }
 

@@ -384,11 +384,18 @@ class MotionThreadBase(CommandThreadBase):
                       block=False,
                       callback=None,
                       done=None,
-                      velocity=None):
+                      velocity=None,
+                      continuous_sweep=False):
         """
         velocity: mm / sec instead of the default move rate
+        continuous_sweep: finish without a backlash reversal
         """
-        args = (pos, ) if velocity is None else (pos, {"velocity": velocity})
+        options = {}
+        if velocity is not None:
+            options["velocity"] = velocity
+        if continuous_sweep:
+            options["continuous_sweep"] = True
+        args = (pos, options) if options else (pos, )
         self.command("move_absolute",
                      *args,
                      block=block,

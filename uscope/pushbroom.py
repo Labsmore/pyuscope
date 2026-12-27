@@ -173,11 +173,14 @@ class Sweeper:
         motion_thread = self.session.motion_thread
         done = threading.Event()
         result = []
+        options = {}
+        if self.args.get("bidirectional"):
+            options["continuous_sweep"] = True
         motion_thread.move_absolute(
             {axis: row["end"]},
             velocity=self.args["velocity"],
             callback=lambda _command, _args, ret: result.append(ret),
-            done=done)
+            done=done, **options)
         halted = None
         try:
             while not done.is_set() or (halted and not halted.is_set()):
@@ -242,7 +245,8 @@ class Sweeper:
             expected = [-(b - a) / mm_per_pix for a, b in zip(xs, xs[1:])]
             shifts = frame_shifts(grays,
                                   expected,
-                                  max_residual=MAX_RESIDUAL * width)
+                                  max_residual=MAX_RESIDUAL * width,
+                                  min_contrast=args.get("min_contrast"))
             fit = fit_latency(times,
                               shifts,
                               timeline,

@@ -3,6 +3,7 @@ The capture job (ScriptJob, Qt free): docs/objective_eval.md "Capture
 sequence". Runs in its own thread against the session's hardware API
 """
 
+from contextlib import ExitStack
 import time
 import traceback
 
@@ -117,6 +118,7 @@ class ObjectiveEvalJob(ScriptJob):
         self._frames_total = 1
         self._sign = {"x": None, "y": None}
         self._wh = None
+        self._expected_wh = None
 
     def log_main(self, msg):
         """Job log and the microscope (main window) log"""
@@ -150,13 +152,19 @@ class ObjectiveEvalJob(ScriptJob):
 
     def _frame(self):
         """(CapturedImage, numpy array at native depth)"""
-        cap = self.image_captured()
+        cap = self.image_captured(mode="raw" if self.config["unprocessed"]
+                                  else "processed")
         if cap.data is not None:
             arr = np.asarray(cap.data)
         else:
             arr = np.array(cap.image)
+        wh = (arr.shape[1], arr.shape[0])
+        if (self._expected_wh and wh != self._expected_wh) or (self._wh and wh != self._wh):
+            self._fail(f"Unexpected frame size {wh}, expected {self._expected_wh or self._wh}")
         if self._wh is None:
-            self._wh = (arr.shape[1], arr.shape[0])
+            self._wh = wh
+            if self.eval_run:
+                self.eval_run.manifest.setdefault("imager", {})["stored_wh"] = list(wh)
         return cap, arr
 
     def _hold_auto_exposure_off(self):
@@ -214,6 +222,10 @@ class ObjectiveEvalJob(ScriptJob):
             imager["software_gain"] = self.software_gain()
         except Exception:
             pass
+        camera = self.session.usc.imager
+        imager["native_pixel_pitch_um"] = camera.native_pixel_pitch_um()
+        imager["software_scalar"] = camera.scalar()
+        imager["capture_mode"] = ("raw" if self.config["unprocessed"] else "processed")
         meta["imager"] = imager
         motion = meta.get("motion") or {}
         try:
@@ -225,7 +237,11 @@ class ObjectiveEvalJob(ScriptJob):
 
     def _objective_config(self):
         try:
-            return self.get_objective_config() or {}
+            cfg = dict(self.get_objective_config() or {})
+            if self.config["unprocessed"] and cfg.get("um_per_pixel"):
+                # The normal objective scale is per processed output pixel.
+                cfg["um_per_pixel"] *= self.session.usc.imager.scalar()
+            return cfg
         except Exception:
             return {}
 
@@ -234,6 +250,31 @@ class ObjectiveEvalJob(ScriptJob):
     """
 
     def run_job(self):
+        try:
+            with ExitStack() as restore:
+                if self.config["unprocessed"]:
+                    imager = self.session.usc.imager
+                    sizes = self.imager_get_resolutions()
+                    if sizes and tuple(imager.raw_wh()) != tuple(sizes[0]):
+                        old = self.imager_get_resolution_selection()
+                        self.imager_set_resolution(sizes[0])
+                        restore.callback(self.imager_set_resolution, old)
+                    if imager.crop_tblr():
+                        self.imager_set_crop_enabled(False)
+                        restore.callback(self.imager_set_crop_enabled, True)
+                    self._expected_wh = tuple(imager.raw_wh())
+                    if imager.crop_tblr() or (sizes and self._expected_wh != tuple(sizes[0])):
+                        self._fail("Camera could not switch to the full sensor")
+                    self.log_main("Unprocessed full sensor %u × %u" % self._expected_wh)
+                restore.callback(self._restore_auto_exposure)
+                self._hold_auto_exposure_off()
+                self._acquire()
+        finally:
+            if self.eval_run:
+                from uscope.objective_eval.report import finish_report
+                finish_report(self.eval_run, self.log_main)
+
+    def _acquire(self):
         config = self.config
         objcfg = self._objective_config()
         identity = objective_identity(self.objective, objcfg)
@@ -265,7 +306,7 @@ class ObjectiveEvalJob(ScriptJob):
                 if config["z_step_um"] + 1e-6 < eps:
                     self._fail("Z step below stage increment (%.4g um)" % eps)
         if config["stationary"] or config["dot_mode"]:
-            meta["tracking_settle_s"] = TRACK_SETTLE_S
+            meta["tracking_settle_s"] = config.get("tracking_settle_s", TRACK_SETTLE_S)
         meta["objective"] = identity
         meta["slide"] = slide_meta(self.target, self.positions)
         meta["config"] = dict(config, autofocus=self.autofocus_enabled)
@@ -278,7 +319,6 @@ class ObjectiveEvalJob(ScriptJob):
         self._frames_done = 0
 
         try:
-            self._hold_auto_exposure_off()
             if config["stationary"]:
                 self._stationary()
             else:
@@ -307,10 +347,6 @@ class ObjectiveEvalJob(ScriptJob):
                                      seconds=time.time() - self.tstart)
                 self.eval_run.log("%s: %s" % (type(e).__name__, e))
             raise
-        finally:
-            self._restore_auto_exposure()
-            from uscope.objective_eval.report import finish_report
-            finish_report(self.eval_run, self.log_main)
 
     def stop_cleanup(self):
         # The STOP path must never issue a return move.
@@ -563,7 +599,7 @@ class ObjectiveEvalJob(ScriptJob):
 
     def _stable_probe(self):
         """After motion require two quiet triplets at the same position."""
-        self.sleep(TRACK_SETTLE_S)
+        self.sleep(self.config.get("tracking_settle_s", TRACK_SETTLE_S))
         previous = None
         limit = self.config["motion_limit_px"]
         for attempt in range(5):
@@ -643,7 +679,7 @@ class ObjectiveEvalJob(ScriptJob):
 
     def _dot_burst(self, name, step, roi, **tags):
         """Save each triplet. Only a stable representative enters analysis."""
-        self.sleep(TRACK_SETTLE_S)
+        self.sleep(self.config.get("tracking_settle_s", TRACK_SETTLE_S))
         attempt = 0
         while True:
             self.check_running()
@@ -696,7 +732,7 @@ class ObjectiveEvalJob(ScriptJob):
             selected = i == quality["index"]
             dot = dots[i]
             save = dict(captured=cap)
-            if roi and self.config["sweep_crop"] < 1:
+            if roi and not self.config["unprocessed"] and self.config["sweep_crop"] < 1:
                 save = dict(array=analysis.crop(arr, roi),
                             crop_origin=list(roi[:2]))
             rec = self.eval_run.add_capture(
@@ -804,7 +840,7 @@ class ObjectiveEvalJob(ScriptJob):
                 sub = analysis.crop(arr, roi)
                 raw, norm = analysis.focus_score(sub)
                 save = dict(
-                    captured=cap) if config["sweep_crop"] >= 1 else dict(
+                    captured=cap) if config["unprocessed"] or config["sweep_crop"] >= 1 else dict(
                         array=sub, crop_origin=list(roi[:2]))
                 self.eval_run.add_capture(name,
                                           **save,

@@ -84,13 +84,21 @@ def color_shift(rgb, d):
                 rms_px=float(np.sqrt(np.mean((design[ok] @ fit - rb[ok])**2))))
 
 
+def sweep_image(run, rec):
+    """Use the same local window for full-sensor and stored ROI sweeps."""
+    image = analysis.load_image(run.abspath(rec))
+    if rec.get("crop_origin") is None and rec.get("roi"):
+        return analysis.crop(image, rec["roi"]).copy()
+    return image
+
+
 def directional(run, recs):
     cfg = run.manifest["config"]
     n = len(sequence.z_list(0, cfg['z_range_um'], cfg['z_step_um']))
     series = []
     mtf = []
     for rec in sorted(recs, key=lambda r: r['sweep_i']):
-        a = analysis.load_image(run.abspath(rec))
+        a = sweep_image(run, rec)
         g = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY) if a.ndim == 3 else a
         dot = fiducial.locate(g)
         if not dot or min(dot['x'], dot['y'], g.shape[1] - dot['x'],
@@ -253,7 +261,7 @@ def measure(run, a):
         recs = run.captures(step='grid', grid=p['grid'], sweep=True)
         if not recs: continue
         best = max(recs, key=lambda r: r['focus_score_norm'])
-        im = analysis.load_image(run.abspath(best))
+        im = sweep_image(run, best)
         dot = fiducial.locate(im)
         row = dict(file=best['fn'], direction=directional(run, recs))
         if dot:
@@ -281,7 +289,7 @@ def cached(run, a, force=False):
     from uscope.objective_eval.run import read_run_json
     from uscope.util import writej
     path = Path(run.path) / 'diagnostics.json'
-    stamp = dict(version=5,
+    stamp = dict(version=6,
                  analysis=a['analysis_version'],
                  frames=len(run.captures()),
                  run=run.manifest['run_id'],

@@ -79,16 +79,19 @@ class TestObjectiveEvalGui(unittest.TestCase):
 
     def test_config_round_trip(self):
         config = self.tab.config()
+        self.assertTrue(config["unprocessed"])
         self.assertEqual(config["grid_n"], 3)
         self.assertEqual(config["primary"], "div_0p01mm")
         self.assertTrue(config["autofocus"])
         self.tab.set_config({
+            "unprocessed": False,
             "grid_n": 2,
             "steps": ["grid"],
             "z_range_um": 20,
             "autofocus": False
         })
         config = self.tab.config()
+        self.assertFalse(config["unprocessed"])
         self.assertEqual(config["grid_n"], 2)
         self.assertEqual(config["steps"], ["grid"])
         self.assertEqual(config["z_range_um"], 20)
@@ -171,6 +174,10 @@ class TestObjectiveEvalGui(unittest.TestCase):
         tab._objective_config = lambda: dict(na=.42, magnification=20)
         tab.suite_cb.click()
         self.assertTrue(tab.config()["comprehensive"])
+        self.assertTrue(tab.raw_cb.isEnabled())
+        self.assertTrue(tab.grid_extent_sb.isEnabled())
+        tab.settle_sb.setValue(.55)
+        self.assertEqual(tab.config()["tracking_settle_s"], .55)
         self.assertFalse(tab.autofocus_cb.isEnabled())
         self.assertFalse(tab.config()["autofocus"])
         self.assertFalse(tab.config()["flat_grid"])

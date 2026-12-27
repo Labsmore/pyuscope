@@ -215,6 +215,12 @@ class ObjectiveEvalTab(ArgusTab):
             self.step_cbs[step] = cb
             layout.addWidget(cb, row, 0, 1, 4)
             row += 1
+        self.raw_cb = QCheckBox("Unprocessed full sensor (maximum resolution)")
+        self.raw_cb.setToolTip(
+            "Save uncropped frames without pyuscope processing. Camera-side "
+            "processing still applies. Sweep ROI only limits analysis.")
+        layout.addWidget(self.raw_cb, row, 0, 1, 4)
+        row += 1
         self.autofocus_cb = QCheckBox(
             "Autofocus at the start and at each feature")
         self.autofocus_cb.setChecked(True)
@@ -237,6 +243,10 @@ class ObjectiveEvalTab(ArgusTab):
             layout.addWidget(sb, row, col + 1)
             return sb
 
+        self.settle_sb = spin("Extra settle (s)", "Minimum pause after motion before "
+                              "a tracked burst. Normal stage settling still applies.",
+                              0, 60, .1, decimals=2)
+        row += 1
         self.suite_cb = QCheckBox("Comprehensive MR400 test (20×)")
         self.suite_cb.setToolTip(
             "Focus the 70 µm dot by hand. Visits both dots and the fine grid, "
@@ -315,8 +325,8 @@ class ObjectiveEvalTab(ArgusTab):
                               col=2)
         row += 1
         self.sweep_crop_sb = spin(
-            "Sweep crop", "Fraction of the frame saved around the feature "
-            "for sweep frames (1: full frames)",
+            "Sweep ROI", "Fraction around the feature used to score focus. "
+            "Processed mode also crops saved sweeps to this ROI.",
             0.05,
             1.0,
             0.1,
@@ -521,6 +531,8 @@ class ObjectiveEvalTab(ArgusTab):
             self.center_n_sb.value(),
             "clear_n":
             self.clear_n_sb.value(),
+            "unprocessed": self.raw_cb.isChecked(),
+            "tracking_settle_s": self.settle_sb.value(),
             "comprehensive": self.suite_cb.isChecked(),
             "flat_grid": self.suite_cb.isChecked() and self.flat_grid_cb.isChecked(),
             "stationary":
@@ -558,6 +570,8 @@ class ObjectiveEvalTab(ArgusTab):
         for step, cb in self.step_cbs.items():
             cb.setChecked(step in config["steps"])
         self.autofocus_cb.setChecked(bool(autofocus))
+        self.raw_cb.setChecked(config["unprocessed"])
+        self.settle_sb.setValue(config["tracking_settle_s"])
         self.suite_cb.setChecked(config["comprehensive"])
         self.flat_grid_cb.setChecked(config["flat_grid"])
         self.stationary_cb.setChecked(config["stationary"])
@@ -594,7 +608,8 @@ class ObjectiveEvalTab(ArgusTab):
         if self.primary_cb.findData("fiducial_0p07mm") < 0:
             self.status_l.setText("Select the MR400 slide first")
             return
-        self.set_config(sequence.dot_preset(na, self._minimum_step()))
+        self.set_config(dict(sequence.dot_preset(na, self._minimum_step()),
+                             unprocessed=self.raw_cb.isChecked()))
         self.status_l.setText(
             "Check active objective and identity. Focus the 70 µm dot by hand before Start."
         )
@@ -609,13 +624,18 @@ class ObjectiveEvalTab(ArgusTab):
             self.suite_cb.setChecked(False)
             self.status_l.setText("Select a 20× objective first")
             return
+        if not cfg.get("na"):
+            self.suite_cb.setChecked(False)
+            self.status_l.setText("Select a 20× objective with NA to set the sweep")
+            return
         self._refresh_points()
         if self.primary_cb.findData(suite.DOT) < 0:
             self.suite_cb.setChecked(False)
             self.status_l.setText("Select the MR400 slide first")
             return
-        self.set_config(sequence.comprehensive_preset(cfg.get("na") or .42,
-                                                      self._minimum_step()))
+        self.set_config(dict(sequence.comprehensive_preset(cfg.get("na"),
+                                                           self._minimum_step()),
+                             unprocessed=self.raw_cb.isChecked()))
         self.status_l.setText("Focus the 70 µm dot. Check XY travel to both dots and fine rulers, and verify Z clearance.")
 
     def _stationary_clicked(self, checked):
@@ -629,7 +649,8 @@ class ObjectiveEvalTab(ArgusTab):
                 "Select an objective with NA and magnification first")
             return
         self.set_config(
-            sequence.stationary_preset(cfg["na"], self._minimum_step()))
+            dict(sequence.stationary_preset(cfg["na"], self._minimum_step()),
+                 unprocessed=self.raw_cb.isChecked()))
         self.status_l.setText(
             "Center and focus the 4 × 4 MR400 grid manually. Verify Z range before Start."
         )
@@ -830,6 +851,8 @@ class ObjectiveEvalTab(ArgusTab):
 
     def _enable_modes(self, running):
         comprehensive = self.suite_cb.isChecked()
+        self.raw_cb.setEnabled(not running)
+        self.settle_sb.setEnabled(not running)
         self.flat_grid_cb.setEnabled(comprehensive and not running)
         for w in (self.stationary_cb, self.defaults_pb, self.dot_preset_pb,
                   self.suite_cb):
@@ -843,7 +866,7 @@ class ObjectiveEvalTab(ArgusTab):
             w.setEnabled(enabled)
         if comprehensive:
             for w in (self.primary_cb, self.dot_cb, self.autofocus_cb,
-                      self.grid_n_sb, self.grid_extent_sb, self.sweep_crop_sb,
+                      self.grid_n_sb,
                       *self.step_cbs.values()):
                 w.setEnabled(False)
         self.flat_center_cb.setEnabled(enabled and self.step_cbs["clear"].isChecked())

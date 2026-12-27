@@ -23,10 +23,12 @@ DOF_LAMBDA_MM = 0.55e-3
 DEFAULT_CONFIG = {
     "steps": list(STEPS),
     "dot_mode": False,
+    "unprocessed": True,
     "stationary": False,
     "comprehensive": False,
     "flat_grid": False,
     "motion_limit_px": 5.0,
+    "tracking_settle_s": 1.5,
     "retry_sweeps": False,
     "stability_timeout_s": 30,
     # Slide feature the grid / center / clear steps are built around
@@ -75,6 +77,9 @@ def normalize_config(config):
         raise ValueError("sweep_crop must be in [0.05, 1]")
     dx, dy = ret["clear_offset_mm"]
     ret["clear_offset_mm"] = [float(dx), float(dy)]
+    ret["tracking_settle_s"] = float(ret["tracking_settle_s"])
+    if not 0 <= ret["tracking_settle_s"] <= 60:
+        raise ValueError("Additional settling time must be between 0 and 60 seconds")
     ret["motion_limit_px"] = float(ret["motion_limit_px"])
     ret["stability_timeout_s"] = int(ret["stability_timeout_s"])
     if not 0 <= ret["stability_timeout_s"] <= 300:

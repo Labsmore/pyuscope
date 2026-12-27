@@ -233,6 +233,50 @@ class TestDistortion(unittest.TestCase):
             analysis.ruler_pitch(np.full((50, 50), 100, np.uint8))["n"], 0)
 
 
+class TestField(unittest.TestCase):
+    def test_frame_mode_and_geometry(self):
+        from unittest.mock import Mock
+        from uscope.objective_eval.job import ObjectiveEvalJob
+        for raw, mode in [(True, "raw"), (False, "processed")]:
+            with self.subTest(mode=mode):
+                job = Mock(config={"unprocessed": raw}, _wh=None,
+                           _expected_wh=(120, 90) if raw else None)
+                job._fail.side_effect = ValueError
+                job.eval_run.manifest = {}
+                image = np.zeros((90, 120, 3), np.uint16)
+                job.image_captured.return_value.data = image
+                _, arr = ObjectiveEvalJob._frame(job)
+                job.image_captured.assert_called_once_with(mode=mode)
+                self.assertIs(arr, image)
+                self.assertEqual(job.eval_run.manifest["imager"]["stored_wh"],
+                                 [120, 90])
+                job.image_captured.return_value.data = image[:80]
+                with self.assertRaises(ValueError):
+                    ObjectiveEvalJob._frame(job)
+                if raw:
+                    job._wh = None
+                    with self.assertRaises(ValueError):
+                        ObjectiveEvalJob._frame(job)
+
+    def test_restore_geometry(self):
+        from unittest.mock import Mock
+        from uscope.objective_eval.job import ObjectiveEvalJob
+        job = Mock(config={"unprocessed":True}, eval_run=None)
+        job.imager_get_resolutions.return_value=[(1200,800),(600,400)]
+        job.imager_get_resolution_selection.return_value=(600,400)
+        camera = job.session.usc.imager
+        camera.raw_wh.side_effect=[(600,400),(1200,800)]
+        camera.crop_tblr.side_effect=[{"left":80},None]
+        job._acquire.side_effect=RuntimeError("stop")
+        with self.assertRaisesRegex(RuntimeError, "stop"):
+            ObjectiveEvalJob.run_job(job)
+        self.assertEqual([c.args[0] for c in job.imager_set_resolution.call_args_list],
+                         [(1200,800),(600,400)])
+        self.assertEqual([c.args[0] for c in job.imager_set_crop_enabled.call_args_list],
+                         [False,True])
+        job._restore_auto_exposure.assert_called_once()
+
+
 class TestDot(unittest.TestCase):
 
     @staticmethod
@@ -293,7 +337,7 @@ class TestDot(unittest.TestCase):
     def test_retry_budget(self):
         from unittest.mock import Mock, patch
         from uscope.objective_eval.job import ObjectiveEvalJob
-        job = Mock()
+        job = Mock(config={})
         job._frames_total = 3
         job.eval_run = EvalRun.create(_TMP_ROOT, "timing")
         job._stability_left = 3
@@ -393,12 +437,12 @@ class TestDot(unittest.TestCase):
         job._exposure = lambda: 1
         job.log = lambda msg: None
         job.log_main = job.log
-        job.image_captured = lambda: CapturedImage(Image.fromarray(self.dot()))
+        job.image_captured = lambda **kwargs: CapturedImage(Image.fromarray(self.dot()))
         job._setup(cfg["primary"], dict(x_view=.19))
         self.assertEqual(pos["z"], 0)
         n = 0
 
-        def snap():
+        def snap(**kwargs):
             nonlocal n
             n += 1
             # Inject a moving frame into the first fixed burst after probes.
@@ -414,7 +458,7 @@ class TestDot(unittest.TestCase):
 
         def dropout(name, *args, **kwargs):
             if name == "grid_x1y1_z02":
-                job.image_captured = lambda: CapturedImage(
+                job.image_captured = lambda **kwargs: CapturedImage(
                     Image.fromarray(self.dot(0)))
             try:
                 return original(name, *args, **kwargs)
@@ -424,6 +468,10 @@ class TestDot(unittest.TestCase):
         job._dot_burst = dropout
         job._step_grid(dict(x_view=.256, y_view=.256))
         job.eval_run.finish("ok")
+        first = job.eval_run.captures(step="grid", sweep=True)[0]
+        self.assertNotIn("crop_origin", first)
+        self.assertEqual(analysis.load_image(job.eval_run.abspath(first)).shape, (256,256))
+        self.assertLess(first["roi"][2], 256)
         grid = compare.analyze_run(job.eval_run.path)["grid"]
         self.assertEqual(grid["n"], 9)
         self.assertEqual(grid["sweep_retries"], 1)
@@ -495,7 +543,7 @@ class TestStationary(unittest.TestCase):
         job.sleep = lambda t: None
         job.log_main = lambda msg: None
 
-        def snap():
+        def snap(**kwargs):
             img = self.grid(dx=7 if len(job.eval_run.manifest["captures"]) == 1
                             and host.shift else 0,
                             sigma=1 + abs(pos["z"] * 1000) * .5)
@@ -729,6 +777,7 @@ class TestJob(unittest.TestCase):
 
     def test_full(self):
         config = {
+            "unprocessed": False,
             "center_n": 2,
             "grid_n": 2,
             "z_range_um": 10.0,

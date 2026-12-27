@@ -34,7 +34,9 @@ def to_gray(arr):
     """float32 gray"""
     arr = np.asarray(arr)
     if arr.ndim == 3:
-        return arr.astype(np.float32).mean(axis=2)
+        if arr.shape[2] != 3:
+            return arr.mean(axis=2, dtype=np.float32)
+        return cv2.transform(arr.astype(np.float32), np.full((1, 3), 1 / 3, np.float32))
     return arr.astype(np.float32)
 
 

@@ -10,12 +10,12 @@ import os
 
 import numpy as np
 
-from uscope.objective_eval import analysis, fiducial, lattice, sequence
+from uscope.objective_eval import analysis, diagnostics, fiducial, lattice, sequence
 from uscope.objective_eval.job import PITCH_MM
 from uscope.objective_eval.run import EvalRun, read_run_json
 from uscope.util import writej
 
-ANALYSIS_VERSION = 9
+ANALYSIS_VERSION = 10
 ANALYSIS_FN = "analysis.json"
 # Channel offsets beyond this (px) aren't chromatic aberration: a missed
 # feature or a wrong correlation peak
@@ -82,9 +82,7 @@ def _sweep_curves(run, recs):
     indices = []
     chans = {"gray": []}
     for rec in sorted(recs, key=lambda r: r.get("sweep_i", 0)):
-        arr = _load(run, rec)
-        if rec.get("crop_origin") is None and rec.get("roi"):
-            arr = analysis.crop(arr, rec["roi"])
+        arr = diagnostics.sweep_image(run, rec)
         indices.append(rec.get("sweep_i", len(indices)))
         dzs.append(rec["dz"] * 1000.)
         chans["gray"].append(rec.get("focus_score_norm") or 0.)
@@ -167,7 +165,7 @@ def analyze_grid(run, upp):
                 else:
                     peak = max(sweep, key=lambda rec: rec["focus_score_norm"])
                     pos["circular_mtf"] = fiducial.circular_mtf(
-                        _load(run, peak))
+                        diagnostics.sweep_image(run, peak))
             for c in analysis.CHANNELS:
                 if c in curves and pos["best_dz_um"] is not None:
                     pos["best_dz_um_" + c] = curves[c]["best_z"]
@@ -219,7 +217,7 @@ def analyze_grid(run, upp):
                         "best_dz_um"]
                 peak = max(repeat, key=lambda r: r["focus_score_norm"])
                 out["repeat"]["circular_mtf"] = fiducial.circular_mtf(
-                    _load(run, peak))
+                    diagnostics.sweep_image(run, peak))
         rejected = [
             r for r in run.captures(step="burst")
             if r["burst_i"] == 0 and r["quality"]["reason"]

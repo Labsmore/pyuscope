@@ -639,7 +639,7 @@ class ImageProcessingTestCase(TestCommon):
         ip = self.make_csip(microscope)
         tb = TaskBarrier()
         ip.queue_task(CSIPParams(task_name="no-such-plugin", tb=tb))
-        with self.assertRaises(Exception):
+        with self.assertRaisesRegex(Exception, "no-such-plugin: invalid command"):
             tb.wait(timeout=10.0)
 
     def test_task_barrier_threaded(self):

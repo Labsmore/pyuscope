@@ -276,8 +276,11 @@ class HDRLuminancePlugin(IPPlugin):
             self.log(f"{args}")
             self.log(f"{output}")
             self.log(f"{error}")
+            lines = (output + b"\n" + error).decode(errors="replace").splitlines()
+            cause = next((line for line in lines if line.startswith("Error:")), "")
             raise subprocess.SubprocessError(
-                f"luminance-hdr-cli failed w/ code {p.returncode}")
+                f"luminance-hdr-cli exited with code {p.returncode} for "
+                f"{os.path.basename(out_fn)}. {cause}".rstrip())
 
 
 """

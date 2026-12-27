@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run
 """Exercise the postprocessing CLI in disposable scan directories."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 
 import numpy as np
+import piexif
 from PIL import Image
 
 
@@ -44,6 +46,31 @@ class TestPostprocess(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         with Image.open(self.scan / "stack/c000_r000.jpg") as merged:
             merged.load()
+        self.assertTrue((self.scan / "processing.json").exists())
+
+    @unittest.skipUnless(shutil.which("luminance-hdr-cli"), "requires Luminance HDR")
+    def test_hdr_retry(self):
+        for i in range(3):
+            image = Image.fromarray(self.world // (2 ** (2 - i)))
+            image.save(self.scan / f"c000_r000_h{i:02d}.jpg")
+        failed = self.process()
+        self.assertNotEqual(failed.returncode, 0)
+        receipt = json.loads((self.scan / "stitch.json").read_text())
+        status = receipt["engines"]["processing"]
+        self.assertEqual(status["state"], "failed")
+        self.assertIn("hdr-luminance", status["error"])
+        self.assertIn("c000_r000.jpg", status["error"])
+        self.assertFalse((self.scan / "processing.json").exists())
+
+        # Same exposure, ISO and aperture tags as the capture pipeline.
+        for i, path in enumerate(sorted(self.scan.glob("*.jpg"))):
+            exif = {34850: 1, 33434: (1000 * 2**i, 1000000),
+                    34855: 1, 33437: (1, 1)}
+            piexif.insert(piexif.dump({"Exif": exif}), str(path))
+        retry = self.process()
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        with Image.open(self.scan / "hdr/c000_r000.jpg") as image:
+            image.load()
         self.assertTrue((self.scan / "processing.json").exists())
 
 

@@ -114,7 +114,7 @@ class CSImageProcessorThread(threading.Thread):
                     self.log(traceback.format_exc())
             if ip_params.tb:
                 if result != "ok":
-                    ip_params.tb.add_exception()
+                    ip_params.tb.add_exception(f"{ip_params.task_name}: {info}")
                 ip_params.tb.callback()
 
         plugin = self.plugins.get(ip_params.task_name)

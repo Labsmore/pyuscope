@@ -176,7 +176,7 @@ class EtherealImageW:
             pass
 
 
-class SubtaskException(Exception):
+class SubtaskException(RuntimeError):
     pass
 
 
@@ -191,6 +191,7 @@ class TaskBarrier:
         self.ntasks_allocated = 0
         self.ntasks_completed = 0
         self.exceptions = 0
+        self.first_error = None
         self.cond = threading.Condition()
 
     def callback(self):
@@ -214,14 +215,20 @@ class TaskBarrier:
                         raise Exception("Timed out")
                 self.cond.wait(remaining)
             if self.exceptions:
-                raise SubtaskException("Task(s) completed with exception")
+                message = f"Failed image processing tasks: {self.exceptions}"
+                if self.first_error:
+                    message += f". {self.first_error}"
+                raise SubtaskException(message)
 
     def idle(self):
         with self.cond:
             return self.ntasks_allocated == self.ntasks_completed
 
-    def add_exception(self):
+    def add_exception(self, detail=None):
         with self.cond:
+            # Store one message, not tracebacks retaining all the input images.
+            if not self.exceptions:
+                self.first_error = detail
             self.exceptions += 1
 
 

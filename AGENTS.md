@@ -2,6 +2,7 @@
 
 * Never modify README.md unless explicitly requested
 * Never modify VERSION.md unless explicitly requested
+* When committing changes, split them into smaller, logically related commits where possible.
 
 ## Experimental investigations
 

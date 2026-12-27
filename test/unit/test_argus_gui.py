@@ -494,6 +494,46 @@ class TestArgusGui(unittest.TestCase):
             self.assertIsNotNone(self.mw.get_tab(name), name)
         self.assertIsNone(self.mw.get_tab("nonexistent"))
 
+    def test_reflection_capture(self):
+        from PyQt5.QtTest import QTest
+        from uscope.objective_eval.reflections import ReflectionJob
+        from pathlib import Path
+
+        tab = self.mw.show_tab("Fiducial")
+        tab.tabs.setCurrentIndex(3)
+        page = tab.reflections
+        self.assertTrue(tab.capture_bar.isHidden())
+        root = page.root.text()
+        self.assertEqual(Path(root), Path(_TMP).resolve() / "reflections")
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                page.root.setText(temp)
+                with patch.object(QMessageBox, "warning", return_value=QMessageBox.Cancel):
+                    page.start.click()
+                    self.assertIsNone(page.job)
+                    self.assertFalse(list(Path(temp).iterdir()))
+                limits = {"mins": {"z": -100}, "maxs": {"z": 100}}
+                with patch.object(QMessageBox, "warning", return_value=QMessageBox.Ok), \
+                     patch.object(self.mw.ac.motion, "get_soft_limits", return_value=limits), \
+                     patch.object(ReflectionJob, "sleep"):
+                    page.start.click()
+                    self.assertIsNotNone(page.job, page.status.text())
+                    job = page.job
+                    deadline = time.monotonic() + 20
+                    while page.job and time.monotonic() < deadline:
+                        QTest.qWait(20)
+                    self.assertIsNone(page.job, page.status.text())
+                    self.assertTrue(job.succeeded(), page.status.text())
+                    self.assertTrue(page.open.isEnabled())
+                    meta = json.loads((job.path / "manifest.json").read_text())
+                    self.assertEqual(meta["status"], "complete")
+                    self.assertEqual(len(meta["frames"]), 8)
+                    self.assertTrue((job.path / "contrast-preview.png").is_file())
+        finally:
+            page.cancel()
+            page.root.setText(root)
+            tab.tabs.setCurrentIndex(0)
+
     def test_fiducial_pages(self):
         cal = self.mw.get_tab("Calibrate")
         tab = self.mw.get_tab("Fiducial")
@@ -512,7 +552,7 @@ class TestArgusGui(unittest.TestCase):
             tab.tabs.setCurrentIndex(0)
         self.assertTrue(tab.capture_bar.isHidden())
         self.assertEqual([tab.tabs.tabText(i) for i in range(tab.tabs.count())],
-                         ["Fiducial check", "Alignment", "MTF"])
+                         ["Fiducial check", "Alignment", "MTF", "Reflections"])
         cal.set_running(tab.check)
         try:
             self.assertFalse(cal.pages["white_balance"].run_pbs[0].isEnabled())

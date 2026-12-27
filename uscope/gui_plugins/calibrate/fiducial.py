@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (QAbstractItemView, QBoxLayout, QCheckBox,
 from uscope.gui.scripting import QtScriptHost
 from uscope.gui.widgets import ArgusTab
 from uscope.gui_plugins.calibrate.level import LiveLevel
+from uscope.gui_plugins.calibrate.reflections import ReflectionPage
 from uscope.gui_plugins.calibrate.tab import CalPrepareWidget, CalRunWidget
 from uscope.objective_eval import level, live
 from uscope.objective_eval.tracking import FiducialTracker
@@ -310,6 +311,8 @@ class FiducialTab(ArgusTab):
         self.tabs.addTab(scroll(self.check), "Fiducial check")
         self.tabs.addTab(measurement_page(self.alignment), "Alignment")
         self.tabs.addTab(measurement_page(self.mtf), "MTF")
+        self.reflections = ReflectionPage(self.ac)
+        self.tabs.addTab(self.reflections, "Reflections")
         self.tabs.currentChanged.connect(self.changed)
         self.changed()
 
@@ -420,7 +423,7 @@ class FiducialTab(ArgusTab):
     def changed(self, *_args):
         self.stop_capture()
         page = self.tabs.currentWidget()
-        if self.tabs.currentIndex() == 0:
+        if self.tabs.currentIndex() not in (1, 2):
             self.capture_bar.hide()
         else:
             if self.capture_bar.parentWidget() is not page:
@@ -518,7 +521,7 @@ class FiducialTab(ArgusTab):
     def start_capture(self, *, setup=False):
         if self.tracker or self.stopping or self.timer.isActive() or not self.isVisible():
             return
-        if self.tabs.currentIndex() == 0:
+        if self.tabs.currentIndex() not in (1, 2):
             return
         self.generation += 1
         self.frames = 0
@@ -648,6 +651,7 @@ class FiducialTab(ArgusTab):
     def _shutdown_request(self, phase):
         if phase == ShutdownPhase.INITIAL:
             self.stopping = True
+            self.reflections.cancel()
             self.stop_capture()
             if self.running_page:
                 self.running_page.plugin.shutdown()
@@ -655,5 +659,7 @@ class FiducialTab(ArgusTab):
                 self.worker.wait()
 
     def _shutdown_join(self):
+        if self.reflections.job:
+            self.reflections.job.join(timeout=5.)
         if self.tracker:
             self.tracker.join(timeout=5.)

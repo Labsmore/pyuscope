@@ -134,6 +134,9 @@ def get_planner(microscope,
 
     imager = microscope.imager_ts()
     motion = microscope.motion_ts()
+    if "ir_die" in pconfig:
+        from uscope.planner.ir_die import validate
+        validate(pconfig, imager)
     if "pushbroom" in pconfig:
         from uscope.planner.pushbroom import validate
         sweep = pconfig["pushbroom"]
@@ -156,11 +159,14 @@ def get_planner(microscope,
     if "image-stabilization" in pconfig:
         pipeline_names.append("image-stabilization")
     # FIXME: might eventually want to support this, but frame sync needs fixing
-    if not imager.remote() and "pushbroom" not in pconfig:
-        pipeline_names.append("kinematics")
-    pipeline_names.append("image-capture")
-    if not imager.remote():
-        pipeline_names.append("image-save")
+    if "ir_die" in pconfig:
+        pipeline_names.append("ir_die")
+    else:
+        if not imager.remote() and "pushbroom" not in pconfig:
+            pipeline_names.append("kinematics")
+        pipeline_names.append("image-capture")
+        if not imager.remote():
+            pipeline_names.append("image-save")
     # pipeline_names.append("scraper")
     if "stacker-drift" in pconfig:
         pipeline_names.append("stacker-drift")

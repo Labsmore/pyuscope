@@ -248,6 +248,95 @@ class PlannerTestCase(TestCommon):
         for fn in meta["files"].keys():
             self.assertTrue(os.path.exists(os.path.join(out_dir, fn)), fn)
 
+    def ir_scan(self):
+        scope = self.setup_planner_microscope()
+        pc = microscope_to_planner_config(scope, objectivei=0,
+                                          contour=self.contour())
+        pc["ir_die"] = dict(brightness=123, die_axis=2, die_frames=2,
+                             die_current=True, flip_x=True, focus_radius_um=0)
+        scope.imager.properties = mock.Mock()
+        scope.imager.properties().auto_exposure_enabled.return_value = False
+        scope.imager.get_properties = lambda: {"Auto": False}
+        scope.imager.get_by_mode = mock.Mock(return_value=CapturedImage(
+            image=Image.new("RGB", (128, 96), (30, 80, 50))))
+        ring = mock.Mock()
+        ring.status.return_value = dict(fault="none", en=True)
+        ring.pwms.side_effect = lambda: ring.set_pwms.call_args.args[0]
+        ring.current_ma.return_value = 24
+        ring.iref.return_value = 17
+        scope.ir_ring = (ring, threading.Lock())
+        return scope, pc, ring
+
+    @mock.patch("uscope.kinematics.Kinematics.wait_imaging_ok")
+    def test_ir_scan(self, wait):
+        from uscope.imagep.ir_die import process_scan
+        scope, pc, ring = self.ir_scan()
+        meta, directory = self.run_planner(scope, pc, dry=False)
+        n = len(meta["files"])
+        self.assertGreater(n, 1)
+        self.assertEqual(wait.call_count, 4 * n)
+        self.assertEqual(scope.imager.get_by_mode.call_count, 4 * n)
+        self.assertEqual(ring.set_pwms.call_count, 2 * n)
+        self.assertFalse(scope.ir_ring[1].locked())
+        ring.set_iref.assert_called_once_with(17)
+        self.assertEqual(meta["points-xy2p"]["axes"]["x"]["view_pixels"], 64)
+        self.assertEqual(len(os.listdir(process_scan(directory, meta))), n)
+
+    @mock.patch("uscope.kinematics.Kinematics.wait_imaging_ok")
+    def test_ir_abort(self, wait):
+        scope, pc, ring = self.ir_scan()
+        wait.side_effect = RuntimeError("interrupted")
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            self.run_planner(scope, pc, dry=False)
+        self.assertFalse(scope.ir_ring[1].locked())
+        ring.off.assert_called()
+        ring.set_iref.assert_called_once_with(17)
+
+    @mock.patch("uscope.imagep.ir_focus.peak", return_value=.005)
+    @mock.patch("uscope.kinematics.Kinematics.wait_imaging_ok")
+    def test_ir_map(self, wait, peak):
+        scope, pc, ring = self.ir_scan()
+        del pc["points-xy2p"]
+        pc["points-xy3p"] = dict(corners=dict(ll=dict(x=1., y=1.),
+                                               ul=dict(x=1., y=2.),
+                                               lr=dict(x=3., y=1.)))
+        pc["ir_die"]["focus_radius_um"] = 30
+        scope.motion.move_absolute({"z": 5.0})
+        meta, directory = self.run_planner(scope, pc, dry=False)
+        self.assertGreater(peak.call_count, 1)
+        import json
+        from pathlib import Path
+        pairs = Path(directory) / "ir_pairs"
+        samples = json.loads((pairs / "focus.json").read_text())
+        self.assertEqual(samples, meta["ir_die"]["focus_samples"])
+        self.assertEqual(len(samples[0]["offsets_mm"]), 9)
+        for key, tile in meta["files"].items():
+            manifest = json.loads((pairs / Path(key).stem / "capture.json").read_text())
+            self.assertEqual(tile["position"], manifest["position"])
+        self.assertEqual(wait.call_count, 18 * peak.call_count + 4 * len(meta["files"]))
+        for tile in meta["files"].values():
+            self.assertAlmostEqual(tile["position"]["z"], 5.005, places=3)
+        self.assertAlmostEqual(scope.motion.pos()["z"], 5.005, places=3)
+
+    @mock.patch("uscope.kinematics.Kinematics.wait_imaging_ok")
+    def test_ir_restore_failure(self, wait):
+        scope, pc, ring = self.ir_scan()
+        lock = scope.ir_ring[1]
+        ring.set_iref.side_effect = OSError("current restore failed")
+        wait.side_effect = RuntimeError("interrupted")
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            self.run_planner(scope, pc, dry=False)
+        self.assertIsNone(scope.ir_ring)
+        self.assertFalse(lock.locked())
+
+    def test_ir_dry(self):
+        scope, pc, ring = self.ir_scan()
+        pc["ir_die"]["focus_radius_um"] = 30
+        meta, directory = self.run_planner(scope, pc, dry=True)
+        self.assertFalse(os.path.exists(directory))
+        self.assertFalse(ring.mock_calls)
+        self.assertGreater(meta["image-capture"]["captured"], 1)
+
     def test_xy2p_dry(self):
         microscope = self.setup_planner_microscope()
         pconfig = microscope_to_planner_config(microscope,

@@ -277,6 +277,7 @@ def log_scan_xy_begin(self):
 
 
 class PointGenerator2P(PlannerPlugin):
+    focus_map = None  # optional {(ll_col, ll_row): z_mm}
 
     def __init__(self, planner):
         super().__init__(planner=planner)
@@ -357,7 +358,10 @@ class PointGenerator2P(PlannerPlugin):
         return 'c%03u_r%03u' % (ul_col, ul_row)
 
     def calc_pos(self, ll_col, ll_row):
-        return {"x": self.x.rc_pos(ll_col), "y": self.y.rc_pos(ll_row)}
+        pos = {"x": self.x.rc_pos(ll_col), "y": self.y.rc_pos(ll_row)}
+        if self.focus_map is not None:
+            pos["z"] = self.focus_map[ll_col, ll_row]
+        return pos
 
     def gen_pos_ll_ul(self):
         # 2024-03-27
@@ -554,6 +558,7 @@ class XYPosGenerator:
 
 
 class PointGenerator3P(PlannerPlugin):
+    focus_map = None  # optional {(ll_col, ll_row): z_mm}
 
     def __init__(self, planner):
         super().__init__(planner=planner)
@@ -806,6 +811,9 @@ class PointGenerator3P(PlannerPlugin):
                 offset += self.y.view_mm / 2
             ret[axis] = self.per_row[axis] * ll_row + self.per_col[
                 axis] * ll_col + offset
+        # The map contains only selected fields on a sparse wafer scan.
+        if self.focus_map is not None and (ll_col, ll_row) in self.focus_map:
+            ret["z"] = self.focus_map[ll_col, ll_row]
         return ret
 
     def filename_part(self, ul_col, ul_row):
@@ -824,7 +832,7 @@ class PointGenerator3P(PlannerPlugin):
 
     def move_absolute(self, pos):
         pos = dict(pos)
-        if not self.tracking_z and "z" in pos:
+        if not self.tracking_z and self.focus_map is None and "z" in pos:
             del pos["z"]
         # Really setting z. Does this interact with stacking?
         if "z" in pos:
@@ -843,8 +851,6 @@ class PointGenerator3P(PlannerPlugin):
         for (pos, _ll, (ul_col, ul_row)) in self.gen_pos_ll_ul():
             self.log('')
             self.itered_xy_points += 1
-            if "z" in pos and not self.tracking_z:
-                del pos["z"]
             self.log(
                 "XY3P: %u / %u @ c=%u, r=%u, %s" %
                 (self.itered_xy_points, self.images_expected(), ul_col, ul_row,
@@ -864,7 +870,7 @@ class PointGenerator3P(PlannerPlugin):
         # Return to start position
         pos = (next(self.gen_pos_ll_ul())[0] if self.wafer
                else self.calc_pos(0, 0))
-        if not self.tracking_z and "z" in pos:
+        if not self.tracking_z and self.focus_map is None and "z" in pos:
             del pos["z"]
         self.log("XY3P: returning XYZ at scan end to %s" %
                  (self.microscope.usc.motion.format_positions(pos)))
@@ -1413,7 +1419,13 @@ class PlannerScraper(PlannerPlugin):
 '''
 
 
+def make_ir_die(planner):
+    from uscope.planner.ir_die import PlannerIRDie
+    return PlannerIRDie(planner)
+
+
 def register_plugins():
+    register_plugin("ir_die", make_ir_die)
     register_plugin("points-xy2p", PointGenerator2P)
     register_plugin("points-xy3p", PointGenerator3P)
     register_plugin("points-stacker", PlannerStacker)

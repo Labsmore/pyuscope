@@ -25,7 +25,7 @@ OUT_IMAGE = "stitched.tif"
 RECEIPT_FN = "fiji_stitch.json"
 # In a scan directory, but not (processed) images of the scan. xystitch/in/
 # has links to them
-NOT_IMAGE_DIRS = (OUT_DIR, "xystitch", "die_setup", "summary")
+NOT_IMAGE_DIRS = (OUT_DIR, "xystitch", "die_setup", "summary", "ir_pairs", "ir_views")
 
 # Old launcher (ImageJ-*) and Fiji 2.15+ Jaunch launcher (fiji-*)
 FIJI_EXE_NAMES = (

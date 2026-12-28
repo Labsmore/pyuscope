@@ -96,8 +96,11 @@ def describe(job):
         ret += ": %s" % (job.get("stage") or "starting", )
         progress = job.get("progress")
         if job.get("stage") == "render" and progress:
-            ret += " %u / %u supertiles" % (progress["supertiles_done"],
-                                            progress["supertiles"])
+            if "rows_done" in progress:
+                ret += " %u / %u rows" % (progress["rows_done"], progress["rows"])
+            else:
+                ret += " %u / %u supertiles" % (progress["supertiles_done"],
+                                                progress["supertiles"])
     elif state == "rejected":
         ret += ": " + "; ".join(job.get("reasons") or ["see log"])
     elif state == "failed":

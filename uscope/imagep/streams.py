@@ -283,15 +283,7 @@ class DirCSIP:
                 f"WARNING: stitch {stitch.describe(scan_dir, name)} failed: {e}"
             )
 
-    def run(self):
-        """
-        Process a completed scan into processed images
-        Spins off processing to workers where possible
-        """
-
-        engines = (self.engines if self.engines is not None else
-                   self.ipp_config.stitch_engines())
-        self.log("Reading metadata...")
+    def process_images(self, engines):
         working_iindex = index_scan_images(self.directory)
         capture_corrections = scan_capture_corrections(self.directory)
 
@@ -400,6 +392,26 @@ class DirCSIP:
                                  lazy=self.lazy)
             working_iindex = index_scan_images(next_dir)
 
+        return working_iindex
+
+    def run(self):
+        """
+        Process a completed scan into processed images
+        Spins off processing to workers where possible
+        """
+
+        engines = (self.engines if self.engines is not None else
+                   self.ipp_config.stitch_engines())
+        self.log("Reading metadata...")
+        scan = stitch.read_uscan(self.directory)
+        if "ir_die" in scan:
+            # Pair means are binned monochrome images. RGB corrections
+            # and normal stack processing do not apply to these planes.
+            from uscope.imagep.ir_die import process_scan
+            working_iindex = index_scan_images(process_scan(self.directory, scan, self.log))
+        else:
+            working_iindex = self.process_images(engines)
+
         self.verbose and self.log("")
         healthy = self.csip.inspect_final_dir(working_iindex)
         self.verbose and self.log("")
@@ -469,7 +481,7 @@ class DirCSIP:
         }
         writej(os.path.join(self.directory, "processing.json"), outj)
 
-        if not self.ipp_config.keep_intermediates():
+        if "ir_die" not in scan and not self.ipp_config.keep_intermediates():
             final_dir = working_iindex["dir"]
             if os.path.realpath(final_dir) == os.path.realpath(
                     self.directory):

@@ -1545,6 +1545,16 @@ class PanoramaScanWidget(AWidget):
         """
         if not self.ac.is_idle():
             return False
+        ir = self.ac.mw.get_tab("IRRingLight")
+        if ir is not None and ir.die_scan.isChecked():
+            if self.scan_autofocus(die_mode):
+                QMessageBox.warning(self, "IR die", "Turn off corner autofocus. "
+                                    "Use the IR focus map on the IR ring light tab.")
+                return False
+            if ir.ring is None or not ir.bright_sb.value():
+                QMessageBox.warning(self, "IR die", "Connect the IR ring and "
+                                    "select a nonzero Scale before scanning.")
+                return False
         if die_mode and not self.panorama.die_setup_widget.corners_ready():
             QMessageBox.warning(
                 self, "Find die first",

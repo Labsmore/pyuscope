@@ -1,4 +1,4 @@
-"""VLR controls seen from above, with the LED face pointing down."""
+"""VLR and ILR controls seen from above, with the LED face pointing down."""
 
 import math
 
@@ -50,11 +50,15 @@ class LedButton(QAbstractButton):
 
     def set_output(self, selected, rgb, brightness):
         self.setChecked(selected)
-        self.color = QColor(*(round(c * brightness / 255) for c in rgb))
+        if isinstance(rgb, int):
+            self.color = QColor(rgb, rgb, rgb)
+            detail = f"IR PWM {rgb} · Scale {brightness}"
+        else:
+            self.color = QColor(*(round(c * brightness / 255) for c in rgb))
+            detail = "RGB %d, %d, %d · Brightness %d" % (*rgb, brightness)
         self.on = self.color.value() > 0
         state = "On" if self.on else ("Selected, dark" if selected else "Off")
-        self.setToolTip("LED %s · %s\nRGB %d, %d, %d · Brightness %d" %
-                        (self.text(), state, *rgb, brightness))
+        self.setToolTip(f"LED {self.text()} · {state}\n{detail}")
         self.update()
 
     def hitButton(self, pos):

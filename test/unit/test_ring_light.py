@@ -1,4 +1,4 @@
-"""Manual VLR lighting, without opening a USB device."""
+"""RGB and IR lighting, without opening a USB device."""
 
 import json
 import os
@@ -422,3 +422,318 @@ class TestRingLight(unittest.TestCase):
         self.assertEqual([b.isChecked() for b in t.quadrants],
                          [False, False, False, True])
         self.assertTrue(all(b.isHidden() for b in t.rotation_diagram.only_buttons))
+
+
+class TestIRRingLight(unittest.TestCase):
+    def make_tab(self):
+        from uscope.gui_plugins.ring_light.tab import IRRingLightTab
+        tab = IRRingLightTab(ac=Mock(snapshot_widget=None))
+        tab._initUI()
+        tab.ring = Mock(NLEDS=24, status=Mock(return_value={}))
+        self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.update_timer.stop)
+        return tab
+
+    def test_discovery(self):
+        from uscope.gui_plugins.ring_light import ilr_present, vlr_present
+        import sys
+        driver = Mock()
+        driver.ILR.PRODUCT = "ILR-USB"
+        driver.VLR.PRODUCT = "VLR-USB"
+        with patch.dict(sys.modules, lmled=driver):
+            for devices in ([], ["ILR-USB"], ["VLR-USB"], ["ILR-USB", "VLR-USB"]):
+                driver.find_ports.side_effect = lambda product: product in devices
+                self.assertEqual(ilr_present(), "ILR-USB" in devices)
+                self.assertEqual(vlr_present(), "VLR-USB" in devices)
+        with patch.dict(sys.modules, lmled=None):
+            self.assertFalse(ilr_present())
+            self.assertFalse(vlr_present())
+
+    def test_ir_panorama(self):
+        t = self.make_tab()
+        pc = {"points-xy3p": {}}
+        t._update_pconfig(pc)
+        self.assertNotIn("ir_die", pc)
+        t.die_scan.setChecked(True)
+        t.focus_radius.setValue(30)
+        t._update_pconfig(pc)
+        self.assertEqual(pc["ir_die"]["focus_radius_um"], 30)
+        self.assertFalse(pc["ir_die"]["die_current"])
+        t._scan_running(True)
+        self.assertFalse(t.isEnabled())
+        with t.lock:
+            t._apply_pattern()
+            t._connect()
+        t.ring.off.assert_not_called()
+        t._scan_running(False)
+        self.assertTrue(t.isEnabled())
+
+    def test_scale_and_patterns(self):
+        t = self.make_tab()
+        self.assertEqual(len(t.sliders), 1)
+        self.assertFalse(hasattr(t, "wb_pb"))
+        self.assertFalse(hasattr(t, "color_cb"))
+        t.sliders[0].setValue(73)
+        t.set_mode(ALL)
+        t.update_timer.timeout.emit()
+        t.ring.set_pwms.assert_called_with([73] * 24)
+        t.set_mode(ARC)
+        t.update_timer.timeout.emit()
+        t.ring.set_pwms.assert_called_with([73, 73] + [0] * 21 + [73])
+        self.assertEqual(t.rotation_diagram.count, 3)
+        self.assertIn("IR PWM 73", t.leds[24].toolTip())
+        t.diagram.only_buttons[1].click()
+        t.leds[8].click()
+        t.update_timer.timeout.emit()
+        t.ring.set_pwms.assert_called_with([0] * 6 + [73, 0] + [73] * 4 + [0] * 12)
+        t.bright_sb.setValue(0)
+        t.update_timer.timeout.emit()
+        self.assertEqual(t.diagram.count, 0)
+        t.ring.off.assert_called_once()
+        t._start()
+        self.assertIsNone(t.job)
+        t.set_mode(OFF)
+        self.assertFalse(t.update_timer.isActive())
+        t.ring.set_pixels.assert_not_called()
+        t.ring.set_brightness.assert_not_called()
+
+    def test_independent_cache_starts_off(self):
+        t = self.make_tab()
+        t.leds[9].click()
+        t.bright_sb.setValue(42)
+        t.led1_sb.setValue(120)
+        cache = {"ring_light": {"mode": ALL, "brightness": 90}}
+        t._cache_save(cache)
+        self.assertEqual(cache["ring_light"], {"mode": ALL, "brightness": 90})
+        self.assertFalse({"rgb", "color", "overrides"} & cache["ir_ring_light"].keys())
+        other = self.make_tab()
+        other._cache_load(json.loads(json.dumps(cache)))
+        self.assertEqual(other.mode(), OFF)
+        self.assertEqual(other.led1_sb.value(), 120)
+        other.ring.enable.assert_not_called()
+        other.set_mode(CUSTOM)
+        other.update_timer.timeout.emit()
+        other.ring.set_pwms.assert_called_with([0] * 8 + [42] + [0] * 15)
+
+    def test_rotation(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        from uscope.gui_plugins.ring_light.tab import RotationJob
+        t = self.make_tab()
+        t.bright_sb.setValue(67)
+        t.leds[9].click()
+        t.steps_cb.setCurrentIndex(t.steps_cb.findData(4))
+        t.width_sb.setValue(1)
+        t.mp4_cb.setChecked(False)
+        with tempfile.TemporaryDirectory() as folder:
+            t.ac.usc.app.return_value.snapshot_dir.return_value = folder
+            with patch.object(RotationJob, "start"):
+                t._start()
+            job = t.job
+            job.imager_get_auto_exposure = Mock(return_value=False)
+            job.sleep = Mock()
+            job.image = Mock(return_value=Image.new("L", (320, 240), 64))
+            job.run()
+            self.assertTrue(job.succeeded(), job.result_message)
+            out = Path(job.out_dir)
+            self.assertIn("_ir_ring_rotate", out.name)
+            self.assertTrue((out / "analysis" / "mean.jpg").is_file())
+            self.assertEqual(len(list(out.glob("frame_*.jpg"))), 4)
+            self.assertEqual([c.args[0] for c in t.ring.set_pwms.call_args_list],
+                             [[0] * i + [67] + [0] * (23 - i)
+                              for i in (0, 6, 12, 18, 8)])
+            self.assertTrue(t.start_pb.isEnabled())
+            self.assertEqual(t.diagram.count, 1)
+
+    def test_die_snapshot(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        from uscope.gui_plugins.ring_light.tab import DieSnapshotJob
+        t = self.make_tab()
+        t.die_current.setChecked(True)
+        t.die_axis.setValue(3)
+        t.die_frames.setValue(2)
+        t.bright_sb.setValue(80)
+        t.ring.iref.return_value = 9
+        t.ring.status.return_value = {"fault": "none", "en": True}
+        t.ring.pwms.side_effect = lambda: t.ring.set_pwms.call_args.args[0]
+        with tempfile.TemporaryDirectory() as folder:
+            t.ac.usc.app.return_value.snapshot_dir.return_value = folder
+            with patch.object(DieSnapshotJob, "start"):
+                t.die_start.click()
+            job = t.job
+            self.assertFalse(t.start_pb.isEnabled())
+            t.ac.imager_properties.auto_exposure_enabled.return_value = False
+            job.imager_get_disp_properties = Mock(return_value={})
+            from uscope.imager.image_sequence import CapturedImage
+            job.image_captured = Mock(side_effect=[
+                CapturedImage(Image.new("RGB", (128, 96), (x, 0, x)))
+                for x in (10, 30, 60, 100)])
+            job.run()
+            self.assertTrue(job.succeeded(), job.result_message)
+            out = Path(job.out_dir)
+            self.assertEqual(len(list(out.glob("*.png"))), 6)
+            self.assertEqual(json.loads((out / "capture.json").read_text())["pairs"],
+                             [[3, 15], [9, 21]])
+            with Image.open(out / "reference.png") as image:
+                self.assertEqual(image.size, (64, 48))
+                self.assertEqual(image.getextrema(), (50, 50))
+            with Image.open(out / "pair_2.png") as image:
+                self.assertEqual(image.getpixel((0, 0)), 80 * 257)
+            self.assertEqual(job.image_captured.call_count, 4)
+            self.assertEqual([c.args[0] for c in t.ring.set_pwms.call_args_list],
+                             [[80 if k in p else 0 for k in range(1, 25)]
+                              for p in ((3, 15), (9, 21))])
+            t.ring.set_current_ma.assert_called_once_with(24)
+            t.ring.set_iref.assert_called_once_with(9)
+            self.assertTrue(t.die_start.isEnabled())
+
+    def test_die_abort_restores_current(self):
+        import tempfile
+        from uscope.scripting import TestAborted
+        from uscope.gui_plugins.ring_light.tab import DieSnapshotJob
+        t = self.make_tab()
+        t.ring.iref.return_value = 0
+        t.die_current.setChecked(True)
+        t.bright_sb.setValue(255)
+        with tempfile.TemporaryDirectory() as folder:
+            t.ac.usc.app.return_value.snapshot_dir.return_value = folder
+            with patch.object(DieSnapshotJob, "start"):
+                t.die_start.click()
+            job = t.job
+            t.ac.imager_properties.auto_exposure_enabled.return_value = False
+            job.image_captured = Mock(side_effect=TestAborted())
+            job.run()
+            self.assertFalse(job.succeeded())
+            self.assertIn("Aborted", t.die_status.text())
+            t.ring.set_iref.assert_called_once_with(0)
+            self.assertTrue(t.die_start.isEnabled())
+
+    def test_die_rejects_auto_exposure(self):
+        import tempfile
+        from uscope.gui_plugins.ring_light.tab import DieSnapshotJob
+        t = self.make_tab()
+        t.bright_sb.setValue(255)
+        with tempfile.TemporaryDirectory() as folder:
+            t.ac.usc.app.return_value.snapshot_dir.return_value = folder
+            with patch.object(DieSnapshotJob, "start"):
+                t.die_start.click()
+            job = t.job
+            t.ac.imager_properties.auto_exposure_enabled.return_value = True
+            job.run()
+            t.ring.set_pwms.assert_not_called()
+            self.assertIn("manual exposure", t.die_status.text())
+
+    def test_die_planes(self):
+        import numpy as np
+        from uscope.gui_plugins.ring_light.die import ir_plane, fuse, led_pairs
+        self.assertEqual(led_pairs(6), [[6, 18], [12, 24]])
+        rgb = np.full((129, 129, 3), [20, 240, 40], dtype=np.uint8)
+        rgb[1, 1, 0] = 100
+        a = ir_plane(rgb)
+        self.assertEqual(a.shape, (64, 64))
+        self.assertEqual(a[0, 0], 40)
+        self.assertEqual(a[1, 1], 30)
+        with self.assertRaises(ValueError):
+            ir_plane(rgb[:, :, 0])
+        a = np.full((256, 256), 50, dtype=np.float32)
+        a[80:150, 90:168] = 255
+        detail, mask, ref = fuse(a, a)
+        self.assertEqual(mask[110, 120], 255)
+        self.assertEqual(mask[15, 15], 0)
+        self.assertTrue(np.all(detail == 128))
+        np.testing.assert_array_equal(a, ref)
+        b = a.copy()
+        b[:, 32:40] = 75
+        detail, mask, ref = fuse(a, b)
+        self.assertGreater(detail[15, 36], 200)
+        self.assertLess(fuse(b, a)[0][15, 36], 55)
+
+    def test_busy_camera_restores_controls(self):
+        import tempfile
+        from uscope.operations import OperationBusy
+        t = self.make_tab()
+        t.ac.reserve_script.side_effect = OperationBusy("Camera busy")
+        with tempfile.TemporaryDirectory() as folder:
+            t.ac.usc.app.return_value.snapshot_dir.return_value = folder
+            t._start()
+        self.assertIsNone(t.job)
+        self.assertTrue(t.lighting.isEnabled())
+        self.assertTrue(t.start_pb.isEnabled())
+        self.assertEqual(t.run_l.text(), "Camera busy")
+        t.ring.off.assert_called_once()
+
+
+class TestRingSync(unittest.TestCase):
+    """Exercise ScriptJob.image and real planner kinematics without USB."""
+
+    def setUp(self):
+        from uscope.config import USCKinematics
+        from uscope.imager.imager import MockImager
+        from uscope.imager.settling import CaptureSettling
+        from uscope.kinematics import Kinematics
+        from uscope.gui_plugins.ring_light.tab import RingCaptureJob
+        import threading
+
+        self.session = Mock()
+        scope = self.session.microscope
+        scope.motion = None
+        scope.capture_settling = CaptureSettling(mode="adaptive")
+        scope.usc.kinematics = USCKinematics({"frame_sync_frames_hdr": 3})
+        self.camera = scope.imager = MockImager()
+        scope.imager_ts.return_value = self.camera
+        scope.kinematics = Kinematics(microscope=scope)
+        scope.kinematics.configure(tsettle_motion=0, tsettle_hdr=.3,
+                                   tsettle_autofocus=0)
+        scope.kinematics.sleep = Mock()
+        self.ring = Mock(NLEDS=24)
+        self.job = RingCaptureJob(self.session, Mock(), self.ring, threading.Lock())
+        self.job.se = Mock()
+
+    def test_each_write_flushes_previous_light(self):
+        from PIL import Image
+        from uscope.imager.image_sequence import CapturedImage
+        from uscope.gui_plugins.ring_light.tab import arc_pixels
+
+        # Three stale frames per write, including subsequent steps without
+        # any camera property writes or stage motion.
+        queued = []
+        level = 0
+
+        def change(pixels):
+            nonlocal level
+            queued[:] = [level] * 3
+            level = next(i for i, p in enumerate(pixels, 1)
+                         if p not in (0, (0, 0, 0)))
+
+        def frame():
+            value = queued.pop() if queued else level
+            return CapturedImage(image=Image.new("L", (16, 16), value))
+
+        self.camera.get = Mock(side_effect=frame)
+        self.ring.set_pwms.side_effect = change
+        self.ring.set_pixels.side_effect = change
+        for rgb, mode in [(None, "processed"), ((64, 31, 32), "processed"),
+                          ((255, 220, 200), "raw")]:
+            for n in (1, 7, 13, 19):
+                pixels = arc_pixels(24, [n], rgb, 88)
+                im = self.job.capture_pattern([n], pixels, 88, rgb is None,
+                                              first=n == 1, mode=mode)
+                self.assertEqual(im.getpixel((0, 0)), n)
+        self.assertEqual(self.camera.get.call_count, 12 * 4)
+        self.assertEqual(self.session.microscope.kinematics.sleep.call_count, 12)
+
+    def test_uses_frozen_planner_settings_and_cancel(self):
+        from uscope.scripting import TestAborted
+        scope = self.session.microscope
+        settings = scope.capture_settling
+        scope.capture_settling = None
+        self.camera.get = Mock()
+        scope.kinematics.wait_imaging_ok = Mock(side_effect=lambda **kw: self.job.shutdown())
+        with self.assertRaises(TestAborted):
+            self.job.capture_pattern([1], [64] + [0] * 23, 64, True)
+        scope.kinematics.wait_imaging_ok.assert_called_once_with(
+            capture_settings=settings, poll=self.job.check_running)
+        self.camera.get.assert_not_called()

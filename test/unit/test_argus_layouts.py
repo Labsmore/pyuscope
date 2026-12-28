@@ -112,7 +112,8 @@ class LayoutTest(unittest.TestCase):
     def setUpClass(cls):
         uconfig.usc = None
         from uscope.gui_plugins.ring_light import GUI_PLUGINS
-        with mock.patch.object(GUI_PLUGINS[0], "present", return_value=False):
+        with mock.patch.object(GUI_PLUGINS[0], "present", return_value=False), \
+                mock.patch.object(GUI_PLUGINS[1], "present", return_value=False):
             cls.mw = MainWindow(microscope="mock-grbl", layout=cls.LAYOUT)
 
     @classmethod
@@ -173,12 +174,21 @@ class TestRingLayout(unittest.TestCase):
         from uscope.gui_plugins.ring_light.tab import RingLightTab
         uconfig.usc = None
         with mock.patch.object(GUI_PLUGINS[0], "present", return_value=True), \
+                mock.patch.object(GUI_PLUGINS[1], "present", return_value=True), \
                 mock.patch.object(RingLightTab, "_connect"):
             mw = MainWindow(microscope="mock-grbl", layout="camera")
         self.addCleanup(mw.shutdown)
         group = mw.group_widgets["Imager"]
         self.assertEqual([group.tabText(i) for i in range(group.count())],
-                         ["Controls", "HDR", "Stacking", "Misc", "Ring light"])
+                         ["Controls", "HDR", "Stacking", "Misc", "Ring light", "IR ring light"])
+        mw.show_tab("IRRingLight")
+        self.assertIs(group.currentWidget(), mw.get_tab("IRRingLight"))
+        ir = mw.get_tab("IRRingLight")
+        ir.die_scan.setChecked(True)
+        pc = {"points-xy3p": {}}
+        mw.update_pconfig(pc)
+        self.assertEqual(pc["ir_die"]["die_frames"], 4)
+        self.assertFalse(pc["ir_die"]["strong_mask"])
         self.assertEqual(mw.tab_widget.indexOf(mw.get_tab("RingLight")), -1)
         mw.show_tab("RingLight")
         self.assertIs(mw.tab_widget.currentWidget(), group)
@@ -203,7 +213,7 @@ class TestCameraLayout(LayoutTest):
 
     def test_tabs(self):
         expected = [name for name in gui_plugins.LAYOUTS["camera"]
-                    if name != "RingLight"]
+                    if name not in ("RingLight", "IRRingLight")]
         self.assertEqual(list(self.mw.ac.tabs), expected)
         for name in ("Panorama", "Minimap", "Batch", "GRBL"):
             self.assertIsNone(self.mw.get_tab(name), name)

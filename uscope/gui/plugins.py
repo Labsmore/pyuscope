@@ -315,6 +315,7 @@ LAYOUTS = {
         "Measure",
         "Imager",
         "RingLight",
+        "IRRingLight",
         "Calibrate",
         "Fiducial",
         "Scripting",

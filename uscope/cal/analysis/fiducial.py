@@ -9,7 +9,7 @@ scale calibration's moves
 import cv2
 import numpy as np
 
-from uscope.cal.analysis.centroid import _as_gray
+from uscope.cal.analysis.centroid import _as_gray, disk_center
 
 # find_centroid() default threshold (8 bit)
 THRESHOLD = 127
@@ -161,6 +161,9 @@ def analyze_image(im, threshold=THRESHOLD, move_fraction=MOVE_FRACTION):
 
     dot_c = big[0]
     dot_mask = labels == dot_c["label"]
+    center = disk_center(dot_mask.astype(np.uint8))
+    if center is not None:
+        dot_c["cx"], dot_c["cy"] = center
     core = cv2.erode(dot_mask.astype(np.uint8), np.ones(
         (9, 9), np.uint8)) > 0
     if not core.any():

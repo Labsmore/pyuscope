@@ -36,6 +36,17 @@ def _dot_image(w=80, h=80, cx=30.0, cy=40.0, r=6):
 
 
 class TestCentroid(unittest.TestCase):
+    def test_dirty_disk(self):
+        image = np.array(_dot_image(500, 500, 250, 250, 76))
+        image[228:257, 280:304] = 0
+        image[259:262, 185:230] = 0
+        image[31:38, 401:411] = 255
+        for frame in [image, image.astype(np.uint16) * 257]:
+            np.testing.assert_allclose(find_centroid(frame), (250, 250), atol=.1)
+            result = fiducial.analyze_image(frame)
+            self.assertTrue(result["ok"])
+            np.testing.assert_allclose(result["centroid"], (250, 250), atol=.1)
+
     def test_finds_dot(self):
         im = _dot_image(cx=30, cy=40, r=6)
         x, y = find_centroid(im)

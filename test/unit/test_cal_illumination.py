@@ -329,6 +329,17 @@ class TestPluginRun(unittest.TestCase):
 
 
 class TestTables(unittest.TestCase):
+    def test_rgb_gain_rounding(self):
+        rng = np.random.default_rng(13)
+        image = rng.integers(0, 256, size=(19, 31, 3), dtype=np.uint8)
+        gain = rng.uniform(.3, 3., size=image.shape).astype(np.float32)
+        gain[0] = .5
+        for top in (10., 1.e9):
+            gain[1] = top
+            expected = np.clip(np.rint(image * gain), 0, 255).astype(np.uint8)
+            np.testing.assert_array_equal(IlluminationTables(gain).apply(image),
+                                          expected)
+
     def test_stack_median_native_depth_files(self):
         tmp = tempfile.mkdtemp(dir=_TMP)
         fns = []

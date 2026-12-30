@@ -54,6 +54,13 @@ def stack_median(images, band_rows=STACK_BAND_ROWS):
     if not images:
         raise ValueError("No images to stack")
     first = _as_frame(images[0])
+    if len(images) == 2:
+        # The median of two samples is their midpoint. Avoid partitioning
+        # every pixel of each full-sensor pair in a quick response sweep.
+        second = _as_frame(images[1])
+        if first.shape != second.shape:
+            raise ValueError("Frame sizes differ")
+        return np.add(first, second, dtype=np.float32) * .5
     shape = (len(images), ) + first.shape
     scratch = None
     if len(images) * first.nbytes > STACK_RAM_BYTES:
@@ -320,6 +327,13 @@ class IlluminationTables:
         """Return corrected array, same shape/dtype family as input (uint8/16)."""
         arr = np.asarray(image)
         orig_dtype = arr.dtype
+        # Fuse gain, round and saturate on the common 8-bit RGB path.
+        # OpenCV rounds via int32, so fall back for extreme gain maps.
+        if (orig_dtype == np.uint8 and arr.ndim == 3 and arr.shape[2] == 3
+                and self.response is None and self.dark is None
+                and self.mask is None and self.gain.shape == arr.shape
+                and arr.size and self.gain.max() < 2**23):
+            return cv2.multiply(arr, self.gain, dtype=cv2.CV_8U)
         if self.response is not None:
             work = self._apply_linear(arr)
         else:

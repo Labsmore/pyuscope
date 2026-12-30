@@ -80,8 +80,30 @@ def local_drop_pct(frame, xy):
     return float(100 * (1 - patch[r2 <= 7**2].mean() / ring))
 
 
-def check_grid(ds, flat=None):
-    recs = ds.captures()
+def dirty_sites(fields):
+    """Compare each site with the median sensor pattern, preserving vignetting.
+
+    Ignore the dark rim. Reject a 20% brightness shift, or a 15% local
+    discrepancy across at least 0.5% of the illuminated tiles. Smaller
+    specks are removed by the per-pixel median during stacking.
+    """
+    levels = np.array([np.median(f) for f in fields])
+    normalized = [f / max(level, 1e-6) for f, level in zip(fields, levels)]
+    model = np.median(normalized, axis=0)
+    lit = model > .25
+    typical = np.median(levels)
+    if not lit.any() or typical <= 0:
+        return list(range(len(fields)))
+    return [
+        i for i, field in enumerate(normalized)
+        if not .8 <= levels[i] / typical <= 1.2 or
+        np.mean(np.abs(field[lit] / model[lit] - 1) > .15) >= .005
+    ]
+
+
+def check_grid(ds, flat=None, recs=None):
+    if recs is None:
+        recs = ds.captures()
     if len(recs) < 6 or any("row" not in r or "col" not in r for r in recs):
         return None
     site = dim_site(flat) if flat is not None else None

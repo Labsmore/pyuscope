@@ -49,20 +49,20 @@ class UsableAreaCal(Calibration):
         # Prefer reusing a sibling flat_field dataset of the full sensor
         sibling = os.path.join(os.path.dirname(ds.path), "flat_field")
         per_resolution = bool(self.option(ctx, ALL_RESOLUTIONS))
+        per_objective = ctx.option(self.name, "per_objective", self.per_objective)
+        ds.manifest["objective"] = ctx.objective_config()
         if os.path.exists(os.path.join(sibling, "ff.npz")) and _uncropped(
                 sibling):
             ds.manifest["params"] = {
                 "from": sibling,
-                "per_objective": self.per_objective,
+                "per_objective": per_objective,
                 "per_resolution": per_resolution,
             }
             ds.save_manifest()
             return
-        obj = ctx.objective_config()
-        ds.manifest["objective"] = obj
         ds.manifest["params"] = {
             "n": 3,
-            "per_objective": self.per_objective,
+            "per_objective": per_objective,
             "per_resolution": per_resolution,
         }
         ds.save_manifest()

@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image
 
 from uscope.cal import flat_target
-from uscope.cal.analysis.flat_check import check_grid
+from uscope.cal.analysis.flat_check import check_grid, dirty_sites, tiles
 from uscope.cal.analysis.color import center_roi
 from uscope.cal.analysis.illumination import (
     MASK_MAX_FRAC,
@@ -42,7 +42,7 @@ def settled_capture(ctx):
     ctx.wait_imaging_ok()
     ctx.sleep(0.3)
     # The frame in flight may predate the last setting change
-    ctx.image()
+    ctx.image_captured(mode="raw")
     return ctx.image_captured(mode="raw")
 
 
@@ -137,6 +137,8 @@ class FlatFieldCal(Calibration):
                    "use_rectangle", "Use saved rectangle", False,
                    "Move in XY to the saved target before exposure adjustment. "
                    "Sample the rectangle including its corner image centers."),
+               CalOption("reject_dirty", "Reject dirty sites", True,
+                         "Exclude anomalous grid frames before median stacking."),
                all_resolutions_option())
 
     def estimate_seconds(self, ctx, quality=Quality.QUICK):
@@ -191,6 +193,8 @@ class FlatFieldCal(Calibration):
         ds.manifest["exposure_start"] = exposure_was
         ds.manifest["dark_file"] = self._store_dark(ctx, ds)
         ds.manifest["response_file"] = self._store_response(ctx, ds)
+        if ctx.option(self.name, "require_measured_ceiling", False):
+            ds.manifest["params"]["require_measured_ceiling"] = True
         ds.save_manifest()
         origin = ctx.save_origin()
         if not rectangle:
@@ -266,6 +270,19 @@ class FlatFieldCal(Calibration):
             return Result(self.name,
                           ok=False,
                           message="Captured with a crop: re-run at full frame")
+        rejected = []
+        options = ds.manifest.get("params", {}).get("options", {})
+        if options.get("reject_dirty") and len(recs) >= 6:
+            bad = dirty_sites([tiles(load_frame(ds.capture_abspath(r)))
+                               for r in recs])
+            rejected = [recs[i]["fn"] for i in bad]
+            if rejected:
+                log("Rejected flat sites: " + ", ".join(rejected))
+            if len(recs) - len(bad) < max(6, len(recs) * .6):
+                return Result(self.name, ok=False,
+                              values={"rejected": rejected, "too_few_clean": True},
+                              message="Too few clean flat-field sites")
+            recs = [r for i, r in enumerate(recs) if i not in bad]
         fns = [ds.capture_abspath(r) for r in recs]
         full_scale = frame_full_scale(load_frame(fns[0]))
         flat = stack_median(fns)
@@ -274,6 +291,7 @@ class FlatFieldCal(Calibration):
         response = self._load_response(ds, flat.shape, full_scale, log)
         linear = flat
         linear_dark = dark
+        saturated = float((flat >= full_scale).mean())
         if response is not None:
             saturated = float(response.saturated(flat).mean())
             if saturated > 0.001:
@@ -335,9 +353,13 @@ class FlatFieldCal(Calibration):
             extra=dict(meta, dataset_file=npz),
         )
         ok = 1.0 <= ratio < 8.0
-        values = {"ratio_90_10": ratio}
+        values = {"ratio_90_10": ratio, "saturated_fraction": saturated}
         message = "90/10 illumination ratio %0.2f" % ratio
-        check = check_grid(ds, flat)
+        if options.get("reject_dirty"):
+            values["rejected"] = rejected
+        if rejected:
+            message += ", rejected %u sites" % len(rejected)
+        check = check_grid(ds, flat, recs)
         if check:
             values["shading_check"] = check
             if "before_pct" in check:
@@ -389,6 +411,12 @@ class FlatFieldCal(Calibration):
             response = CameraResponse.load(fn)
             if response is None or response.channels not in (1, channels):
                 continue
+            if ds.manifest.get("params", {}).get("require_measured_ceiling"):
+                reached = response.meta.get("ceiling_reached")
+                if not reached or not all(reached):
+                    log("Skipping response without measured saturation in "
+                        "every channel to preserve highlights")
+                    continue
             differ = response_controls_differ(
                 response.meta.get("disp_properties"),
                 ds.manifest.get("disp_properties"))

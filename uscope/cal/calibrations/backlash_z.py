@@ -44,6 +44,7 @@ class BacklashZCal(Calibration):
             "step": step,
             "n_pm": n_pm,
             "repeats": repeats,
+            "approach": ctx.approach().get("z"),
         }
         ds.manifest["objective"] = obj
         ds.save_manifest()
@@ -111,7 +112,10 @@ class BacklashZCal(Calibration):
             series.setdefault(key, {"z": [], "s": []})
             series[key]["z"].append(r["z"])
             series[key]["s"].append(score)
+        boundary = 0
         for (direction, _rep), d in series.items():
+            if np.argmax(d["s"]) in (0, len(d["s"]) - 1):
+                boundary += 1
             z_peak, _s = peak_quadratic(d["z"], d["s"])
             peaks[direction].append(z_peak)
         if not peaks["up"] or not peaks["down"]:
@@ -140,6 +144,9 @@ class BacklashZCal(Calibration):
                           "sign": sign,
                           "compensation": compensation,
                       },
+                      stats={"boundary_peaks": boundary,
+                             "approach": ds.manifest.get("params", {}).get("approach"),
+                             "deltas_mm": deltas},
                       ok=ok,
                       message="Z backlash %0.1f um" % (backlash * 1000),
                       entries=[entry])

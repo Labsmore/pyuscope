@@ -263,7 +263,11 @@ class BacklashXYCal(Calibration):
         reg_d = ds_um[len(ds_um) // 3:]
         reg_x = keys[len(keys) // 3:]
         m, b = linear_fit(reg_x, reg_d)
-        return keys, ds_um, reg_x, m, b, invert_linear(m, b, 0.0)
+        backlash = invert_linear(m, b, 0.0)
+        # Roundoff at zero must not fail a perfect stage.
+        if abs(backlash) < 1e-10:
+            backlash = 0.0
+        return keys, ds_um, reg_x, m, b, backlash
 
     def _plot(self,
               ds,

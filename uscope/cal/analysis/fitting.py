@@ -36,7 +36,8 @@ def peak_quadratic(xs, ys):
     if a >= 0:
         return float(xs[i]), float(ys[i])
     x_peak = -b / (2 * a)
-    x_peak = float(np.clip(x_peak, xs[lo], xs[hi - 1]))
+    # A reverse Z sweep has descending coordinates.
+    x_peak = float(np.clip(x_peak, xs[lo:hi].min(), xs[lo:hi].max()))
     y_peak = float(a * x_peak**2 + b * x_peak + c)
     return x_peak, y_peak
 

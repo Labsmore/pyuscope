@@ -104,6 +104,7 @@ class ZSquareCal(Calibration):
         n_steps, settle = (11, 0.1) if quality == Quality.QUICK else (21, 0.3)
         obj = ctx.objective_config() or {}
         half = sweep_range_mm(obj)
+        half = min(half, ctx.option(self.name, "max_range_mm", RANGE_MAX_MM))
         # Steps go the way compensated moves finish: no compensation moves
         z_dir = ctx.approach()["z"] or +1
         ds.manifest["params"] = {

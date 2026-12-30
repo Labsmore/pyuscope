@@ -155,6 +155,16 @@ def _run(ctx, quality="quick"):
 
 class TestZSquare(unittest.TestCase):
 
+    def test_auto_sweep_limit(self):
+        ctx = _ZCtx()
+        ctx.FOV_MM = .664
+        normal = ctx.option
+        ctx.option = lambda name, key, default=None: (
+            .025 if key == "max_range_mm" else normal(name, key, default))
+        ds, _ = _run(ctx)
+        self.assertAlmostEqual(ctx.max_dz, .025)
+        self.assertAlmostEqual(ds.manifest["params"]["range_mm"], .025)
+
     def test_lean(self):
         ctx = _ZCtx(lean=(0.035, -0.01))
         ds, result = _run(ctx)

@@ -38,8 +38,8 @@ SUMMARY_KNOTS = 33
 # Consistency metric: frames binned to about this width
 METRIC_WIDTH = 640
 # Camera controls that shape the curve: a response only holds for these values
-RESPONSE_CONTROLS = ("Gain", "Gamma", "Contrast", "Brightness", "Saturation",
-                     "Hue", "Sharpness", "Backlight Compensation")
+RESPONSE_CONTROLS = ("Gain", "expoagain", "Gamma", "Contrast", "Brightness",
+                     "Saturation", "Hue", "Sharpness", "Backlight Compensation")
 
 
 class CameraResponse:

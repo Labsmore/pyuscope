@@ -5,8 +5,10 @@ correction and software auto exposure
 """
 
 import os
+from copy import copy
 
 import numpy as np
+from PIL import Image
 
 from uscope.cal.analysis.illumination import (frame_full_scale, load_frame,
                                               stack_median)
@@ -41,11 +43,34 @@ def _frame_means(cap):
     k = (LUT_SIZE - 1) / frame_full_scale(arr)
     if arr.ndim == 2:
         arr = arr[:, :, None]
-    return arr[::4, ::4].astype(np.float32).mean(axis=(0, 1)) * k
+    return arr[::4, ::4].mean(axis=(0, 1), dtype=np.float64) * k
 
 
 def _same(a, b):
     return bool(np.all(np.abs(np.asarray(a) - np.asarray(b)) < PLATEAU_EPS))
+
+
+def average_exposure(ctx, first, count):
+    """Average independent frames at fixed exposure without retaining a stack."""
+    def pixels(cap):
+        return cap.data if cap.data is not None else np.asarray(cap.image)
+
+    frame = pixels(first)
+    total = frame.astype(np.float32)
+    for _ in range(count - 1):
+        ctx.check_running()
+        other = pixels(ctx.image_captured(mode="raw"))
+        if other.shape != frame.shape or other.dtype != frame.dtype:
+            raise ValueError("Frame format changed during exposure averaging")
+        total += other
+    total /= count
+    np.rint(total, out=total)
+    averaged = copy(first)
+    if first.data is not None:
+        averaged.data = total.astype(frame.dtype)
+    else:
+        averaged.image = Image.fromarray(total.astype(frame.dtype))
+    return averaged
 
 
 class ExposureLinearityCal(Calibration):
@@ -81,6 +106,9 @@ class ExposureLinearityCal(Calibration):
         for r in range(repeats):
             cap = settled_capture(ctx) if r == 0 else ctx.image_captured(
                 mode="raw")
+            count = ds.manifest["params"].get("frames_per_repeat", 1)
+            if count > 1:
+                cap = average_exposure(ctx, cap, count)
             record_capture_format(ds, cap)
             means = _frame_means(cap)
             basename = "e%06d_r%02u.tif" % (int(exp), r)
@@ -97,6 +125,10 @@ class ExposureLinearityCal(Calibration):
         step = STEP[quality]
         repeats = REPEATS[quality]
         max_points = MAX_POINTS[quality]
+        if ctx.option(self.name, "dense_sweep", False):
+            # Insert a logarithmic midpoint between successive levels.
+            step = step ** .5
+            max_points *= 2
         current = ctx.exposure()
         if current is None:
             raise ValueError("Camera has no exposure control")
@@ -105,6 +137,7 @@ class ExposureLinearityCal(Calibration):
         ds.manifest["params"] = {
             "step": step,
             "repeats": repeats,
+            "frames_per_repeat": ctx.option(self.name, "frames_per_repeat", 1),
             "start_exposure": current,
             "exposure_range": rng,
         }
@@ -265,7 +298,7 @@ class ExposureLinearityCal(Calibration):
         ret = {
             "disp_properties": props,
             "pixel_format": imager.get("pixel_format"),
-            "gain": props.get("Gain"),
+            "gain": props.get("Gain", props.get("expoagain")),
         }
         return {k: v for k, v in ret.items() if v is not None}
 

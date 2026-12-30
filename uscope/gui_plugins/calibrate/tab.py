@@ -1131,14 +1131,17 @@ class CalResultPanel(QGroupBox):
 class FlatTargetPanel(QGroupBox):
     """Save valid center positions, independent of the MR400 selection."""
 
-    def __init__(self, ac):
+    def __init__(self, ac, teach_z=False):
         super().__init__("Flat-field target • image centers")
         self.ac = ac
+        self.teach_z = teach_z
         layout = QGridLayout(self)
         hint = QLabel(
             "Jog to each corner with the full image on the uniform target. "
-            "Set the image centers, then check Use saved rectangle. "
-            "Only XY is stored. Verify clearance and focus at the current Z.")
+            + ("Auto calibration uses the last corner's Z for this objective. "
+               "Go to XY leaves Z unchanged." if teach_z else
+               "Teaching XY here clears the auto calibration height. "
+               "Verify clearance and focus at the current Z."))
         hint.setWordWrap(True)
         layout.addWidget(hint, 0, 0, 1, 5)
         self.coords = {}
@@ -1158,10 +1161,36 @@ class FlatTargetPanel(QGroupBox):
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status, 3, 0, 1, 5)
+        if teach_z:
+            self.height = QLabel()
+            self.set_z = QPushButton("Set current Z")
+            self.clear_z = QPushButton("Clear Z")
+            self.set_z.clicked.connect(lambda: self._focus(True))
+            self.clear_z.clicked.connect(lambda: self._focus(False))
+            layout.addWidget(self.height, 4, 0, 1, 3)
+            layout.addWidget(self.set_z, 4, 3)
+            layout.addWidget(self.clear_z, 4, 4)
+        self.refresh()
+
+    def _focus(self, teach):
+        scope = self.ac.microscope
+        try:
+            pos = self.ac.motion_thread.get_pos_cache() if teach else None
+            if teach and (not pos or pos.get("z") is None):
+                raise ValueError("Stage Z not known yet")
+            flat_target.set_focus(scope.cal_store, scope.get_active_objective(),
+                                  pos["z"] if teach else None)
+        except Exception as e:
+            QMessageBox.warning(self, "Flat-field target", str(e))
         self.refresh()
 
     def refresh(self):
         store = getattr(self.ac.microscope, "cal_store", None)
+        if self.teach_z:
+            z = flat_target.focus_z(store, self.ac.microscope.get_active_objective())
+            self.height.setText("White target Z • %.5f mm" % z if z is not None
+                                else "White target Z • use starting height")
+            self.clear_z.setEnabled(z is not None)
         points = flat_target.positions(store)
         for key, label in self.coords.items():
             p = points.get(key, {})
@@ -1183,7 +1212,9 @@ class FlatTargetPanel(QGroupBox):
 
     def _save(self, key, pos):
         try:
-            flat_target.set_corner(self.ac.microscope.cal_store, key, pos)
+            scope = self.ac.microscope
+            flat_target.set_corner(scope.cal_store, key, pos,
+                                   scope.get_active_objective() if self.teach_z else None)
         except Exception as e:
             QMessageBox.warning(self, "Flat-field target", str(e))
         self.refresh()

@@ -27,7 +27,26 @@ def _xy(pos):
     return point
 
 
-def set_corner(store, key, pos):
+def focus_z(store, objective):
+    value = store.get_value(KEY, {}) if store else None
+    focus = value.get("focus") if isinstance(value, dict) else None
+    if isinstance(focus, dict) and objective and focus.get("objective") == objective:
+        return focus.get("z")
+
+
+def _save(store, points, objective, z):
+    if z is not None:
+        if not objective or not math.isfinite(float(z)):
+            raise ValueError("Select the objective and check the stage Z")
+        points["focus"] = dict(objective=objective, z=float(z))
+    store.set(CalEntry(key=KEY, value=points, source="manual"))
+
+
+def set_focus(store, objective, z):
+    _save(store, positions(store), objective, z)
+
+
+def set_corner(store, key, pos, objective=None):
     if key not in CORNERS:
         raise ValueError("Unknown flat-field corner")
     points = positions(store)
@@ -35,7 +54,8 @@ def set_corner(store, key, pos):
         points.pop(key, None)
     else:
         points[key] = _xy(pos)
-    store.set(CalEntry(key=KEY, value=points, source="manual"))
+    # A new rectangle invalidates any height from a previous setup.
+    _save(store, points, objective, pos.get("z") if pos and objective else None)
 
 
 def bounds(store, motion=None):

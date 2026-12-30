@@ -33,7 +33,8 @@ class SettleCal(Calibration):
     def collect(self, ctx, ds, quality=Quality.QUICK):
         obj = ctx.objective_config()
         repeats = 2 if quality == Quality.QUICK else 4
-        window = 1.0 if quality == Quality.QUICK else 2.0
+        window = 2.5 if quality == Quality.QUICK else 4.0
+        raw = ctx.option(self.name, "sensor_frames", False)
         axes = "xy"
         if ctx.has_z():
             axes += "z"
@@ -47,6 +48,7 @@ class SettleCal(Calibration):
             "window_s": window,
             "pitch": pitch,
             "axes": axes,
+            "sensor_frames": raw,
         }
         ds.manifest["objective"] = obj
         ds.save_manifest()
@@ -56,16 +58,25 @@ class SettleCal(Calibration):
         for axis in axes:
             for rep in range(repeats):
                 ctx.check_running()
-                ctx.move_absolute({axis: origin[axis]})
+                # Settle on the feature. A 70% field move away from
+                # center would leave the dot outside the camera view.
+                ctx.move_absolute({axis: origin[axis] + pitch[axis]})
                 ctx.sleep(0.3)
-                ctx.move_relative({axis: pitch[axis]})
-                t0 = time.time()
+                ctx.move_absolute({axis: origin[axis]})
+                t0 = time.monotonic()
                 i = 0
-                while time.time() - t0 < window:
-                    cap = ctx.image_captured(wait_imaging_ok=False)
-                    dt = time.time() - t0
+                while time.monotonic() - t0 < window:
+                    ctx.check_running()
+                    cap = ctx.image_captured(wait_imaging_ok=False,
+                                             mode="raw" if raw else "processed")
+                    dt = time.monotonic() - t0
                     basename = "%s_r%02u_%03u.tif" % (axis, rep, i)
-                    cap.save(ds.capture_path(basename))
+                    if raw:
+                        # Avoid counting flat correction and white balance
+                        # as stage motion. Both measurements use luminance.
+                        cap.image.convert("L").save(ds.capture_path(basename))
+                    else:
+                        cap.save(ds.capture_path(basename))
                     ds.manifest["captures"].append({
                         "fn": "images/%s" % basename,
                         "axis": axis,
@@ -106,11 +117,17 @@ class SettleCal(Calibration):
             if len(d["t"]) < 3:
                 continue
             if axis == "z":
-                span = max(np.ptp(d["v"]), 1e-6)
-                tol = 0.02 * span
+                # Slow cameras can miss most of the transient. Use the
+                # final focus score as reference, independent of that span.
+                if d["v"][-1] <= 0:
+                    continue
+                tol = 0.02 * d["v"][-1]
             else:
                 tol = 0.5  # pixels
-            t_s, ok = settle_time(d["t"], d["v"], tol)
+            t_s, ok = settle_time(d["t"], d["v"], tol, min_hold=.2)
+            if not ok or t_s > d["t"][-2]:
+                log("%s repeat %u did not stabilize" % (axis, _rep))
+                continue
             per_axis.setdefault(axis, []).append(t_s)
 
         values = {}
@@ -123,18 +140,22 @@ class SettleCal(Calibration):
             values["%s_s" % axis] = t
             worst = max(worst, t)
             log("%s settle %0.3f s" % (axis, t))
-        if worst:
+        params = ds.manifest.get("params", {})
+        complete = all(len(per_axis.get(axis, ())) == params.get("repeats", 1)
+                       for axis in params.get("axes", "xy"))
+        if worst and complete:
             entries.append(
                 CalEntry(key="kinematics.tsettle_motion",
                          value=worst,
                          scope=scope,
                          unit="s"))
         self._plot(ds, by)
-        ok = worst < 5.0 and bool(per_axis)
+        ok = complete and 0 < worst < 5.0
         return Result(self.name,
                       values=values,
                       ok=ok,
-                      message="settle %0.3f s (worst axis)" % worst,
+                      message=("settle %0.3f s (worst axis)" % worst
+                               if complete else "Incomplete settling observation"),
                       stats=per_axis,
                       entries=entries)
 

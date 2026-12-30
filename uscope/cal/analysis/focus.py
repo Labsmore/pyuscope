@@ -47,7 +47,7 @@ def settle_time(times, values, tolerance, min_hold=0.0):
             last_bad = i
     if last_bad < 0:
         t = float(times[0])
-        return t, True
+        return t, bool(times[-1] - t >= min_hold)
     if last_bad >= len(times) - 1:
         return float(times[-1]), False
     t = float(times[last_bad + 1])

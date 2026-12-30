@@ -227,6 +227,13 @@ class ScaleCal(Calibration):
         obj = ctx.objective_config()
         moves = self._n_moves(quality)
         plus_minus = obj["x_view"] * self.MOVE_FOV
+        matched = ctx.option(self.name, "matched_approach", False)
+        if matched:
+            eps = ctx.motion_epsilon()
+            if eps.get("x") and eps["x"] == eps.get("y"):
+                steps = round(plus_minus / eps["x"])
+                if steps:
+                    plus_minus = steps * eps["x"]
         ds.manifest["params"] = {
             "n_moves": moves,
             "plus_minus_mm": plus_minus,
@@ -235,6 +242,8 @@ class ScaleCal(Calibration):
             "target_objective": target,
             track.OPTION: track.ctx_mode(ctx, self.name),
         }
+        if matched:
+            ds.manifest["params"]["run_in_mm"] = .1
         ds.manifest["params"].update(self._scalars(ctx.microscope))
         ds.manifest["objective"] = obj
         ds.save_manifest()
@@ -261,20 +270,34 @@ class ScaleCal(Calibration):
             ctx.wait_xy_sleep()
             capture("origin.tif", side="origin")
             for axis in "xy":
-                for movei in range(moves):
-                    ctx.check_running()
-                    progress((movei + (0 if axis == "x" else moves)) /
-                             (2 * moves), "%s %u/%u" % (axis, movei + 1, moves))
-                    for side, sign in (("plus", 1), ("minus", -1)):
-                        ctx.move_absolute(
-                            {axis: origin[axis] + sign * plus_minus})
-                        ctx.wait_xy_sleep()
-                        if quality != Quality.QUICK:
-                            ctx.sleep(0.3)
-                        capture("%s_%03u_%s.tif" % (axis, movei, side),
-                                axis=axis,
-                                side=side,
-                                move=movei)
+                if matched:
+                    ctx.backlash_disable()
+                try:
+                    for movei in range(moves):
+                        ctx.check_running()
+                        progress((movei + (0 if axis == "x" else moves)) /
+                                 (2 * moves), "%s %u/%u" % (axis, movei + 1, moves))
+                        # Approach both endpoints in the same direction.
+                        # Alternate directions to expose direction bias.
+                        first = -1 if matched and movei % 2 == 0 else 1
+                        if matched:
+                            run_in = plus_minus + ds.manifest["params"]["run_in_mm"]
+                            ctx.move_absolute({axis: origin[axis] + first * run_in})
+                        for sign in (first, -first):
+                            side = "plus" if sign == 1 else "minus"
+                            ctx.move_absolute(
+                                {axis: origin[axis] + sign * plus_minus})
+                            ctx.wait_xy_sleep()
+                            if quality != Quality.QUICK:
+                                ctx.sleep(0.3)
+                            capture("%s_%03u_%s.tif" % (axis, movei, side),
+                                    axis=axis, side=side, move=movei,
+                                    direction=-first if matched else sign)
+                finally:
+                    if matched:
+                        ctx.backlash_enable()
+                if matched:
+                    ctx.move_absolute({axis: origin[axis]})
             ds.save_manifest()
 
         cal_sites.each(ctx, ds, self, collect_site)
@@ -498,7 +521,7 @@ class ScaleCal(Calibration):
         if site_scales:
             msg += " (%u sites combined)" % len(site_scales)
         for d in values.get("fiducial_diameters") or ():
-            msg += ". %s diameter %+0.2f%% vs nominal (not applied)" % (
+            msg += ". %s diameter %+0.2f%% vs nominal (cross-check only)" % (
                 d["label"], d["error_pct"])
         self._plot(ds, axes, um_per_pix_old)
         return Result(self.name,

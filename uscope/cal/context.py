@@ -15,8 +15,10 @@ class CalContext:
                  prompt_fn=None,
                  progress_fn=None,
                  options=None,
-                 xy_sleep=0.0):
+                 xy_sleep=0.0,
+                 strict_restore=False):
         self.plugin = plugin
+        self.strict_restore = strict_restore
         # {calibration name: {option key: value}}
         self.options = options or {}
         # Seconds wait_xy_sleep() sleeps after a critical XY move. CalSession
@@ -240,6 +242,8 @@ class CalContext:
             if moved:
                 self.move_absolute(moved)
         except Exception:
+            if self.strict_restore:
+                raise
             self.log("WARNING: failed to restore origin")
 
     def wait_imaging_ok(self):

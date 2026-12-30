@@ -462,3 +462,53 @@ class TestAutomatic(unittest.TestCase):
             self.job.run_job()
         self.assertEqual(self.moves, [dict(x=3, y=4)])
         self.assertIn("interrupted", (self.job.path / "summary.json").read_text())
+
+
+class TestAutoWidget(unittest.TestCase):
+    def test_buttons_and_busy_state(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtWidgets import QApplication
+        from uscope.gui_plugins.calibrate.tab import AutoCalibrationWidget
+
+        app = QApplication.instance() or QApplication([])
+        ac = Mock()
+        ac.microscope.cal_store = CalStore(None)
+        ac.microscope.get_active_objective.return_value = "20x"
+        ac.motion_thread.get_pos_cache.return_value = dict(x=1, y=2, z=-4)
+        ac.scan_runner.is_running.return_value = False
+        ac.is_idle.return_value = True
+        tab = Mock(running_page=None)
+        page = AutoCalibrationWidget(ac, tab)
+        self.assertEqual(page.slide.slide_view.pixmap().width(), 540)
+        self.assertFalse(page.slide.slide_view.isHidden())
+        page.white.buttons["lower_left", "Set to current"].click()
+        self.assertIn("-4.00000", page.white.height.text())
+        page.white.clear_z.click()
+        self.assertFalse(page.white.clear_z.isEnabled())
+        page.white.set_z.click()
+        self.assertTrue(page.white.clear_z.isEnabled())
+
+        def set_running(value):
+            tab.running_page = value
+            page.refresh()
+
+        tab.set_running.side_effect = set_running
+        with patch("uscope.cal.automatic.AutoCalibrationJob") as make:
+            for button, update in ((page.test, False),
+                                   (page.update_button, True)):
+                button.click()
+                self.assertEqual(make.call_args.kwargs["update"], update)
+                make.return_value.start.assert_called_once()
+                self.assertFalse(page.test.isEnabled())
+                self.assertFalse(page.update_button.isEnabled())
+                self.assertFalse(page.white.isEnabled())
+                page.done(SimpleNamespace(succeeded=lambda: True,
+                                          path=None, outcomes={}))
+                self.assertTrue(page.update_button.isEnabled())
+                make.reset_mock()
+            ac.is_idle.return_value = False
+            page.test.click()
+            make.assert_not_called()
+        page.deleteLater()
+        app.processEvents()

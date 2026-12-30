@@ -9,8 +9,8 @@ import glob
 import os
 import traceback
 
-from PyQt5.QtCore import QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QImage, QPixmap
+from PyQt5.QtCore import QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QDesktopServices, QFont, QImage, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QAbstractScrollArea,
@@ -1499,6 +1499,7 @@ class CalRunWidget(QWidget):
         super().__init__(parent)
         self.ac = ac
         self.name = name
+        self.run_title = get_cal(name).title
         self.tab = tab
         self.plugin = None
         self.host = QtScriptHost(parent=self)
@@ -2015,7 +2016,7 @@ class CalRunWidget(QWidget):
         for pb in self.run_pbs:
             pb.setEnabled(other is None)
         if other is not None and not mine:
-            self.status.setText("%s is running" % get_cal(other.name).title)
+            self.status.setText("%s is running" % other.run_title)
         elif other is None and self.status.text().endswith(" is running"):
             self.status.setText("Idle")
         have_results = (not mine and self.plugin is not None
@@ -2523,6 +2524,123 @@ class CalPrepareWidget(QWidget):
                     len(entries))
 
 
+class AutoCalibrationWidget(QWidget):
+    run_title = "Auto calibration"
+
+    def __init__(self, ac, tab):
+        super().__init__()
+        self.ac, self.tab = ac, tab
+        self.plugin = None
+        self.host = QtScriptHost(parent=self)
+        self.host.done_sig.connect(self.done)
+        self.host.progress_sig.connect(self.show_progress)
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        back = QPushButton("Back")
+        back.clicked.connect(tab.show_menu)
+        row.addWidget(back)
+        self.quality = QComboBox()
+        self.quality.addItems([Quality.QUICK, Quality.FULL])
+        row.addWidget(self.quality)
+        self.test = QPushButton("Test only")
+        self.update_button = QPushButton("Test + update")
+        for button in (self.test, self.update_button):
+            row.addWidget(button)
+        self.test.clicked.connect(lambda: self.start(False))
+        self.update_button.clicked.connect(lambda: self.start(True))
+        self.open_folder = QPushButton("Open run folder")
+        self.open_folder.setEnabled(False)
+        self.open_folder.clicked.connect(self.show_folder)
+        row.addWidget(self.open_folder)
+        layout.addLayout(row)
+        hint = QLabel(
+            "Select the installed objective and set illumination. Teach the "
+            "white target rectangle and focused MR400 positions below. "
+            "Setup edits are saved immediately. With both Z heights taught, "
+            "retract to a clear starting Z for travel between targets. "
+            "Check clearance 5 mm around each dot and through focus sweeps. "
+            "Missing targets are skipped. Test + update saves passing "
+            "measurements after capture. Use the main Stop button to abort.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(self.status)
+        self.tabs = QTabWidget()
+        setup = QWidget()
+        form = QVBoxLayout(setup)
+        self.slide = CalTargetPanel(ac)
+        self.white = FlatTargetPanel(ac, teach_z=True)
+        form.addWidget(self.slide)
+        form.addWidget(self.white)
+        form.addStretch()
+        self.tabs.addTab(setup, "Setup")
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        self.host.log_sig.connect(self.log.append)
+        self.tabs.addTab(self.log, "Run log")
+        self.results = QTextEdit()
+        self.results.setReadOnly(True)
+        self.tabs.addTab(self.results, "Results")
+        layout.addWidget(self.tabs)
+
+    def show_progress(self, frac, text):
+        self.status.setText("%s • %.0f%%" % (text, 100 * frac))
+
+    def show_folder(self):
+        if self.plugin and self.plugin.path:
+            path = os.path.abspath(self.plugin.path)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def refresh(self):
+        running = self.tab.running_page is not None
+        for widget in (self.test, self.update_button, self.quality):
+            widget.setEnabled(not running)
+        for panel in (self.slide, self.white):
+            panel.refresh()
+            panel.set_running(running)
+
+    def start(self, update):
+        from uscope.cal.automatic import AutoCalibrationJob
+        if (self.tab.running_page or self.ac.scan_runner.is_running()
+                or not self.ac.is_idle()):
+            self.status.setText("Wait for the microscope to be idle.")
+            return
+        self.plugin = AutoCalibrationJob(self.ac, host=self.host, update=update,
+                                         quality=self.quality.currentText(),
+                                         xy_sleep=self.tab.xy_sleep())
+        self.log.clear()
+        self.results.clear()
+        self.open_folder.setEnabled(False)
+        self.tabs.setCurrentIndex(1)
+        self.status.setText("Running auto calibration…")
+        self.tab.set_running(self)
+        try:
+            self.plugin.start()
+        except Exception as e:
+            self.tab.set_running(None)
+            self.status.setText(str(e))
+
+    def done(self, job):
+        self.tab.set_running(None)
+        self.open_folder.setEnabled(bool(job.path))
+        counts = {}
+        lines = []
+        for name, result in job.outcomes.items():
+            state = result["state"]
+            counts[state] = counts.get(state, 0) + 1
+            title = (get_cal(name).title if name in all_cals()
+                     else name.replace("_", " ").capitalize())
+            lines.append("%s  •  %s\n%s" % (title, state, result["message"]))
+        self.results.setPlainText("\n\n".join(lines))
+        self.tabs.setCurrentWidget(self.results)
+        summary = ", ".join("%u %s" % (n, s) for s, n in counts.items())
+        self.status.setText("%s • %s\n%s" %
+                            ("Finished" if job.succeeded() else job.result_message,
+                             summary, job.path or ""))
+
+
 class CalibrateTab(ArgusTab):
     """
     Expert view: menu of calibrations, each opening a CalRunWidget page
@@ -2551,6 +2669,8 @@ class CalibrateTab(ArgusTab):
         """Menu badges and the visible page's values"""
         if self.stack.currentWidget() is self.prepare_scroll:
             self.prepare.refresh()
+        if self.stack.currentWidget() is self.auto_scroll:
+            self.auto_page.refresh()
         for name, label in self.state_labels.items():
             try:
                 text, ok = self.pages[name].calibration_status()
@@ -2581,6 +2701,11 @@ class CalibrateTab(ArgusTab):
         self.prepare_scroll.setWidgetResizable(True)
         self.prepare_scroll.setWidget(self.prepare)
         self.stack.addWidget(self.prepare_scroll)
+        self.auto_page = AutoCalibrationWidget(self.ac, self)
+        self.auto_scroll = QScrollArea()
+        self.auto_scroll.setWidgetResizable(True)
+        self.auto_scroll.setWidget(self.auto_page)
+        self.stack.addWidget(self.auto_scroll)
         # name => QScrollArea holding the page
         self.page_scrolls = {}
         for name in self.menu_cals():
@@ -2624,7 +2749,14 @@ class CalibrateTab(ArgusTab):
             "slide.")
         description_l.setWordWrap(True)
         layout.addWidget(description_l, 1, 2)
-        for row, (name, cal) in enumerate(self.menu_cals().items(), start=2):
+        auto = QPushButton("Auto calibration")
+        auto.clicked.connect(self.show_auto)
+        layout.addWidget(auto, 2, 0)
+        info = QLabel("Run white target, motion and objective tests unattended. "
+                      "Choose Test only or Test + update.")
+        info.setWordWrap(True)
+        layout.addWidget(info, 2, 2)
+        for row, (name, cal) in enumerate(self.menu_cals().items(), start=3):
             pb = QPushButton(cal.title)
             pb.setToolTip(cal.description)
             pb.clicked.connect(
@@ -2647,7 +2779,7 @@ class CalibrateTab(ArgusTab):
             description_l.setWordWrap(True)
             layout.addWidget(description_l, row, 2)
         layout.setColumnStretch(2, 1)
-        layout.setRowStretch(len(self.menu_cals()) + 2, 1)
+        layout.setRowStretch(len(self.menu_cals()) + 3, 1)
         menu = QWidget()
         menu.setLayout(layout)
         scroll = QScrollArea()
@@ -2658,6 +2790,10 @@ class CalibrateTab(ArgusTab):
     def show_menu(self):
         self.stack.setCurrentIndex(0)
         self.refresh()
+
+    def show_auto(self):
+        self.stack.setCurrentWidget(self.auto_scroll)
+        self.auto_page.refresh()
 
     def show_prepare(self):
         self.stack.setCurrentWidget(self.prepare_scroll)
@@ -2676,6 +2812,7 @@ class CalibrateTab(ArgusTab):
 
     def set_running(self, page):
         self.running_page = page
+        self.auto_page.refresh()
         for other in self.pages.values():
             other.update_buttons()
         self.prepare.update_buttons()

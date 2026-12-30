@@ -753,7 +753,11 @@ class ObjectiveEvalJob(ScriptJob):
             selected = i == quality["index"]
             dot = dots[i]
             save = dict(captured=cap)
-            if roi and not self.config["unprocessed"] and self.config["sweep_crop"] < 1:
+            # Auto calibration keeps the exact native pixels used to
+            # score each plane. Fixed frames still cover the full field.
+            if (roi and self.config["sweep_crop"] < 1 and
+                    (not self.config["unprocessed"] or
+                     self.config.get("store_sweep_roi"))):
                 save = dict(array=analysis.crop(arr, roi),
                             crop_origin=list(roi[:2]))
             rec = self.eval_run.add_capture(

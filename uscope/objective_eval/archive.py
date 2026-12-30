@@ -35,6 +35,14 @@ def archive_directory(directory):
     root = Path(directory).resolve()
     dest = root.with_name(root.name + '.tar.xz')
     try:
+        # Full-sensor PNGs barely shrink in the tarball. Preserve space
+        # for the parent calibration report and settings when packaging.
+        png_bytes = sum(p.stat().st_size for p in root.rglob('*.png')
+                        if not p.is_symlink() and p.is_file())
+        free = shutil.disk_usage(root.parent).free
+        if png_bytes and free < png_bytes + 1024**3:
+            raise OSError("Insufficient space for a second copy of the PNGs "
+                          "while keeping 1 GiB free")
         # PNG captures already compress well. Favor the fastest XZ preset.
         with NamedTemporaryFile(dir=root.parent, delete=False) as tmp:
             path = Path(tmp.name)

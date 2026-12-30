@@ -62,6 +62,24 @@ class TestSuite(unittest.TestCase):
             self.assertTrue(Path(run.path, 'report.pdf').is_file())
             log.assert_called_with('WARNING: archive failed')
 
+    def test_low_space_preserves_report_and_previous_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'run'
+            root.mkdir()
+            (root / 'report.pdf').write_bytes(b'pdf')
+            archive = archive_directory(root)
+            before = archive.read_bytes()
+            (root / 'images').mkdir()
+            (root / 'images/frame.png').write_bytes(b'png')
+            with patch('shutil.disk_usage', return_value=SimpleNamespace(free=1024**3)), \
+                    patch('uscope.objective_eval.archive._package') as package:
+                with self.assertRaisesRegex(ArchiveError, 'Insufficient space'):
+                    archive_directory(root)
+                package.assert_not_called()
+            self.assertEqual(archive.read_bytes(), before)
+            self.assertEqual((root / 'report.pdf').read_bytes(), b'pdf')
+            self.assertEqual((root / 'images/frame.png').read_bytes(), b'png')
+
     def test_status_archive(self):
         from uscope.objective_eval.report import finish_report
         with tempfile.TemporaryDirectory() as folder:

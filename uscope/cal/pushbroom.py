@@ -102,7 +102,7 @@ def settings(entry, level, processed_wh):
     info = profile["sensor"]
     delay = profile.get("motion", {}).get(mode["axis"], {}).get("latency_s")
     if delay is not None:
-        mode["latency_s"] = delay
+        mode.setdefault("latency_s", delay)
     mode.update(auto=level, calibrated_objective=entry.scope.get("objective"),
                 calibrated_at=entry.measured_at)
     if info["kind"] == "global-like":
@@ -123,6 +123,11 @@ def recommendations(runs, sensor, wh, preferred, passes):
         # A single lucky match must not qualify an unreliable rate.
         attempts = sum(p["axis"] == axis and p["fovs"] == rate for p in passes)
         if len(group) < .8 * attempts or {r["sign"] for r in group} != {-1, 1}:
+            continue
+        # Reject a speed floor even if motion blur biases the optical
+        # estimate toward the requested rate.
+        if any(r.get("mm_s") and r.get("commanded_mm_s") and
+               abs(r["mm_s"] / r["commanded_mm_s"] - 1) > .15 for r in group):
             continue
         parallel = sensor.get("axis") if sensor["kind"] == "rolling" else "y"
         if rate > 2 and axis != parallel and sensor["kind"] != "global-like":

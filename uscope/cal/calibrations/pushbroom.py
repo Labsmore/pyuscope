@@ -76,7 +76,12 @@ def collect_pass(ctx, axis, sign, origin, view, rate):
                            origin[axis])
         if distance.min() < 0 < distance.max() and np.all(np.diff(distance) >= 0):
             crossing = float(np.interp(0., distance, timeline.ts) - frames[0][0])
-    return frames, time.monotonic() - before, v, crossing
+    trace = [[t - frames[0][0], sign * (xy["xy".index(axis)] - start)]
+             for t, xy in zip(timeline.ts, timeline.xys)]
+    span = abs(end - start)
+    telemetry = dict(position_samples=trace, span_mm=span, acceleration=accel,
+                     cruise_mm_s=analysis.cruise_velocity(trace, span, v, accel))
+    return frames, time.monotonic() - before, v, crossing, telemetry
 
 
 class PushbroomCal(Calibration):
@@ -135,14 +140,18 @@ class PushbroomCal(Calibration):
             rates = (.25, .5, .75, 1., 1.5, 2.)
         else:
             rates = (.5, 1, 2, 4, 6, 8, 12)
+        rates = tuple(ctx.option(self.name, "rates", rates))
+        if not rates or any(not (0 < rate <= 12) for rate in rates):
+            raise ValueError("Invalid pushbroom test speeds")
         ctx.log("Measured %.1f frames/s. Testing %s fields/s" % (fps, rates))
         repeats = 1 if quality == Quality.QUICK else 3
+        props = ctx.get_disp_properties() or {}
         params = ds.manifest["params"] = dict(
             scope=self.default_scope(ctx), processed_wh=wh, fps=fps,
             flip=ctx.microscope.usc.imager.videoflip_method(),
             encoding=active_encoding(ctx.plugin.session),
             exposure=ctx.exposure(), target=target, x_view=view,
-            gain=(ctx.get_disp_properties() or {}).get("Gain"),
+            gain=props.get("Gain", props.get("expoagain")),
             preferred={a: sweep_direction(motion, a) for a in "xy"},
             passes=[])
         params["scope"]["objective"] = ctx.active_objective()
@@ -165,7 +174,7 @@ class PushbroomCal(Calibration):
                         if result is None:
                             ctx.log("Skipped pass outside 5 mm travel envelope")
                             continue
-                        frames, duration, velocity, crossing = result
+                        frames, duration, velocity, crossing, telemetry = result
                         samples = []
                         for t, gray in frames:
                             ctx.check_running()
@@ -175,7 +184,7 @@ class PushbroomCal(Calibration):
                             axis=axis, sign=sign, repeat=rep, fovs=rate,
                             velocity=velocity, expected=velocity / width,
                             crossing=crossing,
-                            duration=duration, samples=samples))
+                            duration=duration, samples=samples, **telemetry))
                         ds.save_manifest()
                 ctx.move_absolute({axis: origin[axis]})
 
@@ -187,10 +196,20 @@ class PushbroomCal(Calibration):
         runs = [analysis.measure(p["target"], row, wh) for row in p["passes"]]
         runs = [r for r in runs if r]
         sensor = analysis.readout(runs, wh)
+        runs = analysis.calibrated_rates(runs, sensor, wh)
         modes = recommendations(runs, sensor, wh, p["preferred"], p["passes"])
         if not modes or len({(r["axis"], r["sign"]) for r in runs}) != 4:
-            return Result(self.name, ok=False, message="Insufficient dot tracking "
-                          "on both axes. Check focus, lighting and frame rate.")
+            message = ("Insufficient dot tracking on both axes. Check focus, "
+                       "lighting and frame rate.")
+            if not modes and len({(r["axis"], r["sign"]) for r in runs}) == 4:
+                message = "No reliable sweep speed. Check tracking and delivered feed."
+            return Result(self.name, ok=False, stats=dict(runs=runs),
+                          message=message)
+        delays = {a: analysis.rate_delays(runs, a) for a in "xy"}
+        for mode in modes:
+            delay = delays[mode["axis"]].get(mode["fovs"])
+            if delay is not None:
+                mode["latency_s"] = delay
         profile = dict(version=1, sensor=sensor, modes=modes,
                        processed_wh=wh, flip=p["flip"], exposure=p["exposure"],
                        x_view=p["x_view"], gain=p.get("gain"), fps=p.get("fps"),

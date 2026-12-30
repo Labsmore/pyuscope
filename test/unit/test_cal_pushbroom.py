@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from uscope.cal.analysis.pushbroom import dot, readout
+from uscope.cal.analysis.pushbroom import (calibrated_rates, cruise_velocity,
+                                            dot, readout)
 from uscope.cal.pushbroom import lookup, settings
 from uscope.cal.registry import get
 from uscope.cal.store import CalStore
@@ -49,6 +50,35 @@ class TestPerformance(unittest.TestCase):
                       target=target, passes=passes, processed_wh=wh.tolist(),
                       preferred=dict(x=-1, y=-1))
         return SimpleNamespace(manifest=dict(params=params))
+
+    def test_position_fit(self):
+        samples = [[x / .172, x] for x in np.linspace(0, .8, 21)]
+        self.assertAlmostEqual(cruise_velocity(samples, .8, .055, 15), .172)
+        self.assertIsNone(cruise_velocity(samples[::7], .8, .055, 15))
+        self.assertIsNone(cruise_velocity(samples[::-1], .8, .055, 15))
+        # With a = 2 and v = 1, the first and last .25 mm are ramps.
+        ramp = [[0., 0.], [.3, .09], [.4, .16]]
+        ramp.extend([[x + .25, x] for x in np.linspace(.25, .75, 11)])
+        ramp.extend([[1.1, .84], [1.2, .91], [1.5, 1.]])
+        self.assertAlmostEqual(cruise_velocity(ramp, 1., 1., 2.), 1.)
+
+    def test_shared_readout(self):
+        rows = [dict(axis="y", velocity=[0., 500.], actual=.3),
+                dict(axis="x", velocity=[-1000., 0.], actual=.9)]
+        timing = dict(kind="rolling", axis="y", readout_ms=-20.)
+        y, x = calibrated_rates(rows, timing, (1000, 1000))
+        self.assertAlmostEqual(y["actual"], .5 / .99)
+        self.assertEqual(x["actual"], 1.)
+        self.assertEqual(rows[0]["actual"], .3)
+
+    def test_speed_floor(self):
+        ds = self.synthetic((0, 0))
+        for row in ds.manifest["params"]["passes"]:
+            row.update(velocity=.05, cruise_mm_s=.172)
+        result = get("pushbroom").analyze(ds)
+        self.assertFalse(result.ok)
+        self.assertTrue(result.stats["runs"])
+        self.assertEqual(result.stats["runs"][0]["mm_s"], .172)
 
     def test_sensor(self):
         cal = get("pushbroom")
@@ -137,6 +167,15 @@ class TestPerformance(unittest.TestCase):
             row["crossing"] = -.13 + row["sign"] * .02
         entry, = get("pushbroom").analyze(ds).entries
         self.assertAlmostEqual(settings(entry, 3, (1280, 720))["latency_s"], .13)
+
+    def test_speed_dependent_delay(self):
+        ds = self.synthetic((0, -16))
+        for row in ds.manifest["params"]["passes"]:
+            row["crossing"] = -.02 - .025 / row["fovs"] + row["sign"] * .01
+        entry, = get("pushbroom").analyze(ds).entries
+        for level in range(1, 6):
+            mode = settings(entry, level, (1280, 720))
+            self.assertAlmostEqual(mode["latency_s"], .02 + .025 / mode["fovs"])
 
     def test_long_readout(self):
         # At five frames/s even a slow pass reveals substantial distortion.

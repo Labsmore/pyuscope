@@ -66,6 +66,32 @@ def line_delay(still, moving, velocity):
     return np.array([stretch - 1, shear]) @ basis * 1e6 / speed
 
 
+def cruise_velocity(samples, span, velocity, acceleration):
+    """Fit controller positions (seconds, mm from start) between ramps.
+
+    A feed setting can be below the controller's achievable minimum.
+    Recheck the ramp allowance with the fitted speed. Reject sparse or
+    non-monotone status traces instead of extrapolating from endpoints.
+    """
+    if len(samples) < 4 or min(span, velocity, acceleration) <= 0:
+        return None
+    t, x = np.asarray(samples, dtype=float).T
+    if (not np.isfinite([t, x]).all() or np.any(np.diff(t) <= 0)
+            or np.any(np.diff(x) < 0)):
+        return None
+    speed = velocity
+    for _ in range(2):
+        margin = max(.15 * span, speed**2 / (2 * acceleration))
+        keep = (x > margin) & (x < span - margin)
+        if keep.sum() < 4 or np.ptp(x[keep]) < .35 * span:
+            return None
+        dt = t[keep] - t[keep].mean()
+        speed, intercept = np.polyfit(dt, x[keep], 1)
+        if np.std(x[keep] - speed * dt - intercept) > .04 * span:
+            return None
+    return float(speed)
+
+
 def measure(still, sweep, wh):
     """Use the central, constant-speed part of a pass only."""
     axis = sweep["axis"]
@@ -97,7 +123,8 @@ def measure(still, sweep, wh):
         lag = float(t_dot - sweep["crossing"])
     return dict(axis=axis, sign=sweep["sign"], requested=sweep["fovs"],
                 latency_s=lag,
-                mm_s=sweep.get("velocity"),
+                mm_s=sweep.get("cruise_mm_s", sweep.get("velocity")),
+                commanded_mm_s=sweep.get("velocity"),
                 expected=sweep.get("expected", sweep["fovs"]),
                 actual=abs(float(velocity[along] / stretch)) / wh[along],
                 velocity=velocity.tolist(), delay_us=delay.tolist(),
@@ -138,6 +165,32 @@ def readout(runs, wh):
                 pairs=len(estimates), vector_ms=median.tolist())
 
 
+def calibrated_rates(runs, sensor, wh):
+    """Use the same timing as rendering to undo apparent center velocity.
+
+    A single moving dot can broaden due to exposure or thresholding. Its
+    area ratio then overestimates rolling stretch even on transverse passes.
+    Prefer the common timing fitted from opposite directions.
+    """
+    if sensor["kind"] == "inconclusive":
+        return runs
+    delay = np.zeros(2)
+    if sensor["kind"] == "rolling":
+        j = "xy".index(sensor["axis"])
+        delay[j] = sensor["readout_ms"] * .001 / wh[j]
+    result = []
+    for run in runs:
+        i = "xy".index(run["axis"])
+        v = np.asarray(run["velocity"])
+        stretch = 1 + v @ delay
+        if stretch <= 0:
+            continue
+        observed = abs(v[i]) / wh[i]
+        result.append(dict(run, observed=float(observed),
+                           actual=float(observed / stretch)))
+    return result
+
+
 def motion_summary(runs, wh):
     """Direction of apparent target motion under positive stage travel."""
     summary = {}
@@ -160,15 +213,43 @@ def motion_summary(runs, wh):
             latency_s=arrival_delay(runs, axis), tracked=len(group))
     return summary
 
-def arrival_delay(runs, axis):
+
+def paired_delays(runs, axis):
     """Pair opposite passes to cancel a stationary centering error."""
-    pairs = []
+    pairs = {}
     for rate in sorted({r["requested"] for r in runs if r["axis"] == axis}):
         groups = [[r["latency_s"] for r in runs if r["axis"] == axis
                    and r["sign"] == sign and r["requested"] == rate
                    and r.get("latency_s") is not None] for sign in (-1, 1)]
         if all(groups):
-            pairs.append(float(np.mean([np.median(g) for g in groups])))
+            pairs[rate] = float(np.mean([np.median(g) for g in groups]))
+    return pairs
+
+
+def rate_delays(runs, axis):
+    """Fit a time offset plus a fixed travel offset divided by speed.
+
+    Use only tested speeds with two directions and reliable delivery.
+    Keep the axis median for weak trends or too few speed pairs.
+    """
+    eligible = [r for r in runs if r["requested"] > 0 and
+                abs(r["actual"] / r["requested"] - 1) <= .15]
+    paired = paired_delays(eligible, axis)
+    if len(paired) < 4:
+        return {}
+    x = 1 / np.array(list(paired))
+    y = np.array(list(paired.values()))
+    if np.ptp(y) < .010 or not np.isfinite(y).all():
+        return {}
+    predicted = np.polyval(np.polyfit(x, y, 1), x)
+    if (np.var(y - predicted) > .1 * np.var(y) or
+            predicted.min() < -.1 or predicted.max() > .5):
+        return {}
+    return dict(zip(paired, map(float, predicted)))
+
+
+def arrival_delay(runs, axis):
+    pairs = list(paired_delays(runs, axis).values())
     if len(pairs) < 2:
         return None
     median = float(np.median(pairs))

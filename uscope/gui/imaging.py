@@ -1797,6 +1797,8 @@ class PanoramaScanWidget(AWidget):
                     text += " · long swaths"
                 if entry.value.get("exposure"):
                     text += " · Tested exposure %s" % entry.value["exposure"]
+                    if entry.value.get("gain") is not None:
+                        text += " · gain %s" % entry.value["gain"]
         if self._camera_error:
             mismatch = True
             text = self._camera_error

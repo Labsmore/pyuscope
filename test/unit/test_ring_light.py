@@ -574,7 +574,15 @@ class TestIRRingLight(unittest.TestCase):
             job.run()
             self.assertTrue(job.succeeded(), job.result_message)
             out = Path(job.out_dir)
-            self.assertEqual(len(list(out.glob("*.png"))), 6)
+            self.assertEqual(len(list(out.glob("*.png"))), 8)
+            for name in ("texture.jpg", "texture-small.jpg"):
+                with Image.open(out / name) as thumb:
+                    self.assertEqual(thumb.size, (8, 6))
+                    self.assertEqual(thumb.mode, "L")
+            for i in (1, 2):
+                with Image.open(out / f"axis_{i}.png") as image:
+                    self.assertEqual(image.mode, "L")
+                    self.assertEqual(image.size, (64, 48))
             self.assertEqual(json.loads((out / "capture.json").read_text())["pairs"],
                              [[3, 15], [9, 21]])
             with Image.open(out / "reference.png") as image:

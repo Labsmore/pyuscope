@@ -37,6 +37,16 @@ class TestIRDie(unittest.TestCase):
                                             np.rint(a * 257).astype(np.uint16)))
         (self.root / "uscan.json").write_text(json.dumps(self.scan))
 
+    def test_texture_preserves_opposite_contrast(self):
+        detail = np.full((17, 24), 128, np.uint8)
+        detail[::2, :8] = 88
+        detail[1::2, :8] = 168
+        ir_die.save_texture(self.root, detail)
+        thumb = cv2.imread(str(self.root / "texture.jpg"), 0)
+        self.assertEqual(thumb.shape, (3, 3))
+        self.assertAlmostEqual(int(thumb[0, 0]), 90, delta=3)
+        self.assertLess(int(thumb[0, 2]), 4)
+
     def test_pipeline(self):
         ip = DirCSIP(Mock(), str(self.root), engines=["xystitch-local"],
                      configj=dict(keep_intermediates=False, write_html_viewer=False))
@@ -165,6 +175,16 @@ class TestIRFocus(unittest.TestCase):
         self.assertTrue(all(0 < x < 11 and 0 < y < 18 for x, y in sites))
         z = ir_focus.fit(points, {k: .01 for k in sites}, .1)
         np.testing.assert_allclose(list(z.values()), .01)
+
+    def test_axis_detail(self):
+        a = np.full((256, 512), 30., np.float32)
+        a[:, 256:] = 180.
+        a[:, ::12] += 20
+        raw = ir_die.axis_detail(a)
+        masked = ir_die.axis_detail(a, baseline=40.)
+        self.assertGreater(raw[:, 350:].std(), 1)
+        self.assertEqual(masked[:, 350:].std(), 0)
+        self.assertGreater(masked[:, :120].std(), 1)
 
     def test_bright_perimeter(self):
         samples = [np.full(60, 19.), np.full(30, 40.), np.full(10, 210.)]

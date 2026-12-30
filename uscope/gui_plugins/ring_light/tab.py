@@ -46,7 +46,7 @@ from PyQt5.QtWidgets import (
 )
 
 from uscope.gui.scripting import QtScriptHost
-from uscope.imagep.ir_die import fuse, led_pairs
+from uscope.imagep.ir_die import axis_detail, fuse, led_pairs, save_texture
 from uscope.imager.ir import IRPairCapture
 from .analysis import RotationAnalysis
 from .ring_widget import LedRing, RingPanel
@@ -303,6 +303,10 @@ class DieSnapshotJob(RingCaptureJob):
         views = fuse(*means, include_sum=True, strong_mask=self.settings.get("strong_mask", False))
         for name, pixels in zip(("detail", "mask", "reference", "common"), views):
             self._save(name, pixels)
+        save_texture(self.out_dir, views[0])
+        for i, plane in enumerate(means, 1):
+            self.check_running()
+            self._save(f"axis_{i}", axis_detail(plane))
         self.host.progress(1., "Done")
 
 

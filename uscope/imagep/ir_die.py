@@ -86,6 +86,43 @@ def _mask(reference, baseline=None):
     return _smooth(hot, 5)
 
 
+def _display(signal, mask):
+    weight = (1 - mask)**2 if mask is not None and mask.max() > 0 else None
+    contrast = np.tanh(_band(signal, weight) * 6.)
+    if weight is not None:
+        contrast *= 1 - mask
+    return np.rint(127.5 + 124 * contrast).astype(np.uint8)
+
+
+def save_texture(directory, detail):
+    """Match xystitch's 8x8 RMS overview for standalone die snapshots."""
+    from PIL import Image
+
+    h, w = detail.shape
+    a = detail.astype(np.float32) - 128
+    if h % 8 or w % 8:
+        a = np.pad(a, ((0, -h % 8), (0, -w % 8)), mode="edge")
+    power = cv2.resize(a * a, (a.shape[1] // 8, a.shape[0] // 8),
+                       interpolation=cv2.INTER_AREA)
+    image = Image.fromarray(np.minimum(255, np.sqrt(power) * 2.25).astype(np.uint8))
+    image.save(Path(directory) / "texture.jpg", quality=94)
+    image.thumbnail((960, 760))
+    image.save(Path(directory) / "texture-small.jpg", quality=96)
+
+
+def axis_detail(plane, *, baseline=None):
+    """Render one illumination axis without importing texture from the other.
+
+    Pass a brightness baseline to attenuate broad glare on this axis alone.
+    The default shows the full response for evaluating lighting angles.
+    """
+    if plane.ndim != 2:
+        raise ValueError("Expected a single grayscale illumination plane")
+    a = plane.astype(np.float32, copy=False)
+    mask = _mask(a, baseline) if baseline is not None else None
+    return _display(_log_plane(a), mask)
+
+
 def fuse(first, second, *, include_sum=False, strong_mask=False, baseline=None):
     """Differential contrast, glare warning mask and unfiltered mean, uint8.
 
@@ -104,18 +141,10 @@ def fuse(first, second, *, include_sum=False, strong_mask=False, baseline=None):
     mask = _mask(reference, baseline if strong_mask else None)
     x, y = _log_plane(a), _log_plane(b)
 
-    weight = None
-    if mask.max() > 0:
-        weight = (1 - mask)**2
-
-    def display(signal):
-        contrast = np.tanh(_band(signal, weight) * 6.)
-        return np.rint(127.5 + 124 * contrast * (1 - mask)).astype(np.uint8)
-
-    result = (display(y - x), np.rint(mask * 255).astype(np.uint8),
+    result = (_display(y - x, mask), np.rint(mask * 255).astype(np.uint8),
               np.rint(reference).clip(0, 255).astype(np.uint8))
     if include_sum:
-        result += (display(x + y), )
+        result += (_display(x + y, mask), )
     return result
 
 

@@ -1244,6 +1244,15 @@ class CalTargetPanel(QGroupBox):
         row.addStretch()
         layout.addLayout(row)
 
+        self.slide_view = QLabel()
+        self.slide_view.setToolTip(
+            "MR400 orientation guide. The fine ruler is inside the ring. "
+            "The two dots are at the centers of the broken crosses.")
+        pix = QPixmap(os.path.join(os.path.dirname(__file__), "mr400.svg"))
+        if not pix.isNull():
+            self.slide_view.setPixmap(pix.scaledToWidth(540, Qt.SmoothTransformation))
+        layout.addWidget(self.slide_view, 0, Qt.AlignLeft)
+
         self.table = QTableWidget(0, self.COL_CLEAR + 1)
         self.table.setHorizontalHeaderLabels(
             ["Feature"] + ["%s (mm)" % a.upper()
@@ -1277,6 +1286,8 @@ class CalTargetPanel(QGroupBox):
         if store is None:
             return
         name = cal_target.selected(store)
+        self.slide_view.setVisible(name == "MR400" and
+                                   self.slide_view.pixmap() is not None)
         self.target_cb.setCurrentIndex(max(self.target_cb.findData(name), 0))
         target = cal_target.get_target(name)
         self.description_l.setText(target.description if target else "")

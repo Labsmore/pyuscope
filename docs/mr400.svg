@@ -1,0 +1,64 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1275" height="425"
+     viewBox="0 0 1275 425" role="img" aria-labelledby="title description">
+  <title id="title">MR400 calibration slide</title>
+  <desc id="description">Approximate face layout traced from the supplied photograph.
+    Left to right along the centerline are the coarse divisions, the ring around
+    the fine divisions, and two guide crosses with 150 and 70 micrometre dots.
+    Contrast is enhanced for navigation. Ruler ticks are schematic and the fine
+    graduations are unresolved. Do not use as a measurement standard.</desc>
+  <defs>
+    <linearGradient id="glass" x2="0" y2="1">
+      <stop stop-color="#eaecf0"/>
+      <stop offset=".5" stop-color="#f6f7f8"/>
+      <stop offset="1" stop-color="#e9ebee"/>
+    </linearGradient>
+    <path id="guides" d="M-58 0h28 M30 0h28 M0 -58v28 M0 30v28"
+          fill="none" stroke="#858b92" stroke-width="1.3"/>
+    <path id="coarse-span" fill="none" stroke="#797f86" stroke-width=".65"
+          d="M0 0v-6.5 M1.7 0v-4 M3.4 0v-4 M5.1 0v-4 M6.8 0v-4
+             M8.5 0v-5 M10.2 0v-4 M11.9 0v-4 M13.6 0v-4 M15.3 0v-4"/>
+  </defs>
+  <rect x="2" y="2" width="1271" height="421" rx="14"
+        fill="url(#glass)" stroke="#bbc0c6" stroke-width="2"/>
+  <path d="M17 5H1258" stroke="white" stroke-width="2"/>
+  <path d="M17 421H1258" stroke="#9ca3ab" stroke-width="2"/>
+  <g font-family="Lato, Arial, sans-serif" font-weight="300" fill="#555b62"
+     text-anchor="middle" font-size="23" word-spacing="3">
+    <text x="1058" y="84" font-size="35" word-spacing="12">Calibration slide</text>
+    <g id="div_0p1mm" transform="translate(246 212.5)">
+      <path d="M0 -52V52" stroke="#8c929a" stroke-width="1"/>
+      <path id="coarse-index" stroke="#626972" stroke-width="1.8"
+            d="M-85 -13v4 M-68 -13v4 M-51 -13v4 M-34 -13v4 M-17 -13v4
+               M0 -13v4 M17 -13v4 M34 -13v4 M51 -13v4 M68 -13v4 M85 -13v4"/>
+      <g transform="translate(-85 0)">
+        <path d="M0 0H170V-6.5" fill="none" stroke="#797f86" stroke-width=".9"/>
+        <use xlink:href="#coarse-span"/>
+        <use xlink:href="#coarse-span" x="17"/>
+        <use xlink:href="#coarse-span" x="34"/>
+        <use xlink:href="#coarse-span" x="51"/>
+        <use xlink:href="#coarse-span" x="68"/>
+        <use xlink:href="#coarse-span" x="85"/>
+        <use xlink:href="#coarse-span" x="102"/>
+        <use xlink:href="#coarse-span" x="119"/>
+        <use xlink:href="#coarse-span" x="136"/>
+        <use xlink:href="#coarse-span" x="153"/>
+      </g>
+      <text y="101">1  DIV  =0.1mm</text>
+    </g>
+    <g id="div_0p01mm" transform="translate(554 212.5)">
+      <circle r="33" fill="none" stroke="#80868e" stroke-width="1.35"/>
+      <path d="M-8.5 0h17 M0 -8.5v17" stroke="#797f86" stroke-width="1"/>
+      <text y="101">1  DIV  =0.01mm</text>
+    </g>
+    <g id="fiducial_0p15mm" transform="translate(800 212.5)">
+      <use xlink:href="#guides"/>
+      <circle r="1.275" fill="#22272c"/>
+      <text y="101">Ø 0.15mm</text>
+    </g>
+    <g id="fiducial_0p07mm" transform="translate(1072 212.5)">
+      <use xlink:href="#guides"/>
+      <circle r=".595" fill="#22272c"/>
+      <text y="101">Ø 0.07mm</text>
+    </g>
+  </g>
+</svg>

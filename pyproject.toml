@@ -54,6 +54,9 @@ Homepage = "https://github.com/Labsmore/pyuscope"
 include = ["uscope*"]
 namespaces = true
 
+[tool.setuptools.package-data]
+"uscope.gui_plugins.calibrate" = ["mr400.svg"]
+
 # Keep one lock file and one environment for the root package and any future
 # packages added below it.
 [tool.uv.workspace]

@@ -426,7 +426,16 @@ class XystitchRemoteEngine(XystitchEngine):
                                log=log)
 
 
-class PushbroomEngine(Engine):
+class BigTiffEngine(Engine):
+    def output_dir(self, scan_dir):
+        return os.path.join(scan_dir, self.name)
+
+    def output(self, scan_dir):
+        path = os.path.join(self.output_dir(scan_dir), "panorama.tif")
+        return path if os.path.isfile(path) else None
+
+
+class PushbroomEngine(BigTiffEngine):
     name = "pushbroom"
     title = "Pushbroom stitch (local BigTIFF)"
 
@@ -436,19 +445,61 @@ class PushbroomEngine(Engine):
                 scan.get("pconfig") or {}):
             return "requires a complete pushbroom panorama"
 
-    def output_dir(self, scan_dir):
-        return os.path.join(scan_dir, "pushbroom")
-
-    def output(self, scan_dir):
-        path = os.path.join(self.output_dir(scan_dir), "panorama.tif")
-        return path if os.path.isfile(path) else None
-
     def start(self, image_dir, scan_dir, name, lazy=True, log=print, **kwargs):
         from uscope.imagep.pushbroom_stitch import read_grid, stitch_grid
         if lazy and self.output(scan_dir):
             return self.output(scan_dir)
         grid = read_grid(read_uscan(scan_dir), image_dir)
         return stitch_grid(*grid, self.output_dir(scan_dir), log)
+
+
+class XystitchGridEngine(BigTiffEngine):
+    name = "xystitch-grid"
+    jxl = False
+    title = "xystitch grid (local BigTIFF)"
+
+    def unavailable(self):
+        if importlib.util.find_spec("xystitch") is None:
+            return "Install the xystitch Python package in the pyuscope environment"
+
+    def can_stitch(self, scan_dir):
+        scan = read_uscan(scan_dir)
+        pc = scan.get("pconfig") or {}
+        if (scan.get("status") != "complete" or "pushbroom" in pc
+                or not (scan.get("points-xy3p") or scan.get("points-xy2p"))
+                or "hdr" in (pc.get("imager") or {})
+                or any(key in pc for key in ("points-stacker",
+                                             "image-stabilization", "ir_die"))):
+            return "requires a complete stationary XY scan with one image per tile"
+
+    def start(self, image_dir, scan_dir, name, lazy=True, log=print, **kwargs):
+        from uscope.imagep.xystitch_grid import stitch
+        if lazy and self.output(scan_dir):
+            return self.output(scan_dir)
+        reason = self.can_stitch(scan_dir) or self.unavailable()
+        if reason:
+            raise ValueError(reason)
+        return stitch(read_uscan(scan_dir), image_dir, self.output_dir(scan_dir),
+                      log, jxl=self.jxl)
+
+
+class XystitchGridJxlEngine(XystitchGridEngine):
+    name = "xystitch-grid-jxl"
+    title = "xystitch grid (local JPEG XL, lossless)"
+    jxl = True
+
+    def unavailable(self):
+        try:
+            from xystitch.jxl import require_encoder
+            require_encoder()
+        except ImportError:
+            return "Install xystitch with JPEG XL support"
+        except RuntimeError as e:
+            return str(e)
+
+    def output(self, scan_dir):
+        path = os.path.join(self.output_dir(scan_dir), "panorama.jxl")
+        return path if os.path.isfile(path) else None
 
 
 # name => Engine, in display order
@@ -471,6 +522,8 @@ for _engine in (
         XystitchLocalEngine(),
         XystitchRemoteEngine(),
         PushbroomEngine(),
+        XystitchGridEngine(),
+        XystitchGridJxlEngine(),
 ):
     register_engine(_engine)
 BUILTIN_ENGINES = tuple(ENGINES)

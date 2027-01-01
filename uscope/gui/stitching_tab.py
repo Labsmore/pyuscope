@@ -379,7 +379,7 @@ class LocalStitchTab(ArgusTab):
     def open_result_clicked(self):
         job = self.selected_job()
         if job and job.get("output"):
-            if job.get("engine") == "pushbroom":
+            if job.get("engine") in ("pushbroom", "xystitch-grid"):
                 from uscope.gui.panorama_viewer import PanoramaViewer
                 try:
                     PanoramaViewer(job["output"], self).show()

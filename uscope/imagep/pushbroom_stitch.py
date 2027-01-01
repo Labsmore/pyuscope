@@ -16,10 +16,17 @@ import numpy as np
 
 
 def read_grid(scan, directory):
+    if "pushbroom" not in scan["pconfig"]:
+        raise ValueError("A complete pushbroom scan is required")
+    return read_tiles(scan, directory)
+
+
+def read_tiles(scan, directory):
+    """Load one complete, possibly sparse, XY panorama."""
     pc = scan["pconfig"]
     grid = scan.get("points-xy3p") or scan.get("points-xy2p")
-    if "pushbroom" not in pc or not grid or scan.get("status") != "complete":
-        raise ValueError("A complete pushbroom scan is required")
+    if not grid or scan.get("status") != "complete":
+        raise ValueError("A complete panorama is required")
     files = scan["files"]
     if not files or len(files) != grid["points_to_generate"]:
         raise ValueError("Missing tiles in scan metadata")
@@ -31,7 +38,7 @@ def read_grid(scan, directory):
             raise ValueError("Invalid tile name")
         path = Path(directory) / name
         if not path.is_file():
-            raise FileNotFoundError(f"Missing pushbroom tile: {path}")
+            raise FileNotFoundError(f"Missing tile: {path}")
         key = info["col"], info["row"]
         pos = info["position"]
         if key in tiles:
@@ -47,27 +54,26 @@ def read_image(path, size, mode=cv2.IMREAD_COLOR):
     return im
 
 
-def displacement(a, b, step):
-    """Measure b's origin relative to a in a restricted search around step."""
+def patch_matches(a, b, step, *, parts=3, subpixel=False, search_limit=90):
+    """Yield independent overlap measurements (dx, dy, correlation)."""
     dx, dy = np.rint(step).astype(int)
     h, w = a.shape
     x0, y0 = max(dx, 0), max(dy, 0)
     x1, y1 = min(w + dx, w), min(h + dy, h)
-    pad = min(90, min(x1 - x0, y1 - y0) // 3)
+    pad = min(search_limit, min(x1 - x0, y1 - y0) // 3)
     if pad < 6:
-        return None
+        return
     # Multiple local patches can disagree when the stage vibrates. Prefer
     # a consensus over a single strong peak on a repeating array.
-    hits = []
     vertical = abs(dx) < abs(dy)
-    for i in range(3):
+    for i in range(parts):
         sx, sy = x0, y0
         ph, pw = y1 - y0, x1 - x0
         if vertical:
-            pw //= 3
+            pw //= parts
             sx += i * pw
         else:
-            ph //= 3
+            ph //= parts
             sy += i * ph
         region = a[sy:sy+ph, sx:sx+pw]
         border = min(pad, ph // 3, pw // 3)
@@ -81,10 +87,23 @@ def displacement(a, b, step):
         _, score, _, (x, y) = cv2.minMaxLoc(scores)
         if score < .52 or min(x, y) <= 0 or max(x, y) >= 2 * border:
             continue
+        def peak(left, right):
+            curvature = left + right - 2 * score
+            return .5 * (left - right) / curvature if curvature < -1e-6 else 0.
+
+        xf, yf = x, y
+        if subpixel:
+            xf += peak(scores[y, x-1], scores[y, x+1])
+            yf += peak(scores[y-1, x], scores[y+1, x])
         scores[max(0, y-7):y+8, max(0, x-7):x+8] = -1
         if score - scores.max() < .035:
             continue
-        hits.append((dx + border - x, dy + border - y, score))
+        yield dx + border - xf, dy + border - yf, score
+
+
+def displacement(a, b, step):
+    """Measure b's origin relative to a in a restricted search around step."""
+    hits = list(patch_matches(a, b, step))
     if not hits:
         return None
     hits = np.array(hits)
@@ -96,7 +115,7 @@ def displacement(a, b, step):
     return np.median(hits[cluster[i], :2], axis=0), float(hits[i, 2])
 
 
-def matches(tiles, size, log):
+def matches(tiles, size, log, measure=displacement):
     """Keep just two neighbouring rows of grayscale input."""
     cache = {}
     last = None
@@ -111,7 +130,7 @@ def matches(tiles, size, log):
         for neighbour in ((col - 1, row), (col, row - 1)):
             if neighbour in cache:
                 step = pos - tiles[neighbour][1]
-                yield neighbour, key, displacement(cache[neighbour], im, step)
+                yield neighbour, key, measure(cache[neighbour], im, step)
 
 
 def solve(tiles, pairs):
@@ -173,7 +192,7 @@ def solve(tiles, pairs):
 TILE = 512
 
 
-def bands(tiles, size, positions, width, height, log):
+def bands(tiles, size, positions, width, height, log, gain=None):
     """Feather where distances to competing tile edges are nearly equal."""
     w, h = size
     dx = np.minimum(np.arange(w), np.arange(w)[::-1])
@@ -194,6 +213,8 @@ def bands(tiles, size, positions, width, height, log):
             x, y = positions[k]
             if k not in active:
                 active[k] = read_image(tiles[k][0], size)
+                if gain is not None:
+                    active[k] = cv2.multiply(active[k], gain, dtype=cv2.CV_8U)
             low, high = max(top, y), min(bottom, y + h)
             region = np.s_[low - top:high - top, x:x+w]
             source = slice(low-y, high-y)
@@ -317,21 +338,34 @@ def pyramid(stream, wh, scale, out, log, *, subsampling=(2, 2)):
 
 
 def stitch_grid(tiles, size, scale, out, log=print):
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
     pairs = list(matches(tiles, size, log))
     positions, stats = solve(tiles, pairs)
+    return render_grid(tiles, size, scale, out, positions, stats, log)
+
+
+def render_grid(tiles, size, scale, out, positions, stats, log, gain=None,
+                jxl=False):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
     width, height = map(int, np.max(list(positions.values()), axis=0) + size)
     stats.update(width=width, height=height, tiles=len(tiles))
     log("Registration: " + str({k: v for k, v in stats.items()
-                                if k != "unconnected"}))
+                                if not isinstance(v, (list, dict))}))
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         work = Path(tmp)
-        pyramid(bands(tiles, size, positions, width, height, log),
-                (width, height), scale, work, log)
+        stream = bands(tiles, size, positions, width, height, log, gain=gain)
+        name_out = "panorama.jxl" if jxl else "panorama.tif"
+        if jxl:
+            from xystitch.jxl import write
+            log("Writing full-resolution lossless JPEG XL")
+            regions = ((0, i*TILE, band) for i, band in enumerate(stream))
+            write(work / name_out, width, height, regions, work / "overview.jpg")
+            stats.update(format="JPEG XL", pixels_per_mm=scale)
+        else:
+            pyramid(stream, (width, height), scale, work, log)
         stats["positions"] = {tiles[k][0].name: p.tolist()
                               for k, p in positions.items()}
         (work / "registration.json").write_text(json.dumps(stats, indent=2))
-        for name in ("overview.jpg", "registration.json", "panorama.tif"):
+        for name in ("overview.jpg", "registration.json", name_out):
             (work / name).replace(out / name)
-    return str(out / "panorama.tif")
+    return str(out / name_out)

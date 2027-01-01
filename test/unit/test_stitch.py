@@ -519,9 +519,10 @@ class TestEngines(LocalStitchTestCase):
     def test_registry(self):
         self.assertEqual(
             list(stitch.ENGINES),
-            ["fiji", "xystitch-local", "xystitch-remote", "pushbroom"])
+            ["fiji", "xystitch-local", "xystitch-remote", "pushbroom",
+             "xystitch-grid", "xystitch-grid-jxl"])
         self.assertEqual([e.local for e in stitch.ENGINES.values()],
-                         [True, True, False, True])
+                         [True, True, False, True, True, True])
         with self.assertRaisesRegex(ValueError, "Unknown stitch engine"):
             stitch.get_engine("hugin")
         with self.assertRaises(AssertionError):

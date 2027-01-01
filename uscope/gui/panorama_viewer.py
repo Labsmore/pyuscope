@@ -15,7 +15,8 @@ class PanoramaViewer(QWidget):
 
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowTitle(f"{Path(path).parent.parent.name} — Panorama")
+        folder = Path(path).parent
+        self.setWindowTitle(f"{folder.parent.name} — {folder.name}")
         self.resize(1100, 850)
         self.tif = tifffile.TiffFile(path)
         self.cache = OrderedDict()

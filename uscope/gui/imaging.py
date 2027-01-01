@@ -1347,7 +1347,8 @@ class PanoramaScanWidget(AWidget):
             # Engine name => check box, see uscope/stitch.py
             self.stitch_engine_cbs = {}
             for name, engine in stitch.ENGINES.items():
-                if name in stitch.BUILTIN_ENGINES and name != "pushbroom":
+                if name in stitch.BUILTIN_ENGINES and name not in (
+                        "pushbroom", "xystitch-grid", "xystitch-grid-jxl"):
                     continue
                 cb = QCheckBox(engine.title)
                 if name == "pushbroom":

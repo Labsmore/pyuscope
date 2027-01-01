@@ -193,6 +193,7 @@ class DieSetupWidget(AWidget):
                 die_mode=True,
                 find_first=True,
                 wafer=self.kind == "wafer",
+                wafer_focus=bool(values.get("focus_um")),
                 find_exposure=values.get("exposure") == "Sample"):
             return
         if self.start_find(values):
@@ -319,7 +320,9 @@ class WaferSetupWidget(DieSetupWidget):
         "Center a curved edge in focus, preferably on the left with bare stage "
         "to the left and wafer to the right. Select a flat to trim that side. "
         "Diameter is a hint. Set the objective and exposure first. Find follows the rim "
-        "and checks distant edges at the same Z. Check clearance across the wafer. "
+        "and checks distant edges at the same Z. For stationary XYZ scans, "
+        "an optional focus map sweeps 17 interior sites above and below the "
+        "starting focus. Check clearance across the wafer for the full Z range. "
         "Leave extra border for drift on long scans. Scan here for circular "
         "coverage. XY3P shows the enclosing rectangle.")
 
@@ -329,10 +332,16 @@ class WaferSetupWidget(DieSetupWidget):
             2 * w["radius"], w["x"], w["y"])
         if "max_error" in w:
             text += ", max rim error %.0f µm" % (1000 * w["max_error"])
+        if "focus_samples" in w:
+            heights = [p[2] for p in w["focus_samples"]]
+            text += ", %d focus sites spanning %.0f µm" % (
+                len(heights), 1000 * (max(heights) - min(heights)))
         return text
 
     def confirm_found(self):
-        if self.scan_widget.confirm_scan(die_mode=True, wafer=True):
+        wafer = self.die_setup.status()["last"]["summary"]["wafer"]
+        if self.scan_widget.confirm_scan(die_mode=True, wafer=True,
+                                         wafer_focus=bool(wafer.get("focus_samples"))):
             self.scan_found()
 
     def scan_found(self):

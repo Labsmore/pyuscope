@@ -13,6 +13,7 @@ DIAMETERS = {
     "Auto (curvature)": None,
     "1 inch (25.4 mm)": 25.4,
     "2 inch (50.8 mm)": 50.8,
+    "2.25 inch (57.15 mm)": 57.15,
     "3 inch (76.2 mm)": 76.2,
     "100 mm": 100,
     "125 mm": 125,
@@ -121,7 +122,8 @@ def find_wafer(capture, start, x_view, side="Left", diameter=None, flat="None",
             obs = observe(point + sign * stride * direction)
             found = edge(obs, side_for([direction[1], -direction[0]]))
             if found is None or found[1] @ direction < .75:
-                raise WaferError("Lost the curved edge. Start nearer the middle of the left side.")
+                raise WaferError("Lost the curved edge. Try another section "
+                                 "of the selected side, away from notches and flats.")
             ends[j] = found
             points.append(found[0])
         sag = (p0 - (ends[0][0] + ends[1][0]) / 2) @ outward
@@ -145,6 +147,18 @@ def find_wafer(capture, start, x_view, side="Left", diameter=None, flat="None",
             obs = observe(pos)
             found = edge(obs, side_for(direction))
             if found is not None:
+                # A short chord in the corner can fit the bevel or debris
+                # instead of the outer edge. Verify from a centered view
+                # before using it to predict the far side of the disk.
+                if not .2 <= obs.die_fraction() <= .8:
+                    log("Centering partial rim for verification.")
+                    centered = observe(found[0])
+                    refined = edge(centered, side_for(direction))
+                    if (refined is None or
+                            abs(refined[1] @ found[1]) < .8 or
+                            abs((refined[0] - found[0]) @ direction) > .35 * step):
+                        raise WaferError("Could not confirm the partial rim.")
+                    return refined[0]
                 return found[0]
             offset += step * (.6 if obs.die_fraction() > .5 else -.6)
         raise WaferError("Could not verify the wafer rim. Check diameter and edge contrast.")
@@ -171,14 +185,27 @@ def find_wafer(capture, start, x_view, side="Left", diameter=None, flat="None",
     # A nominal diameter is a search hint. Use measured dimensions for
     # coverage, but never silently accept the wrong size.
     center, radius = fit_circle(samples)
+    errors = np.abs(np.linalg.norm(np.vstack((points, samples)) - center,
+                                   axis=1) - radius)
+    limit = max(.12 * step, .003 * radius)
+    # At high magnification a small stage skew can exceed the local
+    # tolerance. Require independent support in all four quadrants before
+    # allowing extra border. Keep every original observation in the check.
+    extended = min(.25 * step, .007 * radius)
+    if limit < max(errors) <= extended:
+        log("Checking marginal circle fit against four more rim views.")
+        for d in ((-.6, -.8), (.6, -.8), (.6, .8), (-.6, .8)):
+            samples.append(probe(d, 3))
+        center, radius = fit_circle(samples)
+        errors = np.abs(np.linalg.norm(np.vstack((points, samples)) - center,
+                                       axis=1) - radius)
+        limit = extended
     if diameter and abs(2 * radius - diameter) > .02 * diameter:
         raise WaferError("Measured diameter %.3f mm disagrees with %.3f mm. "
                          "Check the size or try Auto." % (2 * radius, diameter))
-    errors = np.abs(np.linalg.norm(np.vstack((points, samples)) - center,
-                                   axis=1) - radius)
     # A small stage skew is visible on long baselines. Include the measured
     # residual in coverage so accepting it cannot eat into the user's border.
-    if max(errors) > max(.12 * step, .003 * radius):
+    if max(errors) > limit:
         raise WaferError("Rim deviates from the circle by %.3f mm. Check for "
                          "movement, a flat or an incorrect objective." % max(errors))
     wafer = dict(x=float(center[0]), y=float(center[1]), radius=radius,
@@ -215,3 +242,34 @@ def intersects(wafer, pos, width, height):
     dx = max(0, abs(pos["x"] - wafer["x"]) - width / 2)
     dy = max(0, abs(pos["y"] - wafer["y"]) - height / 2)
     return dx * dx + dy * dy <= (wafer["radius"] + wafer["margin"])**2
+
+
+def focus_heights(wafer, positions):
+    """Interpolate interior XYZ samples onto tile centers, all in stage mm.
+
+    The rectangular scan corners generally fall on bare substrate. Let a
+    wafer carry measurements taken on silicon instead. Never extrapolate
+    beyond the measured Z interval, even for tiles outside the rim.
+    """
+    from scipy.interpolate import RBFInterpolator
+
+    samples = np.asarray(wafer["focus_samples"], dtype=float)
+    if (samples.ndim != 2 or samples.shape[1] != 3 or len(samples) < 3
+            or not np.isfinite(samples).all()):
+        raise WaferError("Expected at least three finite wafer XYZ samples")
+    center = np.array([wafer["x"], wafer["y"]])
+    radius = wafer["radius"]
+    if not math.isfinite(radius) or radius <= 0:
+        raise WaferError("Invalid wafer radius")
+    xy = (samples[:, :2] - center) / radius
+    if (not np.isfinite(xy).all() or np.any(np.linalg.norm(xy, axis=1) > 1)
+            or len(np.unique(xy, axis=0)) != len(xy)
+            or np.linalg.matrix_rank(xy - xy.mean(axis=0)) < 2):
+        raise WaferError("Use distinct, non-collinear sites inside the wafer")
+    z = samples[:, 2]
+    surface = RBFInterpolator(xy, z, smoothing=.02)
+    targets = np.array([(p["x"], p["y"]) for p in positions])
+    heights = surface((targets - center) / radius)
+    if not np.isfinite(heights).all():
+        raise WaferError("Invalid wafer focus prediction")
+    return np.clip(heights, z.min(), z.max()).tolist()

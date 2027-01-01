@@ -1565,7 +1565,7 @@ class PanoramaScanWidget(AWidget):
         return True
 
     def confirm_scan(self, die_mode, find_first=False, find_exposure=False,
-                     wafer=False):
+                     wafer=False, wafer_focus=False):
         """
         "Start scan?" with the scan / post processing settings
         find_first: Find die runs first (Die mode Find + Scan)
@@ -1589,7 +1589,14 @@ class PanoramaScanWidget(AWidget):
         if wafer:
             warning += ("\n\nFind wafer checks the rim before scanning."
                         if find_first else "\n\nScan the last fitted wafer.")
-            warning += "\nCircular coverage at fixed focus and exposure."
+            if wafer_focus:
+                if self.pushbroom_cb.isChecked():
+                    QMessageBox.warning(self, "Wafer focus",
+                                        "Turn off pushbroom to use a wafer focus map.")
+                    return False
+                warning += "\nCircular coverage with mapped focus and fixed exposure."
+            else:
+                warning += "\nCircular coverage at fixed focus and exposure."
         elif find_first:
             warning += "\n\nDie corners: Find die runs first, then the scan starts"
         elif die_mode:

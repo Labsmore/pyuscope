@@ -4,7 +4,8 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from uscope.imagep.wafer import WaferError, bounds, find_wafer, intersects
+from uscope.imagep.wafer import (WaferError, bounds, find_wafer, focus_heights,
+                                 intersects)
 
 
 class TestWafer(unittest.TestCase):
@@ -63,3 +64,31 @@ class TestWafer(unittest.TestCase):
                        self.camera(lambda x, y: x == x)):
             with self.assertRaises(WaferError):
                 find_wafer(camera, [0, 0], 2)
+
+    def test_interior_focus(self):
+        # The corners are outside the disk. Use only the sampled Z range.
+        wafer = dict(x=20, y=30, radius=10, focus_samples=[
+            [12, 30, -10.1], [28, 30, -9.9], [20, 38, -10],
+        ])
+        sites = [dict(x=x, y=30) for x in (9, 16, 20, 28, 31)]
+        np.testing.assert_allclose(focus_heights(wafer, sites),
+                                   [-10.1, -10.05, -10, -9.9, -9.9])
+        for bad in ([20, 30, -10], [28, 30, -10], [20, 38, np.nan],
+                    [20, 41, -10]):
+            wafer["focus_samples"][-1] = bad
+            with self.assertRaises(WaferError):
+                focus_heights(wafer, sites)
+
+    def test_marginal_fit_requires_extra_views(self):
+        def measure(skew):
+            camera = self.camera(lambda x, y: (x+skew*y)**2 + y*y < 57**2)
+            return find_wafer(camera, [-57, 0], 2, diameter=114.3,
+                              log=logs.append)
+
+        logs = []
+        wafer = measure(.01)
+        self.assertTrue(any("four more rim views" in s for s in logs))
+        self.assertGreater(wafer["max_error"], .24)
+        self.assertAlmostEqual(wafer["radius"], 57, delta=.1)
+        with self.assertRaises(WaferError):
+            measure(.025)

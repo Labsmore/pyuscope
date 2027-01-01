@@ -582,6 +582,16 @@ class PointGenerator3P(PlannerPlugin):
                            if self.wafer else self.rows * self.cols)
         if self.tile_count == 0:
             raise ValueError("Wafer footprint does not intersect this scan")
+        if self.wafer and "focus_samples" in self.wafer:
+            from uscope.imagep.wafer import focus_heights
+            if (not self.tracking_z or "pushbroom" in self.pc.j
+                    or "ir_die" in self.pc.j
+                    or self.pc.j["points-xy3p"].get("refocus")):
+                raise ValueError("Wafer focus samples require stationary XYZ "
+                                 "capture without corner autofocus or IR focus")
+            tiles = {ll: pos for pos, ll, _ in self.gen_pos_ll_ul()}
+            heights = focus_heights(self.wafer, tiles.values())
+            self.focus_map = dict(zip(tiles, heights))
 
     def has_z(self, corners):
         ret = None

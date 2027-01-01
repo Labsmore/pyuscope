@@ -19,6 +19,8 @@ def prepare(session, hconfig, stopped, log):
     kind = request["kind"]
     start = request["start"]
     pc = hconfig["pconfig"]
+    if kind == "wafer" and request["values"].get("focus_um") and "pushbroom" in pc:
+        raise FindFailed("Turn off pushbroom to use a wafer focus map")
     imager = pc["imager"]
     if request["objective"] != session.get_active_objective():
         raise ValueError("Batch needs objective " + request["objective"])

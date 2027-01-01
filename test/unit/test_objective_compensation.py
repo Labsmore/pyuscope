@@ -3,7 +3,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from uscope.objective_eval.compensation import correct, fit, focus_offset, image_shift
+from uscope.objective_eval.compensation import (correct, fit, focus_offset,
+                                               image_shift, processed_registration)
 
 
 class TestRegistration(unittest.TestCase):
@@ -72,3 +73,18 @@ class TestRegistration(unittest.TestCase):
         for dz in (-21., 21., float("nan")):
             with self.assertRaises(ValueError):
                 correct(rgb, self.profile, origin=(0, 0), dz_um=dz)
+
+    def test_processed_registration(self):
+        imager = dict(raw_wh_hint=[101, 81], final_wh_hint=[48, 38],
+                      crop_tblr_hint=dict(left=4, right=1, top=1, bottom=4),
+                      scalar_hint=.5)
+        reg = processed_registration(self.profile, imager)
+        self.assertEqual(reg["wh"], [48, 38])
+        self.assertEqual(reg["drift_px_per_um"], [.25, -.125])
+        np.testing.assert_allclose(reg["channels"]["red"][0], [.1, 0, .575])
+        np.testing.assert_allclose(reg["channels"]["blue"][1], [0, -.1, -.425])
+        self.assertEqual(self.profile["channels"]["red"][0][-1], 1)
+        for change in (dict(raw_wh_hint=[100, 80]), dict(scalar_hint=.25),
+                       dict(final_wh_hint=[48, 39])):
+            with self.assertRaises(ValueError):
+                processed_registration(self.profile, dict(imager, **change))

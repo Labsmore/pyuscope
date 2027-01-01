@@ -182,3 +182,34 @@ def correct(rgb, profile, *, origin=None, dz_um=0., color=True, reference=None):
                                   flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
                                   borderMode=cv2.BORDER_REPLICATE))
     return cv2.merge(out)
+
+
+def processed_registration(profile, imager):
+    """Adapt just the RGB and stack transforms to a planner's crop and resize.
+
+    The input is a full-sensor profile. Pixels are centered at integer
+    coordinates in both grids. Only uniform scaling after cropping is valid.
+    """
+    wh = np.array(profile["wh"])
+    if profile["version"] != 1 or tuple(wh) != tuple(imager["raw_wh_hint"]):
+        raise ValueError("Registration requires the calibrated sensor mode")
+    crop = imager["crop_tblr_hint"]
+    start = np.array([crop["left"], crop["top"]])
+    end = np.array([crop["right"], crop["bottom"]])
+    scale = imager["scalar_hint"]
+    size = np.array(imager["final_wh_hint"])
+    if (not 0 < scale <= 1 or (start < 0).any() or (end < 0).any()
+            or (size <= 0).any()
+            or not np.array_equal((wh - start - end) * scale, size)):
+        raise ValueError("Inconsistent crop or resize geometry")
+    channels = {}
+    for key, coefficients in profile["channels"].items():
+        matrix = np.array(coefficients, dtype=float)
+        # Linear terms are dimensionless. Offset at the new field center
+        # includes the native displacement from an asymmetric crop.
+        matrix[:, 2] += matrix[:, :2] @ ((start - end) / 2)
+        matrix[:, 2] *= scale
+        channels[key] = matrix.tolist()
+    return dict(version=1, wh=size.tolist(), channels=channels,
+                dz_limit_um=profile["dz_limit_um"],
+                drift_px_per_um=(scale * np.array(profile["drift_px_per_um"])).tolist())

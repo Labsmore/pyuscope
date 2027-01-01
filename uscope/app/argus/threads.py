@@ -109,9 +109,16 @@ class StitcherThread(CommandThreadBase, ArgusThread):
                                  stderr=subprocess.STDOUT,
                                  universal_newlines=True,
                                  env=env)
-        p = psutil.Process(popen.pid)
-        # Lower priority so GUI runs smoothly
-        p.nice(10)
+        # Keep an inherited background priority. Raising it can require
+        # privileges. Always drain and reap the child if renicing fails.
+        try:
+            p = psutil.Process(popen.pid)
+            if os.name == "posix" and p.nice() < 10:
+                p.nice(10)
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.AccessDenied as exc:
+            self.log(f"Could not lower processing priority: {exc}")
         # proc.communicate()
         for stdout_line in iter(popen.stdout.readline, ""):
             sys.stdout.write(stdout_line)

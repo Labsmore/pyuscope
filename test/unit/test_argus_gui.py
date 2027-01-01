@@ -1576,6 +1576,27 @@ class TestArgusGui(unittest.TestCase):
         ippj = ac.scan.post_process_ippj()
         self.assertIn("fiji_stitch", ippj)
 
+    def test_xystitch_jxl_output(self):
+        widget = self.mw.panoramaTab.scan_widget
+        cache = {}
+        widget._cache_save(cache)
+        try:
+            widget.xystitch_cb.setCurrentIndex(1)
+            widget.xystitch_format.setCurrentIndex(1)
+            ipp = {}
+            widget.update_ippj(ipp)
+            self.assertEqual(ipp["xystitch_out_ext"], ".jxl")
+            selected = {}
+            widget._cache_save(selected)
+            widget.xystitch_format.setCurrentIndex(0)
+            widget._cache_load(selected)
+            self.assertEqual(widget.xystitch_format.currentData(), ".jxl")
+            widget.xystitch_cb.setCurrentIndex(0)
+            widget.update_ippj(ipp)
+            self.assertNotIn("xystitch_out_ext", ipp)
+        finally:
+            widget._cache_load(cache)
+
     def test_pushbroom_options(self):
         widget = self.mw.panoramaTab.scan_widget
         cache = {}

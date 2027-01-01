@@ -1424,6 +1424,17 @@ class PanoramaScanWidget(AWidget):
             self.ac.log("xystitch remote: available (%s)" %
                         (xystitch.remote_config()["url"], ))
         layout.addWidget(self.xystitch_cb)
+        self.xystitch_format = QComboBox()
+        self.xystitch_format.addItem("Default output", None)
+        self.xystitch_format.addItem("JPEG XL (lossless)", ".jxl")
+        self.xystitch_format.setToolTip(
+            "Single panorama output for local or remote xy-job. "
+            "JPEG XL requires xy-jxl on the stitch host. "
+            "The capture format stays unchanged.")
+        self.xystitch_format.setEnabled(False)
+        self.xystitch_cb.currentIndexChanged.connect(
+            lambda index: self.xystitch_format.setEnabled(index > 0))
+        layout.addWidget(self.xystitch_format)
         layout.addStretch()
         return layout
 
@@ -1709,6 +1720,10 @@ class PanoramaScanWidget(AWidget):
     def update_ippj(self, ippj):
         ippj["fiji_stitch"] = self.fiji_stitch_cb.isChecked()
         ippj["xystitch"] = self.xystitch_mode()
+        if ippj["xystitch"] and self.xystitch_format.currentData():
+            ippj["xystitch_out_ext"] = self.xystitch_format.currentData()
+        else:
+            ippj.pop("xystitch_out_ext", None)
         ippj["stitch_engines"] = [
             n for n in self.plugin_engines()
             if n != "pushbroom" or self.pushbroom_cb.isChecked()
@@ -1852,6 +1867,7 @@ class PanoramaScanWidget(AWidget):
             "stitch": self.stitch_gb.isChecked(),
             "fiji_stitch": self.fiji_stitch_cb.isChecked(),
             "xystitch": self.xystitch_mode(),
+            "xystitch_out_ext": self.xystitch_format.currentData(),
             "stitch_engines": self.plugin_engines(),
             "autofocus": self.autofocus_cb.isChecked(),
             "pushbroom": self.pushbroom_cb.isChecked(),
@@ -1876,6 +1892,8 @@ class PanoramaScanWidget(AWidget):
         if self.fiji_stitch_cb.isEnabled():
             self.fiji_stitch_cb.setChecked(j.get("fiji_stitch", False))
         self.set_xystitch_mode(j.get("xystitch", None))
+        self.xystitch_format.setCurrentIndex(max(
+            0, self.xystitch_format.findData(j.get("xystitch_out_ext"))))
         for name, cb in self.stitch_engine_cbs.items():
             if name == "pushbroom":
                 cb.setChecked(j.get("pushbroom_stitch", True))

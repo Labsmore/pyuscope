@@ -91,6 +91,23 @@ class XystitchTestCase(unittest.TestCase):
 
 class TestInputs(XystitchTestCase):
 
+    def test_complete_wafer_only(self):
+        manifest = os.path.join(self.tmp, "uscan.json")
+        stems = ["c000_r001", "c001_r000", "c001_r001"]
+        scan = {"status": "complete",
+                "pconfig": {"points-xy3p": {"wafer": {"radius": 2}}},
+                "points-xy3p": {"points": dict.fromkeys(stems),
+                                "points_to_generate": 3}}
+        xystitch.write_json(manifest, scan)
+        inputs = [("uscan.json", manifest)] + [(n + ".jpg", n) for n in stems]
+        self.assertTrue(xystitch.job_options({}, inputs)["skip_missing"])
+        self.assertFalse(xystitch.job_options({"skip_missing": False},
+                                              inputs)["skip_missing"])
+        self.assertNotIn("skip_missing", xystitch.job_options({}, inputs[:-1]))
+        scan["status"] = "aborted"
+        xystitch.write_json(manifest, scan)
+        self.assertNotIn("skip_missing", xystitch.job_options({}, inputs))
+
     def test_scan_inputs(self):
         scan = os.path.join(self.tmp, "scan")
         image_dir = write_scan(scan, processed="ff1")
@@ -544,6 +561,20 @@ class TestRemote(XystitchTestCase):
         # Not taken for a local one
         self.assertIsNone(
             stitch.get_engine("xystitch-local").status(scan))
+
+
+class TestJxlOptions(unittest.TestCase):
+    def test_scan_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "uscan.json")
+            xystitch.write_json(path, {"pconfig": {"ipp": {
+                "xystitch_out_ext": ".jxl"}}})
+            inputs = [("uscan.json", path)]
+            with mock.patch.object(xystitch, "_bc", return_value=None):
+                self.assertEqual(xystitch.job_options(inputs=inputs),
+                                 {"out_ext": ".jxl"})
+                self.assertEqual(xystitch.job_options({"out_ext": ".jpg"}, inputs),
+                                 {"out_ext": ".jpg"})
 
 
 if __name__ == "__main__":

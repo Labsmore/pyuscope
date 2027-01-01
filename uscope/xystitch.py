@@ -147,12 +147,30 @@ def scan_inputs(image_dir):
     return ret
 
 
-def job_options(options=None):
+def job_options(options=None, inputs=()):
     """xy-job options: bc config xystitch.options unless given"""
     if options is not None:
-        return dict(options)
-    bc = _bc()
-    return dict(bc.xystitch_options()) if bc else {}
+        ret = dict(options)
+    else:
+        bc = _bc()
+        ret = dict(bc.xystitch_options()) if bc else {}
+    # A wafer deliberately omits the corners. Only relax xy-job's
+    # rectangular-grid check if every planned site is actually present.
+    manifest = dict(inputs).get("uscan.json")
+    scan = read_json(manifest, {}) if manifest else {}
+    ipp = (scan.get("pconfig") or {}).get("ipp") or {}
+    if options is None and ipp.get("xystitch_out_ext") == ".jxl":
+        ret["out_ext"] = ".jxl"
+    if manifest and "skip_missing" not in ret:
+        grid = scan.get("points-xy3p") or {}
+        planned = grid.get("points") or {}
+        if (scan.get("status") == "complete"
+                and (scan.get("pconfig") or {}).get("points-xy3p", {}).get("wafer")
+                and planned and len(planned) == grid.get("points_to_generate")):
+            tiles = [os.path.splitext(n)[0] for n, _ in inputs if TILE_RE.fullmatch(n)]
+            if len(tiles) == len(planned) and set(tiles) == set(planned):
+                ret["skip_missing"] = True
+    return ret
 
 
 """
@@ -355,7 +373,7 @@ def stitch_local(image_dir,
     init_job(job_dir,
              inputs,
              name=name or os.path.basename(os.path.abspath(scan_dir)),
-             options=job_options(options))
+             options=job_options(options, inputs))
     if not any(n in JSON_NAMES for n, _fn in inputs):
         log("xystitch: WARNING: no uscan.json, stitching without stage positions"
             )
@@ -543,7 +561,7 @@ def submit_remote(image_dir,
                     )
                 return job
         if job is None:
-            job = client.create_job(name, job_options(options))
+            job = client.create_job(name, job_options(options, inputs))
             # Fresh receipt: a previous job's results don't belong to this one
             write_json(
                 os.path.join(scan_dir, RECEIPT_FN), {

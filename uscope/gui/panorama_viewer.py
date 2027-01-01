@@ -15,7 +15,7 @@ class PanoramaViewer(QWidget):
 
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowTitle(f"{Path(path).parent.parent.name} — Pushbroom")
+        self.setWindowTitle(f"{Path(path).parent.parent.name} — Panorama")
         self.resize(1100, 850)
         self.tif = tifffile.TiffFile(path)
         self.cache = OrderedDict()

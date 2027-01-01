@@ -272,7 +272,7 @@ class ReducedLevel:
         self.scratch.close()
 
 
-def pyramid(stream, wh, scale, out, log):
+def pyramid(stream, wh, scale, out, log, *, subsampling=(2, 2)):
     """Write a tiled BigTIFF and a browser-sized overview in one pass."""
     import tifffile
     from contextlib import ExitStack
@@ -304,6 +304,7 @@ def pyramid(stream, wh, scale, out, log):
                          shape=(height, width, 3), dtype=np.uint8,
                          photometric="rgb", compression="jpeg",
                          compressionargs=dict(level=94), tile=(TILE, TILE),
+                         subsampling=(2, 2) if level else subsampling,
                          maxworkers=2, resolution=(ppm, ppm),
                          resolutionunit="CENTIMETER", metadata=None,
                          subifds=levels if not level else None,

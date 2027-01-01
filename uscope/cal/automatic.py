@@ -374,7 +374,8 @@ class AutoCalibrationJob(ScriptJob):
                 return
             self.test(name)
         finally:
-            if self.imager_get_resolution_selection() != previous:
+            # Temporary switches leave the saved selector unchanged.
+            if previous != mode:
                 self.imager_set_resolution(previous)
             self.imager_set_disp_properties(props)
 

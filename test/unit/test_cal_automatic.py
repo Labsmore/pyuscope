@@ -404,7 +404,7 @@ class TestAutomatic(unittest.TestCase):
         job.ctx.exposure.return_value = 8000
         self.session.imager_properties.get_property_config.return_value = dict(max=4000)
         job.imager_get_resolutions = lambda: [(1824, 1216)]
-        job.imager_get_resolution_selection = Mock(side_effect=[None, (1824, 1216)])
+        job.imager_get_resolution_selection = Mock(return_value=None)
         job.imager_set_resolution = Mock()
         job.imager_set_disp_property = Mock()
         job.imager_set_disp_properties = Mock()
